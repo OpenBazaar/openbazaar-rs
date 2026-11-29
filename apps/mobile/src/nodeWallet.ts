@@ -197,15 +197,17 @@ export async function newWalletAddress(): Promise<{
 export async function payOrder(
   id: string,
   activeNetwork: NetworkName,
-  ticket: string
+  ticket: string,
+  linkCoins = false
 ): Promise<BuyerOrder> {
+  const terms = activeNetwork === 'mainnet' ? { ticket, confirm: true } : { ticket }
   return parseBuyerOrder(
     await paired(`/orders/${encodeURIComponent(id)}/pay`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(
-        activeNetwork === 'mainnet' ? { ticket, confirm: true } : { ticket }
-      )
+      // Only when the user asked for it: this spends change the wallet held
+      // back so the two payments stay unlinked on chain.
+      body: JSON.stringify(linkCoins ? { ...terms, linkCoins: true } : terms)
     })
   )
 }

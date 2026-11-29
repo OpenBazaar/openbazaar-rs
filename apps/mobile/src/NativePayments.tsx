@@ -907,7 +907,11 @@ export function NativeOrderPayment({
                 />
               )}
               {view.balance && (
-                <Text style={s.body}>{view.balance.message}</Text>
+                <Text style={s.body}>
+                  {view.balance.kind === 'heldback'
+                    ? `The coins in the wallet are change from earlier payments, and this screen cannot spend them without linking those payments on chain. Fund the wallet again${payAddress && !mismatch ? ', or pay from another wallet below' : ''}.`
+                    : view.balance.message}
+                </Text>
               )}
               <Action label='Open node wallet' onPress={onWallet} />
               {payAddress && !mismatch && (
