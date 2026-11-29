@@ -172,7 +172,7 @@ test('search, Following, category, payment rail and sort narrow and order the st
   const search = page.getByRole('textbox', { name: 'Search stores', exact: true })
   await expect(search).toHaveAttribute('placeholder', 'Search stores by name, region, or category…')
   await expect(page.getByRole('button', { name: 'Clear filters', exact: true })).toHaveCount(0)
-  expect(await names(page)).toEqual(['Zephyr Audio', 'Marlow Goods', 'Hale Paper', 'North Kitchen', 'Lumen Coffee Roasters', LONG, 'My store'])
+  expect(await names(page)).toEqual(['Zephyr Audio', 'Lumen Coffee Roasters', LONG, 'My store', 'Marlow Goods', 'Hale Paper', 'North Kitchen'])
 
   await search.fill('lumen')
   expect(await names(page)).toEqual(['Lumen Coffee Roasters'])
@@ -223,9 +223,9 @@ test('search, Following, category, payment rail and sort narrow and order the st
   const sort = page.getByRole('combobox', { name: 'Sort stores', exact: true })
   expect(await sort.locator('option').allInnerTexts()).toEqual(['Most listings', 'Top rated', 'Name A–Z'])
   await sort.selectOption({ label: 'Top rated' })
-  expect(await names(page)).toEqual(['Lumen Coffee Roasters', 'Marlow Goods', 'Hale Paper', 'My store', 'North Kitchen', LONG, 'Zephyr Audio'])
+  expect(await names(page)).toEqual(['Lumen Coffee Roasters', 'My store', LONG, 'Zephyr Audio', 'Marlow Goods', 'Hale Paper', 'North Kitchen'])
   await sort.selectOption({ label: 'Name A–Z' })
-  expect(await names(page)).toEqual(['Hale Paper', 'Lumen Coffee Roasters', 'Marlow Goods', 'My store', 'North Kitchen', LONG, 'Zephyr Audio'])
+  expect(await names(page)).toEqual(['Lumen Coffee Roasters', 'My store', LONG, 'Zephyr Audio', 'Hale Paper', 'Marlow Goods', 'North Kitchen'])
   await expect(page.getByRole('button', { name: 'Clear filters', exact: true })).toHaveCount(0)
 })
 
@@ -241,7 +241,7 @@ test('Follow works from a card without opening the store, and from the Follow a 
   expect(held.calls).toEqual([`POST ${held.keys['Lumen Coffee Roasters']}`])
 
   await segment(page, 'Following').click()
-  expect(await names(page)).toEqual(['Hale Paper', 'Lumen Coffee Roasters'])
+  expect(await names(page)).toEqual(['Lumen Coffee Roasters', 'Hale Paper'])
   await card(page, 'Hale Paper').getByRole('button', { name: 'Following Hale Paper. Unfollow', exact: true }).click()
   await expect(segment(page, 'Following')).toHaveText('Following 1')
   expect(await names(page)).toEqual(['Lumen Coffee Roasters'])

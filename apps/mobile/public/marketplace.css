@@ -6714,8 +6714,15 @@ body:has(.ob-sales-detail-dialog[open]) .ob-content { overflow:hidden; }
   line-height: 1.2;
   vertical-align: middle;
 }
-.ob-storefront-head h1 .ob-demo-pill {
-  margin-left: 10px;
+.ob-storefront-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 56px 0 4px;
+}
+.ob-storefront-title h1 {
+  margin: 0;
 }
 .ob-demo-note {
   margin: 12px 0 0;
