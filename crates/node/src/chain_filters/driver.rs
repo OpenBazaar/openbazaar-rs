@@ -10,7 +10,7 @@
 //! saved chain state.
 
 use std::collections::HashSet;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -28,26 +28,80 @@ const RESTART_MIN: Duration = Duration::from_secs(2);
 const RESTART_MAX: Duration = Duration::from_secs(60);
 /// Save at most this often while filters stream in, and always after a match or a sync.
 const SAVE_EVERY: Duration = Duration::from_secs(30);
-/// A Tor circuit to a new peer is often slower than the client's two-second default.
-const TOR_HANDSHAKE: Duration = Duration::from_secs(60);
+/// A Tor circuit to a new peer is slower than the client's two-second clearnet
+/// default, but must stay below Kyoto's hardcoded 20-second batch-filter
+/// timeout (`MAX_FILTER_RESPONSE_TIME_SEC`) because `Node::dispatch` awaits
+/// peer dials on the main event loop and would otherwise time out an active
+/// filter peer.
+const TOR_HANDSHAKE: Duration = Duration::from_secs(18);
 /// Headers, filters, and blocks over that circuit need longer than five seconds.
 const TOR_RESPONSE: Duration = Duration::from_secs(45);
-/// How often to notice a caught-up peer whose tip is hours behind the chain.
-const STALE_PEER_CHECK: Duration = Duration::from_secs(120);
-/// Testnet4 P2P port. Compact-filter seeds are dialed here before a random DNS peer.
+/// How often to refresh peer liveness and notice a caught-up peer whose tip is
+/// hours behind the chain.
+const PEER_HEALTH_CHECK: Duration = Duration::from_secs(30);
+const PEER_INFO_CHECK_TIMEOUT: Duration = Duration::from_secs(2);
+/// Mainnet and testnet4 P2P ports. Compact-filter seeds are dialed here before
+/// a random DNS peer.
+const MAINNET_PORT: u16 = 8333;
 const TESTNET4_PORT: u16 = 48333;
-/// DNS seeds that advertise `NODE_COMPACT_FILTERS`. Tried before a random peer so a
-/// stale or non-filter node cannot be the only connection. The last entry is dialed
-/// first (`Vec::pop`).
+/// DNS seeds that advertise `NODE_COMPACT_FILTERS` (and BIP-324 v2 transport on
+/// `x849`). Tried before a random peer so a stale or non-filter node cannot be
+/// the only connection. The last entry is dialed first (`Vec::pop`).
 const TESTNET4_FILTER_SEEDS: &[&str] = &[
+    "x849.seed.testnet4.wiz.biz",
     "x49.seed.testnet4.wiz.biz",
+    "x849.seed.testnet4.bitcoin.sprovoost.nl",
     "x49.seed.testnet4.bitcoin.sprovoost.nl",
+];
+const MAINNET_FILTER_SEEDS: &[&str] = &[
+    "x49.seed.mainnet.achownodes.xyz",
+    "x49.dnsseed.emzy.de",
+    "x49.seed.bitcoin.sprovoost.nl",
+    "x49.seed.bitcoin.sipa.be",
 ];
 /// Kyoto's `HeaderSyncError::FloatingHeaders` text. A peer that does not know
 /// the newest saved block answers from genesis, and the client bans it.
 const FLOATING_HEADERS: &str = "does not connect to any header of ours";
 /// Peers in a row whose headers floated before the saved tip is given up on.
 const FLOATING_LIMIT: u32 = 2;
+/// Consecutive filter/header sync errors without progress before restarting the
+/// Kyoto client to clear stale in-flight request state and refresh filter seeds.
+const SYNC_ERROR_RESTART_LIMIT: u32 = 3;
+/// Consecutive connection/timeout/non-CBF failures without a handshake or sync
+/// event before restarting Kyoto to drop a poisoned `AddressBook` and re-dial
+/// the `NODE_COMPACT_FILTERS` seeds.
+const DIAL_FAILURE_RESTART_LIMIT: u32 = 12;
+
+/// Tracks consecutive Kyoto peer failures for a single `Node` run so a wedged
+/// sync state or a poisoned `AddressBook` triggers a clean client restart.
+#[derive(Default)]
+pub(super) struct PeerHealth {
+    sync_errors: AtomicU32,
+    dial_failures: AtomicU32,
+}
+
+impl PeerHealth {
+    pub(super) fn note_progress(&self) {
+        self.sync_errors.store(0, Ordering::Relaxed);
+        self.dial_failures.store(0, Ordering::Relaxed);
+    }
+
+    pub(super) fn note_handshake(&self) {
+        self.dial_failures.store(0, Ordering::Relaxed);
+    }
+
+    /// Record a non-floating sync error. Returns `true` when the client should
+    /// restart to reset stale filter-sync state.
+    pub(super) fn note_sync_error(&self) -> bool {
+        self.sync_errors.fetch_add(1, Ordering::Relaxed) + 1 >= SYNC_ERROR_RESTART_LIMIT
+    }
+
+    /// Record a dial failure, timeout, or non-CBF peer. Returns `true` when the
+    /// client should restart to clear dead peers and re-dial filter seeds.
+    pub(super) fn note_dial_failure(&self) -> bool {
+        self.dial_failures.fetch_add(1, Ordering::Relaxed) + 1 >= DIAL_FAILURE_RESTART_LIMIT
+    }
+}
 
 /// What [`builder`] dials, and how long it waits when the connections go through Tor.
 pub(super) struct DialPlan {
@@ -58,9 +112,14 @@ pub(super) struct DialPlan {
 
 pub(super) fn dial_plan(config: &FilterConfig) -> DialPlan {
     let mut peers = config.peers.clone();
-    if config.peers.is_empty() && !config.only_these_peers && config.network == Network::Testnet4 {
-        for seed in TESTNET4_FILTER_SEEDS {
-            peers.push(((*seed).to_string(), TESTNET4_PORT));
+    if config.peers.is_empty() && !config.only_these_peers {
+        let (seeds, port): (&[&str], u16) = match config.network {
+            Network::Testnet4 => (TESTNET4_FILTER_SEEDS, TESTNET4_PORT),
+            Network::Bitcoin => (MAINNET_FILTER_SEEDS, MAINNET_PORT),
+            _ => (&[], TESTNET4_PORT),
+        };
+        for seed in seeds {
+            peers.push(((*seed).to_string(), port));
         }
     }
     let (handshake_timeout, response_timeout) = if config.proxy.is_some() {
@@ -107,9 +166,10 @@ pub(super) async fn run(shared: Arc<Shared>, config: FilterConfig) {
             .requester
             .lock()
             .unwrap_or_else(|err| err.into_inner()) = Some(requester.clone());
+        let health = Arc::new(PeerHealth::default());
         let node = tokio::spawn(node.run());
-        let logs = tokio::spawn(log(shared.clone(), info_rx, warn_rx));
-        events(&shared, &requester, event_rx).await;
+        let logs = tokio::spawn(log(shared.clone(), health.clone(), info_rx, warn_rx));
+        events(&shared, &health, &requester, event_rx).await;
         let _ = requester.shutdown();
         *shared
             .requester
@@ -231,17 +291,28 @@ pub(super) fn chain_state_from(index: &super::index::FilterIndex, restart_from: 
     )
 }
 
-async fn events(shared: &Shared, requester: &Requester, mut events: UnboundedReceiver<Event>) {
+async fn events(
+    shared: &Shared,
+    health: &PeerHealth,
+    requester: &Requester,
+    mut events: UnboundedReceiver<Event>,
+) {
     let mut saved = Instant::now();
     let mut gossip: Option<Receiver<Transaction>> = None;
     let mut followed_scripts = HashSet::new();
     let mut followed_inputs = HashSet::new();
-    let mut refresh_gossip = true;
-    let mut stale_peer = tokio::time::interval(STALE_PEER_CHECK);
-    stale_peer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    stale_peer.tick().await;
+    // Defer mempool gossip until filters are caught up and a peer is live:
+    // Kyoto awaits gossip peer dials on the main Node loop, which would
+    // otherwise steal filter seeds and starve in-flight filter batches.
+    let mut refresh_gossip = false;
+    let mut health_check = tokio::time::interval(PEER_HEALTH_CHECK);
+    health_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    health_check.tick().await;
     loop {
-        if refresh_gossip {
+        if refresh_gossip
+            && shared.index().caught_up
+            && shared.peer_up.load(Ordering::Relaxed)
+        {
             refresh_gossip = false;
             if let Err(err) = subscribe_gossip(
                 shared,
@@ -260,6 +331,7 @@ async fn events(shared: &Shared, requester: &Requester, mut events: UnboundedRec
                 let Some(event) = event else { return };
                 shared.contact();
                 shared.peer_up.store(true, Ordering::Relaxed);
+                health.note_progress();
                 let save_now = match event {
                     Event::ChainUpdate(change) => header_change(shared, change),
                     Event::IndexedFilter(filter) => {
@@ -286,6 +358,7 @@ async fn events(shared: &Shared, requester: &Requester, mut events: UnboundedRec
                         let mut index = shared.index();
                         index.synced();
                         index.expire_mempool(now_secs());
+                        refresh_gossip = true;
                         true
                     }
                 };
@@ -312,7 +385,10 @@ async fn events(shared: &Shared, requester: &Requester, mut events: UnboundedRec
                 }
             }
             () = shared.wake.notified() => refresh_gossip = true,
-            _ = stale_peer.tick() => {
+            _ = health_check.tick() => {
+                if let Ok(Ok(peers)) = tokio::time::timeout(PEER_INFO_CHECK_TIMEOUT, requester.peer_info()).await {
+                    shared.peer_up.store(!peers.is_empty(), Ordering::Relaxed);
+                }
                 if peer_stopped(&shared) {
                     eprintln!("ob-node: filter tip is hours old and no newer header arrived; dropping this peer to dial another");
                     return;
@@ -459,13 +535,19 @@ fn peer_stopped(shared: &Shared) -> bool {
     )
 }
 
-async fn log(shared: Arc<Shared>, mut info: Receiver<Info>, mut warnings: Receiver<Warning>) {
+async fn log(
+    shared: Arc<Shared>,
+    health: Arc<PeerHealth>,
+    mut info: Receiver<Info>,
+    mut warnings: Receiver<Warning>,
+) {
     loop {
         tokio::select! {
             message = info.recv() => match message {
                 Some(Info::SuccessfulHandshake) => {
                     shared.contact();
                     shared.peer_up.store(true, Ordering::Relaxed);
+                    health.note_handshake();
                 }
                 Some(_) => {}
                 None => return,
@@ -479,6 +561,28 @@ async fn log(shared: Arc<Shared>, mut info: Receiver<Info>, mut warnings: Receiv
                     eprintln!("ob-node: filter peer: {warning}");
                     if floated(&shared) {
                         shared.rewind.store(true, Ordering::Relaxed);
+                        if let Ok(requester) = shared.requester() {
+                            let _ = requester.shutdown();
+                        }
+                    }
+                }
+                Some(warning @ Warning::UnexpectedSyncError { .. }) => {
+                    eprintln!("ob-node: filter peer: {warning}");
+                    if health.note_sync_error() {
+                        eprintln!("ob-node: filter peer: restarting filter client after repeated sync errors");
+                        if let Ok(requester) = shared.requester() {
+                            let _ = requester.shutdown();
+                        }
+                    }
+                }
+                Some(
+                    warning @ (Warning::CouldNotConnect
+                    | Warning::PeerTimedOut
+                    | Warning::NoCompactFilters),
+                ) => {
+                    eprintln!("ob-node: filter peer: {warning}");
+                    if health.note_dial_failure() {
+                        eprintln!("ob-node: filter peer: restarting filter client after repeated peer failures to refresh filter seeds");
                         if let Ok(requester) = shared.requester() {
                             let _ = requester.shutdown();
                         }

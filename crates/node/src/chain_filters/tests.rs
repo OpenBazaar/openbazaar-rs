@@ -10,7 +10,7 @@ use bitcoin::{Network, OutPoint, ScriptBuf};
 use super::index::{FilterCheck, FilterIndex, NEW_SCRIPT_LOOKBACK, RECENT_HEADERS};
 use super::mock_peer::{pay, spend, MockPeer, SocksRecorder, TestChain};
 use super::store::{decode, encode, ChainStore};
-use super::driver::{chain_state_from, dial_plan, stuck_on_stale_tip};
+use super::driver::{chain_state_from, dial_plan, stuck_on_stale_tip, PeerHealth};
 use super::{stale_tip, FilterChain, FilterConfig, STALE_TIP};
 use crate::chain::{ChainSource, WalletRequest};
 use crate::harness::TempDir;
@@ -549,11 +549,31 @@ fn a_tor_proxy_waits_for_a_circuit_and_dials_a_filter_seed_first() {
     let mut config = FilterConfig::public(Network::Testnet4);
     config.proxy = Some("127.0.0.1:9050".parse().unwrap());
     let plan = dial_plan(&config);
-    assert!(plan.handshake_timeout.unwrap() >= Duration::from_secs(30));
+    let handshake = plan.handshake_timeout.unwrap();
+    assert!(
+        handshake >= Duration::from_secs(10) && handshake < Duration::from_secs(20),
+        "Tor handshake timeout ({handshake:?}) must allow circuit setup while staying below Kyoto's 20s batch-filter timeout"
+    );
     assert!(plan.response_timeout.unwrap() >= Duration::from_secs(20));
     assert_eq!(
         plan.peers.last().map(|(host, port)| (host.as_str(), *port)),
         Some(("x49.seed.testnet4.bitcoin.sprovoost.nl", 48333))
+    );
+    assert!(
+        plan.peers
+            .iter()
+            .any(|(host, port)| host == "x849.seed.testnet4.bitcoin.sprovoost.nl" && *port == 48333),
+        "testnet4 dial plan should include BIP-324+CBF x849 seed"
+    );
+    let mainnet = dial_plan(&FilterConfig::public(Network::Bitcoin));
+    assert!(
+        !mainnet.peers.is_empty()
+            && mainnet
+                .peers
+                .iter()
+                .all(|(host, port)| host.starts_with("x49.") && *port == 8333),
+        "mainnet dial plan should prefer x49 compact-filter seeds on port 8333: {:?}",
+        mainnet.peers
     );
     let clear = dial_plan(&FilterConfig::public(Network::Testnet4));
     assert!(clear.handshake_timeout.is_none() && clear.response_timeout.is_none());
@@ -566,6 +586,27 @@ fn a_tor_proxy_waits_for_a_circuit_and_dials_a_filter_seed_first() {
     assert!(!stuck_on_stale_tip(true, 160_200, 160_147, Some(old), now));
     assert!(!stuck_on_stale_tip(false, 160_147, 160_147, Some(old), now));
     assert!(!stuck_on_stale_tip(true, 160_147, 160_147, Some(u32::try_from(now - 60).unwrap()), now));
+}
+
+#[test]
+fn repeated_peer_and_sync_failures_request_a_client_restart() {
+    let health = PeerHealth::default();
+    assert!(!health.note_sync_error());
+    assert!(!health.note_sync_error());
+    health.note_progress();
+    assert!(!health.note_sync_error());
+    assert!(!health.note_sync_error());
+    assert!(health.note_sync_error(), "third consecutive sync error restarts Kyoto");
+
+    let health = PeerHealth::default();
+    for _ in 0..11 {
+        assert!(!health.note_dial_failure());
+    }
+    health.note_handshake();
+    for _ in 0..11 {
+        assert!(!health.note_dial_failure());
+    }
+    assert!(health.note_dial_failure(), "twelfth consecutive dial failure restarts Kyoto");
 }
 
 /// Sync testnet4 compact filters from public P2P peers and print how long it
