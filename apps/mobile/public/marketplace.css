@@ -6664,3 +6664,66 @@ body:has(.ob-sales-detail-dialog[open]) .ob-content { overflow:hidden; }
   .ob-tor-card { padding: 16px; }
   .ob-tor-order-row { padding: 14px; }
 }
+
+/* ── Demo store badges & Discover live-sellers toggle ─────────── */
+.ob-seller-scope {
+  display: inline-flex;
+  gap: 0;
+  padding: 2px;
+  border: 1px solid var(--ob-line);
+  border-radius: 8px;
+  background: var(--ob-surface);
+}
+.ob-seller-scope button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 11px;
+  border-radius: 6px;
+  color: var(--ob-secondary);
+  font-size: 13px;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.ob-seller-scope button span {
+  font-variant-numeric: tabular-nums;
+  color: var(--ob-muted);
+}
+.ob-seller-scope button:hover {
+  color: var(--ob-ink);
+}
+.ob-seller-scope button[aria-pressed="true"] {
+  background: var(--ob-selected);
+  color: var(--ob-ink);
+  box-shadow: inset 0 0 0 1px var(--ob-line);
+  font-weight: 600;
+}
+.ob-directory-demo,
+.ob-demo-pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--ob-line);
+  border-radius: 999px;
+  background: var(--ob-subtle);
+  color: var(--ob-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  vertical-align: middle;
+}
+.ob-storefront-head h1 .ob-demo-pill {
+  margin-left: 10px;
+}
+.ob-demo-note {
+  margin: 12px 0 0;
+  padding: 10px 14px;
+  border: 1px solid var(--ob-line);
+  border-radius: 8px;
+  background: var(--ob-subtle);
+  color: var(--ob-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+}

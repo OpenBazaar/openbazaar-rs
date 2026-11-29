@@ -1,6 +1,7 @@
 // The Store Directory page: which stores to show and in what order. Pure, so
 // the page only draws what these return.
 import type { StoreSummary } from "./records.ts";
+import { compareLiveFirst, isDemoStore } from "./demoStores.ts";
 
 export type DirectoryStoreFields = Pick<
   StoreSummary,
@@ -72,7 +73,7 @@ export function filterAndSortStores<T extends DirectoryStoreFields>(stores: read
     .filter((store) => !options.category || store.categories.includes(options.category))
     .filter((store) => acceptsRail(store, options.rail))
     .filter((store) => matchesQuery(store, options.query))
-    .sort(SORTS[options.sort]);
+    .sort((a, b) => compareLiveFirst(isDemoStore(a), isDemoStore(b)) || SORTS[options.sort](a, b));
 }
 
 /** True when any control narrows the list. */

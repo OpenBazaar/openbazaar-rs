@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { CurrencyCode, ListingHeader, RateTable } from "../catalog";
 import { listPage } from "../listPage";
 import type { StoreSummary } from "../records";
+import { isDemoStoreId } from "../demoStores";
 import type { Verdict } from "../safety/filter";
 import { storefrontImages } from "../stores";
 import { Empty, Icon, ProductCard } from "./Marketplace";
@@ -64,7 +65,7 @@ export function CatalogStore({ storeId, followable, onFollowChanged, store, list
     <header className="ob-storefront-head">
       <span className="ob-store-avatar is-large">{images.avatar ? <MediaImage hash={images.avatar} alt={`${name} avatar`}/> : name.charAt(0)}</span>
       <div>
-        <h1 id="ob-store-page-name">{name}</h1>
+        <h1 id="ob-store-page-name">{name}{isDemoStoreId(storeId) && <span className="ob-demo-pill">Demo</span>}</h1>
         {tagline && <p className="ob-storefront-tagline">{tagline}</p>}
         <p className="ob-meta">{meta}</p>
       </div>

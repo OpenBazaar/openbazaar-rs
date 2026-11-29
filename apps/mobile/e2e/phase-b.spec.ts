@@ -12,7 +12,7 @@ test('status, sample stores, and add store by key only', async ({ page }) => {
   await expect(status).toContainText('Testnet4 · test coins, no value')
   await expect(status).toContainText(/Chain (syncing|sync failed|height)/)
   await expect(status).not.toContainText('.onion')
-  await expect(page.locator('.ob-sample-badge').first()).toHaveText('Sample')
+  await expect(page.locator('.ob-sample-badge').first()).toHaveText('Demo')
   await expect(page.getByLabel('Store node address')).toHaveCount(0)
   await expect(page.getByLabel('Store key')).toHaveCount(0)
   await expect(page.getByLabel('Listing title')).toHaveCount(0)

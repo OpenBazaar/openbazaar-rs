@@ -9,6 +9,7 @@
 import type { Commerce } from "./commerce.ts";
 import type { ListingHeader, ShopCatalog } from "./catalog.ts";
 import { verifyCatalogIndex } from "./catalogIndex.ts";
+import { isDemoStoreId } from "./demoStores.ts";
 import { verifyListingRecord, verifyStoreRecord, type ListingRecord, type StoreRecord, type StoreSummary } from "./records.ts";
 import { displayText } from "./safeText.ts";
 
@@ -274,6 +275,7 @@ export function shownListing(record: ListingRecord, store: StoreRecord): Listing
     freeOverSats: record.freeOverSats,
     contentRating: record.contentRating,
     contentTags: record.contentTags,
+    sample: isDemoStoreId(record.storeId),
     listingId: record.listingId,
     images: record.images.filter((hash) => /^[0-9a-f]{64}$/.test(hash)),
     price: record.price,

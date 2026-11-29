@@ -44,6 +44,7 @@ test('adding photos to an existing listing saves after unlocking mid-edit', asyn
 
   await seller.lock()
   await page.locator('input[type=file][aria-label="Add photos"]').setInputFiles(photos(3, 'towel'))
+  await expect(page.getByRole('group', { name: 'Product media' }).getByRole('img')).toHaveCount(4)
   await page.getByRole('button', { name: 'Save changes' }).click()
 
   const dialog = page.getByRole('dialog', { name: 'Unlock wallet' })
