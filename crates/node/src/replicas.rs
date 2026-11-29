@@ -698,4 +698,200 @@ mod tests {
         moderator.replicate_once();
         assert!(moderator.replicas().admitted.is_empty());
     }
+
+    #[test]
+    fn stale_directory_listing_at_boot_is_replaced_by_fresh_multi_listing_replica() {
+        use std::collections::BTreeSet;
+        use std::sync::Arc;
+
+        use crate::harness::{self, MockChain, TempDir};
+        use crate::http::dispatch;
+        use crate::network::NetworkMode;
+        use crate::peer_http::OnionDial;
+        use crate::seller_store_tests::{mug, peer_request, png, upload};
+
+        let vendor_onion = "x6yysg75qwccumlalsnahqrm3ncirw3uvtouotjev3tiaeaj2yzekrid.onion";
+        let chain = MockChain::new();
+        let vendor_dir = TempDir::new();
+        let vendor = Arc::new(harness::open_node(
+            &vendor_dir.0,
+            NetworkMode::Testnet4,
+            &chain,
+            1,
+            harness::unreachable_escrow(),
+        ));
+        let (status, _) = harness::request(&vendor, "PUT", "/store/role", r#"{"role":"seller"}"#);
+        assert!(status.contains("200"), "{status}");
+        let profile = json!({
+            "name": "Railway Trial Ceramics",
+            "tagline": "Testnet ceramics",
+            "about": "Small-batch testnet mugs.",
+            "shipsTo": ["US"],
+            "shippingPolicy": "Ships in 3 days.",
+        });
+        let (status, saved) = harness::request(&vendor, "PUT", "/store/profile", &profile.to_string());
+        assert!(status.contains("200"), "{status} {saved}");
+        let photo_bytes = png(33);
+        let (_, photo) = upload(&vendor, &photo_bytes);
+        let photo_hash = photo["hash"].as_str().unwrap().to_string();
+
+        // Create initial listing #1 ("Two-machine mug", stock 18) and capture its stale signed record.
+        let mut mug1 = mug(&photo_hash);
+        mug1["title"] = json!("Two-machine mug");
+        mug1["stock"] = json!(18);
+        let (status, created1) = harness::request(&vendor, "POST", "/store/listings", &mug1.to_string());
+        assert!(status.contains("200"), "{status} {created1}");
+        let mug1_id = created1["listingId"].as_str().unwrap().to_string();
+        let stale_listing = vendor.own_listings().entries[0].listing.clone();
+        let stale_hash = stale_listing.content_hash().unwrap();
+
+        let base_store = vendor.own_record().expect("vendor has a signed store record");
+        let mut details = base_store.details.clone().unwrap();
+        details.onion = vendor_onion.to_string();
+        let vendor_secret = vendor.own_signing_key().expect("vendor signing key");
+        let vendor_store = Store::sign(
+            base_store.name.clone(),
+            base_store.region.clone(),
+            base_store.direct_pay.clone(),
+            base_store.rating.unwrap(),
+            details,
+            &vendor_secret,
+        )
+        .unwrap();
+        vendor.serve_own(vendor_store.clone());
+
+        // Pre-seed the moderator's data dir on disk with the shown store + 1 stale directory listing
+        // BEFORE the moderator node boots (reproducing the live Railway moderator boot state where
+        // `seed_replica.apply` loads a directory-replicated listing into `catalog.listings` at boot).
+        let mod_dir = TempDir::new();
+        {
+            let mut seed = crate::directory::Replica::open(&mod_dir.0).unwrap();
+            seed.accept_store(&vendor_store.encode().unwrap()).unwrap();
+            seed.accept_listing(&stale_listing.encode().unwrap()).unwrap();
+            seed.follow(*vendor_store.id.as_bytes()).unwrap();
+        }
+
+        // Vendor updates listing #1 (stock 18 -> 17, producing a new hash) and adds 2 more listings.
+        mug1["stock"] = json!(17);
+        let (status, updated1) = harness::request(&vendor, "PUT", &format!("/store/listings/{mug1_id}"), &mug1.to_string());
+        assert!(status.contains("200"), "{status} {updated1}");
+        let mut mug2 = mug(&photo_hash);
+        mug2["title"] = json!("Escrow mug");
+        let (status, created2) = harness::request(&vendor, "POST", "/store/listings", &mug2.to_string());
+        assert!(status.contains("200"), "{status} {created2}");
+        let mut mug3 = mug(&photo_hash);
+        mug3["title"] = json!("Cheap escrow mug");
+        let (status, created3) = harness::request(&vendor, "POST", "/store/listings", &mug3.to_string());
+        assert!(status.contains("200"), "{status} {created3}");
+
+        let live_hashes: BTreeSet<[u8; 32]> = vendor
+            .own_listings()
+            .entries
+            .iter()
+            .map(|entry| *entry.listing.content_hash().unwrap().as_bytes())
+            .collect();
+        assert_eq!(live_hashes.len(), 3);
+        assert!(!live_hashes.contains(stale_hash.as_bytes()), "updated mug must have a fresh hash");
+
+        struct FakeVendorOnion {
+            expected_onion: String,
+            vendor: Arc<Node>,
+        }
+        impl OnionDial for FakeVendorOnion {
+            fn exchange(&self, onion: &str, request: &[u8], _max: usize) -> Result<Vec<u8>, String> {
+                if onion != self.expected_onion {
+                    return Err(format!("unexpected onion {onion}"));
+                }
+                let text = String::from_utf8_lossy(request).replace(&format!("Host: {onion}"), "Host: 127.0.0.1");
+                Ok(dispatch(&self.vendor, text.as_bytes()))
+            }
+        }
+
+        let catalog_listings_for_vendor = |node: &Node| -> Vec<Listing> {
+            let (status, body) = peer_request(node, "/public/catalog");
+            assert!(status.contains("200"), "{status}");
+            let value: Value = serde_json::from_slice(&body).unwrap();
+            for entry in value["stores"].as_array().unwrap() {
+                let bytes = unhex(entry["store"].as_str().unwrap()).unwrap();
+                let store = Store::decode(&bytes).unwrap();
+                if store.id == vendor_store.id {
+                    return entry["listings"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|hex_str| {
+                            let raw = unhex(hex_str.as_str().unwrap()).unwrap();
+                            let listing = Listing::decode(&raw).unwrap();
+                            listing.verify().unwrap();
+                            listing
+                        })
+                        .collect();
+                }
+            }
+            Vec::new()
+        };
+
+        // Boot moderator with the stale directory listing already on disk.
+        let moderator = harness::open_node(
+            &mod_dir.0,
+            NetworkMode::Testnet4,
+            &chain,
+            1,
+            harness::unreachable_escrow(),
+        );
+        moderator.peers.use_fake(Arc::new(FakeVendorOnion {
+            expected_onion: vendor_onion.to_string(),
+            vendor: Arc::clone(&vendor),
+        }));
+
+        // The directory-replicated vendor must NOT be mistaken for a local demo store wallet.
+        assert!(
+            !moderator.store_wallets.contains_key("Railway Trial Ceramics"),
+            "admitted vendor must not be added to demo store_wallets at boot"
+        );
+        assert_eq!(
+            moderator.admitted_replica_urls(),
+            vec![format!("http://{vendor_onion}")],
+            "admitted vendor with stale directory listing must still be scheduled for HTTP replication"
+        );
+
+        // Before HTTP replication runs, moderator only holds the 1 stale directory listing.
+        let before = catalog_listings_for_vendor(&moderator);
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].content_hash().unwrap(), stale_hash);
+
+        // HTTP replication replaces the 1 stale listing with all 3 live listings.
+        assert_eq!(moderator.replicate_once(), 1);
+        let replicated = catalog_listings_for_vendor(&moderator);
+        let replicated_hashes: BTreeSet<[u8; 32]> = replicated
+            .iter()
+            .map(|listing| *listing.content_hash().unwrap().as_bytes())
+            .collect();
+        assert_eq!(replicated_hashes, live_hashes, "all 3 live listing hashes must replace the 1 stale hash");
+        assert!(!replicated_hashes.contains(stale_hash.as_bytes()));
+
+        // Subsequent refresh_market() must keep the 3 live listings and never resurrect the stale hash.
+        moderator.refresh_market();
+        let after_refresh: BTreeSet<[u8; 32]> = catalog_listings_for_vendor(&moderator)
+            .iter()
+            .map(|listing| *listing.content_hash().unwrap().as_bytes())
+            .collect();
+        assert_eq!(after_refresh, live_hashes);
+
+        // Rebooting moderator from the same data_dir immediately serves all 3 live listings at boot.
+        drop(moderator);
+        let rebooted = harness::open_node(
+            &mod_dir.0,
+            NetworkMode::Testnet4,
+            &chain,
+            1,
+            harness::unreachable_escrow(),
+        );
+        assert!(!rebooted.store_wallets.contains_key("Railway Trial Ceramics"));
+        let at_boot: BTreeSet<[u8; 32]> = catalog_listings_for_vendor(&rebooted)
+            .iter()
+            .map(|listing| *listing.content_hash().unwrap().as_bytes())
+            .collect();
+        assert_eq!(at_boot, live_hashes, "rebooted moderator must serve fresh replicated listings over stale directory cache");
+    }
 }

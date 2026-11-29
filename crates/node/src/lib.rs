@@ -492,6 +492,15 @@ impl Node {
             &seed_replica.admissions(),
         );
         seed_replica.set_live(live);
+        // Capture the fixture/demo sellers before `seed_replica.apply` adds
+        // directory-replicated listings to `catalog.listings`, so admitted
+        // vendors on disk are never mistaken for local demo stores.
+        let mut demo_listing_sellers = Vec::new();
+        for listing in &catalog.listings {
+            if !demo_listing_sellers.contains(&listing.seller) {
+                demo_listing_sellers.push(listing.seller.clone());
+            }
+        }
         // Nothing replicated is in the catalog yet: every store in it is one
         // this node serves itself, and a pull never removes those.
         seed_replica.apply(
@@ -527,13 +536,10 @@ impl Node {
         let labelers = Labelers::open(&dir, vault.clone())?;
         let mut store_wallets = BTreeMap::new();
         eprintln!("ob-node: opening the demo store wallets");
-        for listing in &catalog.listings {
-            if store_wallets.contains_key(&listing.seller) {
-                continue;
-            }
-            let name = format!("store-{}", slug(&listing.seller));
+        for seller in &demo_listing_sellers {
+            let name = format!("store-{}", slug(seller));
             let wallet = NodeWallet::open(&wallets, &name, &vault, network)?;
-            store_wallets.insert(listing.seller.clone(), Mutex::new(wallet));
+            store_wallets.insert(seller.clone(), Mutex::new(wallet));
         }
         // After the store wallets, which are only for the demo sellers, and
         // after the vendor labels, which index the demo listings.
