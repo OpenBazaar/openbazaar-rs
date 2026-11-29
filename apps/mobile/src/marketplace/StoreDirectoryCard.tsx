@@ -1,4 +1,5 @@
 import type { StoreSummary } from "../records";
+import { isDemoStore } from "../demoStores";
 import { formatRating, listingCountLabel, monogram, railLabels } from "../storeDirectory";
 import { FollowButton, type SharedDirectory } from "./FollowButton";
 import { MediaImage } from "./SellerKit";
@@ -17,6 +18,7 @@ export function StoreDirectoryCard({ store, onOpen, onFollowChanged, directory }
         <div className="ob-directory-title">
           <h2><button type="button" className="ob-directory-open" aria-label={`Open store ${store.name}`} onClick={() => onOpen(store.key)}>{store.name}</button></h2>
           {store.own && <span className="ob-directory-own">Your store</span>}
+          {isDemoStore(store) && <span className="ob-directory-demo">Demo</span>}
         </div>
         {!store.own && <div className="ob-directory-follow" onClick={event => event.stopPropagation()}><FollowButton storeId={store.key} onChanged={onFollowChanged} shared={directory}/></div>}
       </div>
