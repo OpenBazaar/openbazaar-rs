@@ -1,0 +1,41 @@
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[
+  font=\scriptsize,
+  life/.style={thick, black!55},
+  msg/.style={-{Stealth[length=1.8mm]}, thick},
+  dmsg/.style={{Stealth[length=1.8mm]}-{Stealth[length=1.8mm]}, thick},
+  hd/.style={draw, rounded corners=2pt, fill=black!5, minimum width=2.3cm, minimum height=0.55cm, font=\small\bfseries},
+  lab/.style={align=center, text width=5.7cm, inner sep=1pt},
+  phase/.style={font=\scriptsize\itshape, text=black!70, anchor=west, fill=white, inner sep=2pt},
+  note/.style={draw, rounded corners=2pt, fill=white, align=center, inner sep=3pt},
+]
+\def\xB{0}\def\xV{6.2}\def\xM{12.4}
+\node[hd] at (\xB,0) {Buyer (1)};
+\node[hd] at (\xV,0) {Vendor (2)};
+\node[hd, fill=black!14] at (\xM,0) {Moderator (3)};
+\draw[life] (\xB,-0.3) -- (\xB,-14.7);
+\draw[life] (\xV,-0.3) -- (\xV,-14.7);
+\draw[life, dashed] (\xM,-0.3) -- (\xM,-14.7);
+
+\node[phase] at (-0.9,-0.95) {Setup: no funds at risk, moderator offline};
+\draw[msg] (\xB,-2.0) -- node[lab, above] {\code{OBXO}: params, $(B_0,B_1,A_\Buyer)$, three PoKs,\\ $\VEnc_K(f_\Buyer(3))$} (\xV,-2.0);
+\draw[msg] (\xV,-3.5) -- node[lab, above] {\code{OBXR}: $(V_0,V_1,A_\Vendor)$, PoKs, $\VEnc_K(f_\Vendor(3))$,\\ $a_\Vendor$, $f_\Vendor(1)$, $\sigma_\Vendor$ over the terms} (\xB,-3.5);
+\draw[msg] (\xB,-4.9) -- node[lab, above] {\code{OBXC}: $a_\Buyer$, $f_\Buyer(2)$, $\sigma_\Buyer$ over the terms} (\xV,-4.9);
+
+\node[note, text width=8.6cm] at (3.1,-6.0) {Buyer pays $(S,A)$ from any Monero wallet; both parties scan with $a$ and wait for 10 confirmations};
+
+\node[phase] at (-0.9,-6.95) {Cooperative settlement: moderator not contacted};
+\draw[msg] (\xB,-7.8) -- node[lab, above] {\code{OBSP}: winner, attempt, salt, fee rate, ring inputs} (\xV,-7.8);
+\draw[dmsg] (\xB,-8.7) -- node[lab, above] {\code{OBPP}: round-1 preprocess} (\xV,-8.7);
+\draw[dmsg] (\xB,-9.5) -- node[lab, above] {\code{OBSS}: round-2 signature share} (\xV,-9.5);
+\node[note, text width=6.4cm] at (3.1,-10.35) {either side broadcasts the CLSAG-signed transaction};
+
+\node[phase] at (-0.9,-11.2) {Dispute (claimant drawn as the buyer)};
+\draw[msg] (\xB,-12.1) -- node[lab, above, text width=9cm, fill=white, fill opacity=0.9, text opacity=1] {\code{OBXD} dispute letter: own $f(3)$, counterparty $\VEnc$, view key, partial key images} (\xM,-12.1);
+\node[note, text width=3.4cm] at (\xM-2.0,-13.0) {verify, scan, decrypt $s_\Mod$};
+\draw[dmsg] (\xB,-14.0) -- node[lab, above, text width=9cm, fill=white, fill opacity=0.9, text opacity=1] {\code{OBXG} ruling, then \code{OBSP}/\code{OBPP}/\code{OBSS} co-signing} (\xM,-14.0);
+\end{tikzpicture}
+\caption{Message flow. Setup is a three-message exchange between buyer and vendor; the moderator receives nothing until a dispute. The cooperative path signs with shares 1 and 2; a dispute signs with the winner's share and the moderator's reconstructed share~3. Dashed lifeline: the moderator is offline on the happy path.}
+\label{fig:sequence}
+\end{figure}

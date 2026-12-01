@@ -1,0 +1,12 @@
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{Monero multisig and threshold CLSAG.} Monero's wallet-level multisig builds shared wallets through interactive key exchange among all participants, and signing then requires a series of messages between the signers. The threshold CLSAG used here comes from the FROST-based construction in the Rust Monero libraries (the \code{monero-clsag} and \code{monero-wallet} crates with \code{multisig}); we reuse it without change and contribute the escrow protocol above it: the offline-moderator setup, the verifiable delivery of the third share, the dispute and ruling procedure, and the signing discipline. FROST itself is due to Komlo and Goldberg~\cite{komlo2020frost}; CLSAG to Goodell, Noether, and RandomRun~\cite{goodell2019clsag}.
+
+\paragraph{Bitcoin escrow.} Original OpenBazaar escrow used 2-of-3 script multisignatures that put the moderator's key on chain. The companion design~\cite{openbazaar2026} replaces them with a MuSig2 key-path output~\cite{nick2021musig2}, presigned timelocked spends, and an adaptor signature whose secret is split with a moderator half encrypted under a related bit-by-bit scheme. The Monero escrow shares the verifiable-encryption idea but, for the reasons in Section~\ref{sec:constraints}, uses threshold signing in place of presigning.
+
+\paragraph{Verifiable secret sharing and encryption.} Feldman's verifiable secret sharing~\cite{feldman1987} supplies the share checks of the key generation; Stadler's publicly verifiable secret sharing~\cite{stadler1996} and Camenisch and Shoup's verifiable encryption of discrete logarithms~\cite{camenisch2003} are the classical routes to proving a ciphertext holds a committed value. We use the elementary bit-by-bit ElGamal route because it needs only Ed25519 group operations and keeps verification simple, at the cost of size.
+
+\paragraph{Sigma protocols.} The $\Pok$, $\Dleq$, and OR proofs are the classical Schnorr~\cite{schnorr1991}, Chaum--Pedersen~\cite{chaum1992}, and Cramer--Damg\aa rd--Schoenmakers~\cite{cramer1994} constructions made non-interactive by Fiat--Shamir~\cite{fiatshamir1986}.
+
+\paragraph{Future Monero upgrades.} FCMP++~\cite{parker2024fcmp} would replace ring signatures with full-chain membership proofs; Section~\ref{sec:limits} states how this design relates to it.

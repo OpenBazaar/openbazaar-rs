@@ -1,0 +1,58 @@
+\section{Key Generation Without the Moderator}
+\label{sec:dkg}
+
+\subsection{Polynomials and the combined key}
+Buyer ($\Buyer$) and vendor ($\Vendor$) each sample a private degree-one polynomial and a view-key half:
+\[
+f_X(x) \;=\; x_0 + x_1\,x \pmod{\ell},\qquad a_X\in\Zl,\qquad X\in\{\Buyer,\Vendor\}.
+\]
+Each publishes the commitments $(X_0, X_1, A_X) = (x_0G,\;x_1G,\;a_XG)$. The combined polynomial is $f=f_\Buyer+f_\Vendor$, so
+\begin{align*}
+s &= f(0) = b_0+v_0, & S &= B_0+V_0,\\
+s_i &= f(i) = f_\Buyer(i)+f_\Vendor(i)\ \ (i=1,2,3), & S_i &= S + i\,(B_1+V_1) = s_iG,\\
+a &= a_\Buyer + a_\Vendor, & A &= A_\Buyer + A_\Vendor .
+\end{align*}
+Figure~\ref{fig:shares} shows the sharing. The escrow address is the ordinary Monero address $(S,A)$; no integrated address or subaddress is used. Every verification share $S_i$ is computable by anyone from the four commitments, so every claimed share can be checked.
+
+\input{figures/shares}
+
+\subsection{Who gets which share}
+Participant $j$ needs $f_\Buyer(j)$ and $f_\Vendor(j)$. The buyer keeps $f_\Buyer(1)$ and sends $f_\Buyer(2)$ to the vendor in plaintext inside the sealed channel. The vendor keeps $f_\Vendor(2)$ and sends $f_\Vendor(1)$ to the buyer. The moderator's two halves, $f_\Buyer(3)$ and $f_\Vendor(3)$, are \emph{not} sent to it; each party instead publishes a verifiable encryption of its half under the moderator's key $K$ (Section~\ref{sec:venc}). Table~\ref{tab:shares} summarises what each party ends up knowing.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+ & Buyer & Vendor & Moderator \\
+\midrule
+Combined share $s_i$ & $f_\Buyer(1)+f_\Vendor(1)$ & $f_\Buyer(2)+f_\Vendor(2)$ & $f_\Buyer(3)+f_\Vendor(3)$, only after a dispute \\
+View key $a$ & yes & yes & only if a letter reveals it \\
+Spend key $s$ & never & never & never \\
+Terms signing key & $b_0$ & $v_0$ & --- \\
+\bottomrule
+\end{tabular}
+\caption{What each participant holds. No one ever computes $s$; signing uses Lagrange-weighted shares (Equation~\ref{eq:lagrange}).}
+\label{tab:shares}
+\end{table}
+
+\subsection{The three setup messages}
+\begin{description}[leftmargin=0pt, labelsep=0.5em, itemsep=4pt]
+\item[Round 1, buyer $\to$ vendor (\code{OBXO}).] The escrow parameters (Section~\ref{sec:terms}); the buyer's commitments $(B_0,B_1,A_\Buyer)$; three $\Pok$ proofs for $(b_0,b_1,a_\Buyer)$; and $\VEnc_K(f_\Buyer(3))$. The buyer first checks that the parameters embed exactly the moderator record it expects and satisfy its local policy at the current tip.
+\item[Round 2, vendor $\to$ buyer (\code{OBXR}).] The vendor verifies the three $\Pok$ proofs and the buyer's $\VEnc$ against $B_0+3B_1$. It then replies with its commitments, three $\Pok$ proofs, $\VEnc_K(f_\Vendor(3))$, its view half $a_\Vendor$, the share $f_\Vendor(1)$, and a Schnorr signature $\sigma_\Vendor$ with key $v_0$ over the terms digest.
+\item[Round 3, buyer $\to$ vendor (\code{OBXC}).] The buyer verifies the vendor's proofs, its $\VEnc$ against $V_0+3V_1$, that $a_\Vendor\,G = A_\Vendor$, and that $f_\Vendor(1)\,G = V_0+V_1$. It then signs the terms with $b_0$ and sends $a_\Buyer$, $f_\Buyer(2)$, and $\sigma_\Buyer$. The vendor verifies $a_\Buyer\,G=A_\Buyer$ and $f_\Buyer(2)\,G=B_0+2B_1$ and checks $\sigma_\Buyer$.
+\end{description}
+Each party's finalisation builds the same two objects: the FROST threshold keys (threshold 2 of 3, Lagrange interpolation, group key $S$, verification shares $S_1,S_2,S_3$) from its combined share, after checking $s_iG=S_i$; and the Monero \code{ViewPair} $(S,a)$ after checking $aG=A$.
+
+\subsection{Why each check is there}
+\paragraph{Rogue keys.} The vendor replies after seeing the buyer's commitments. Without a proof of knowledge it could choose $V_0 = Z - B_0$ for a point $Z$ whose discrete logarithm it alone knows, making $S=Z$ a key it controls. The $\Pok$ proofs for $b_0,b_1,a_X$ stop that, and they are bound to the digest of the escrow parameters and the party number so they cannot be replayed into another order or role. This is the same defence used in FROST's key generation~\cite{komlo2020frost}.
+
+\paragraph{Share consistency.} A party that sends a wrong share to its counterparty would leave that counterparty with a share that does not lie on the agreed line. Checking $f_X(j)\,G = X_0 + j\,X_1$ against the public commitments, in the style of Feldman's verifiable secret sharing~\cite{feldman1987}, detects this before anything is funded.
+
+\paragraph{Moderator share.} The same check cannot be run for the moderator's share, since the moderator is offline. That is the job of the verifiable encryption.
+
+\paragraph{Distinct keys.} The terms require $B_0$, $V_0$, the moderator's ruling key, and its encryption key to be pairwise distinct, and require $S$, $B_1+V_1$, $A$, and every $S_i$ to be non-identity, so that no degenerate sharing is accepted.
+
+\paragraph{Abort behaviour.} Nothing is at stake until the buyer funds. A buyer should fund only after it has sent round 3, and a vendor should ship only after it has finished round 3 and scanned confirmed funding. If either side aborts earlier, the other discards its state.
+
+\paragraph{Per-order signing keys.} The constant terms $b_0$ and $v_0$ double as the parties' per-order Schnorr signing keys for the terms and for dispute letters, so no long-term identity key appears in the escrow. This reuse is domain-separated by tagged hashing, but we give no joint security proof for it (Section~\ref{sec:limits}).

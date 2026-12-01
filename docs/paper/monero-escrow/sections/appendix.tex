@@ -1,0 +1,64 @@
+\section{Lagrange Coefficients}
+\label{app:lagrange}
+
+For participants $i\ne j$ in $\{1,2,3\}$ and a degree-one $f$, $f(0)=\lambda_{i|ij}f(i)+\lambda_{j|ij}f(j)$ with $\lambda_{i|ij}=j/(j-i)$. The three pairs are:
+\begin{center}
+\small
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Pair & $\lambda_i$ & $\lambda_j$ \\
+\midrule
+$\{1,2\}$ & $\lambda_1=2$ & $\lambda_2=-1$ \\
+$\{1,3\}$ & $\lambda_1=3/2$ & $\lambda_3=-1/2$ \\
+$\{2,3\}$ & $\lambda_2=3$ & $\lambda_3=-2$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+Check for $\{1,2\}$: $2f(1)-f(2)=2(s+c)-(s+2c)=s$. Check for $\{1,3\}$: $\tfrac32(s+c)-\tfrac12(s+3c)=s$. Check for $\{2,3\}$: $3(s+2c)-2(s+3c)=s$.
+
+\section{Key-Image Reconstruction}
+\label{app:keyimage}
+
+Let $P=oG+S$ be a funding output and let $\{X,\Mod\}$ be the pair of the claimant and the moderator. The claimant publishes $I_X=s_X\Hp(P)$ with a $\Dleq$ proof against $S_X=s_XG$; the moderator computes $I_\Mod=s_\Mod\Hp(P)$. Then
+\begin{align*}
+\lambda_X I_X + \lambda_\Mod I_\Mod + o\,\Hp(P)
+&= \bigl(\lambda_X s_X + \lambda_\Mod s_\Mod + o\bigr)\Hp(P)\\
+&= (s+o)\,\Hp(P)\;=\;x\,\Hp(P)\;=\;I,
+\end{align*}
+since $\lambda_Xs_X+\lambda_\Mod s_\Mod=f(0)=s$.
+
+\section{Verifiable Encryption Identities}
+\label{app:venc}
+
+With $A_i=r_iG$ and $B_i=r_iK+b_iG$, and $\hat A=\sum_i2^iA_i$, $\hat B=\sum_i2^iB_i$:
+\[
+\hat A=\rho G,\qquad \hat B=\rho K+\Bigl(\sum_i2^ib_i\Bigr)G=\rho K+tG,\qquad \rho=\sum_i2^ir_i,
+\]
+so $\hat B-T=\rho K$ when $T=tG$, and $\Dleq(G,K;\hat A,\hat B-T)$ with witness $\rho$ is a valid statement. The moderator's decryption is $B_i-k_{\mathrm{xmr}}A_i=r_iK+b_iG-k_{\mathrm{xmr}}r_iG=b_iG$ because $K=k_{\mathrm{xmr}}G$.
+
+\section{Message Formats}
+\label{app:formats}
+
+Every message is a four-byte magic, a one-byte version (1), then the fields below. Scalars are 32 bytes (canonical), points 32 bytes (compressed, canonical, in the prime-order subgroup), \code{var} a length-prefixed byte string.
+
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{@{}llllX@{}}
+\toprule
+Magic & Message & From $\to$ to & Size & Fields \\
+\midrule
+\code{OBXM} & Moderator record & published & $<1$~KiB & ruling key, encryption key $K$, filing fee, policy \\
+\code{OBXP} & Escrow parameters & --- & $<1$~KiB & network, order id, moderator record, amount, $h_0,h_F,h_D$, two payout addresses \\
+\code{OBXE} & Escrow terms & --- & $<1$~KiB & parameters, two $(X_0,X_1,A_X)$ commitments \\
+\code{OBXS} & Signed terms & --- & $<1$~KiB & terms, buyer and vendor Schnorr signatures \\
+\code{OBXO} & Buyer open & $\Buyer\to\Vendor$ & 47.5~KiB+ & parameters, buyer commitments, three $\Pok$, $\VEnc_K(f_\Buyer(3))$ \\
+\code{OBXR} & Vendor reply & $\Vendor\to\Buyer$ & 47.5~KiB+ & vendor commitments, three $\Pok$, $\VEnc_K(f_\Vendor(3))$, $a_\Vendor$, $f_\Vendor(1)$, $\sigma_\Vendor$ \\
+\code{OBXC} & Buyer confirm & $\Buyer\to\Vendor$ & $\approx$130~B & $a_\Buyer$, $f_\Buyer(2)$, $\sigma_\Buyer$ \\
+\code{OBXD} & Dispute letter & claimant $\to\Mod$ & 48--53~KiB & signed terms, role, \code{funding\_id}, $a$, $f_X(3)$, counterparty $\VEnc$, $\le16$ partial key images, memo, signature \\
+\code{OBXG} & Ruling & $\Mod\to$ parties & $\approx$170~B & terms digest, \code{funding\_id}, winner, ruling key, signature \\
+\code{OBSP} & Spend proposal & proposer $\to$ co-signer & $\approx$ rings & terms digest, winner, attempt, salt, fee rate, inputs with rings \\
+\code{OBPP} & Preprocess & both ways & --- & attempt, sender id, round-1 bytes \\
+\code{OBSS} & Signature share & both ways & --- & attempt, sender id, round-2 bytes \\
+\bottomrule
+\end{tabularx}
+\end{center}
