@@ -1,0 +1,48 @@
+\section{Threshold Spending}
+\label{sec:spend}
+
+\subsection{Spend authority and key images}
+For each funding output $P=oG+S$ with public offset $o$ (known to any holder of the view key), the one-time secret is $x=o+s$. With a signing pair $\{i,j\}$ and Equation~\ref{eq:lagrange},
+\[
+x \;=\; o + \lambda_{i|ij}s_i + \lambda_{j|ij}s_j,
+\]
+so each signer contributes a Lagrange-weighted share and the offset is applied identically by both. The key image decomposes the same way:
+\begin{equation}
+I \;=\; x\,\Hp(P) \;=\; \lambda_{i|ij}\,I_i \;+\; \lambda_{j|ij}\,I_j \;+\; o\,\Hp(P),\qquad I_i = s_i\,\Hp(P).
+\label{eq:image}
+\end{equation}
+Each $I_i$ is a \emph{partial key image}. A signer can prove with a $\Dleq$ proof that $I_i$ and its public verification share $S_i=s_iG$ use the same $s_i$ over the bases $\Hp(P)$ and $G$, without revealing $s_i$. FROSTLASS uses exactly this in its first round; Section~\ref{sec:dispute} uses it again to let the moderator learn $I$.
+
+\subsection{The shape of a spend}
+Every spend is a single Monero transaction (type CLSAG with Bulletproofs+) that
+\begin{itemize}
+\item takes \emph{all} confirmed funding outputs as inputs, each with a 16-member ring;
+\item pays one destination, the payout address of the winner from the signed terms; and
+\item returns a zero-valued change output to the escrow's own \code{ViewPair}, which satisfies Monero's two-output rule and mirrors what a standard wallet produces.
+\end{itemize}
+The payout is $F-f$ where $F$ is the total funding and $f$ the network fee. Because the fee depends on the transaction size, which depends on the encoded amounts, the signer builds a probe transaction first to read the necessary fee and rebuilds with the payout filled in; if the fee changes it repeats once more, and rejects the proposal if it has not converged. The fee must be positive and at most the smaller of the moderator's cap and the local cap, and the payout must be positive.
+
+\subsection{Proposals are validated, not trusted}
+One party proposes a spend (\code{OBSP}) carrying the terms digest, the winner, an attempt counter, a fresh random salt, a fee rate, and the funding inputs with their rings. Before it computes anything, every signer---including the proposer---runs the same validation against its \emph{own} funding scan:
+\begin{enumerate}
+\item the terms digest is the escrow's, and the winner is the payee that signer expects;
+\item the input count equals the number of confirmed funding outputs, with no duplicate keys, in the canonical order;
+\item each input's one-time key, offset, amount, and mask equal the scanned output's, its real ring member is that output's key and commitment, and the ring has 16 members;
+\item the destination is the payout address from the signed terms, and the fee satisfies the caps above.
+\end{enumerate}
+A co-signer that passes every check builds the same transaction as the proposer without any further message. A proposal that fails any check receives no signature share. The one thing a signer cannot verify is the \emph{quality} of the decoys the proposer chose; Section~\ref{sec:limits} notes it.
+
+\subsection{Deterministic construction and the outgoing view key}
+Signers must produce byte-identical transactions for their shares to combine. The transaction builder derives the per-output secrets from an \emph{outgoing view key}, so we derive that key deterministically from shared inputs:
+\[
+\mathit{ovk} \;=\; \Hash\bigl(\text{ovk};\ a,\ \text{terms digest},\ \text{winner},\ \text{attempt},\ \text{salt},\ \text{digest of inputs}\bigr).
+\]
+Because the salt is fresh and the attempt counter and input digest are folded in, two different proposals never share an outgoing view key, so a retry with different decoys never reuses a transaction secret.
+
+\subsection{Two rounds, one attempt, nonces in memory only}
+Signing is FROSTLASS in two rounds over the validated transaction: each signer produces a \emph{preprocess} (\code{OBPP}) holding nonce commitments and its partial key image proofs; then, given the peer's preprocess, a \emph{signature share} (\code{OBSS}); and the share from the peer completes the transaction. Each message carries the attempt number and the sender's participant id, and a receiver rejects a message whose attempt or sender is not the one it expects.
+
+The in-progress machines (awaiting a preprocess, awaiting a share) are deliberately not cloneable and are never serialised. Reusing a threshold-Schnorr nonce across two messages reveals the signer's key share, and the upstream transaction machine does not allow its preprocess state to be cached. So a crash or timeout in the middle of signing never resumes: the parties discard the state, increment the attempt, and start over with a new salt and thus fresh nonces and a fresh outgoing view key. A stale message from an earlier attempt is rejected by its attempt number.
+
+\subsection{Result}
+The output of a completed attempt is an ordinary signed Monero transaction. Anyone may broadcast it. Its key images are those of Equation~\ref{eq:image}, and its CLSAG signatures verify under the standard algorithm; the tests of Section~\ref{sec:impl} check both.

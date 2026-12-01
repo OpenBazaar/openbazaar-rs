@@ -1,0 +1,31 @@
+\section{Verifying Funding}
+\label{sec:funding}
+
+Buyer, vendor, and moderator each decide independently what counts as funding, from their own daemon and the escrow's \code{ViewPair} $(S,a)$. Nobody trusts another party's claim about what was paid. The scan covers the blocks $[h_0,\min(h_F,\text{tip})]$ in chunks of 500, and an output is counted as funding only if all of the following hold.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{4.1cm}X@{}}
+\toprule
+Rule & Reason \\
+\midrule
+At least 10 confirmations against the tip & Monero does not allow spending a younger output; a shallow output may be reorganised away. \\
+No additional \code{unlock\_time} & A locked output cannot be swept on demand. \\
+One-time key is torsion-free and not the identity & A small-order component can make an output unspendable or break key-image arithmetic. \\
+Each one-time key counted once & Burning-bug protection: a duplicate key shares one key image, so only one copy is spendable. \\
+Total at least the agreed amount & The escrow must hold what the terms promised. Overfunding is allowed and all of it is swept. \\
+At most 16 outputs & Bounds the size of a spend, a proposal, and a dispute letter. \\
+\bottomrule
+\end{tabularx}
+\caption{Funding rules.}
+\label{tab:funding-rules}
+\end{table}
+
+Accepted outputs are sorted by $(\text{height},\text{txid},\text{index in tx},\text{key})$, so every party derives the same ordered set. The set is committed by
+\[
+\mathit{funding\_id} \;=\; \Hash\bigl(\text{funding};\ \{\text{height},\ \text{txid},\ \text{index},\ P,\ \text{amount}\}\bigr),
+\]
+which is part of every ruling's key (Section~\ref{sec:dispute}). Funding may be one transaction, several, or an exchange withdrawal: the funding output is a normal output to a normal address, and the buyer's wallet needs no knowledge of the escrow.
+
+\paragraph{Scanning cost and privacy.} The scan downloads blocks and scans them locally with the view key. It never asks a daemon about a particular transaction or output, and it never hands the view key to a third-party server, so a daemon sees block-range requests and nothing about which outputs are the escrow's.

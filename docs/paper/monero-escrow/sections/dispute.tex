@@ -1,0 +1,43 @@
+\section{Dispute Resolution}
+\label{sec:dispute}
+
+\subsection{The dispute letter}
+A claimant $X\in\{\Buyer,\Vendor\}$ builds one letter (\code{OBXD}) for the moderator, sealed to it, before $h_D$. The letter is \emph{self-verifying}: the moderator needs nothing else and contacts no one. It carries, in order:
+\begin{enumerate}
+\item the signed terms;
+\item the claimant's role and the \code{funding\_id} it believes in;
+\item the view key $a$, so the moderator can scan the escrow's funding;
+\item the claimant's own half of the moderator share, $f_X(3)$, in plaintext (32 bytes);
+\item the counterparty's $\VEnc_K(f_Y(3))$, forwarded from setup;
+\item one \emph{partial key image} per funding output: $(P,\ I_X=s_X\Hp(P),\ \Dleq\text{ proof})$, with $s_X$ the claimant's combined share (at most 16);
+\item a memo of at most 4096 bytes for the evidence or the claimant's case; and
+\item the claimant's Schnorr signature over the letter, with its per-order key.
+\end{enumerate}
+Revealing $f_X(3)$ to the moderator costs the claimant nothing: it is one point on its polynomial, useless without the counterparty's half and not enough, even with both, to learn $s$. The letter is about 48--53~KiB depending on the number of funding outputs and the memo.
+
+\input{figures/pipeline}
+
+\subsection{Verification, cheapest first}
+Figure~\ref{fig:pipeline} orders the moderator's checks. Terms, record, signature, and deadline are checked before any proof is evaluated, any proof before any ciphertext is decrypted, and decryption before any signing key is built. A letter that is malformed, late, or for another moderator is dropped at a stage that costs almost nothing; only a letter that passes the algebraic checks reaches the chain.
+
+\subsection{Reconstructing the key image}
+The moderator holds $s_\Mod$ but not $s_X$, so it cannot compute $I$ on its own; it holds $I_\Mod=s_\Mod\Hp(P)$ and receives $I_X$ with a proof tying it to the public $S_X$. By Equation~\ref{eq:image},
+\[
+I \;=\; \lambda_{X|X\Mod}\,I_X \;+\; \lambda_{\Mod|X\Mod}\,I_\Mod \;+\; o\,\Hp(P).
+\]
+The moderator accepts $I$ only if the proof verifies, $I$ is not the identity, and $I$ is torsion-free. The Lagrange coefficients are the ones for the pair $\{X,3\}$ (Appendix~\ref{app:lagrange}).
+
+\subsection{Checking that the escrow is unspent, without asking}
+A moderator must refuse to rule if the funds are gone: a buyer and vendor may have already settled cooperatively, one of them may then dispute anyway, or a ruling may race a cooperative spend. The obvious check is the daemon's \code{is\_key\_image\_spent} request. We do not use it, because it hands the daemon exactly the list of key images the moderator is tracking, linking the moderator's case to a particular on-chain spend, or to its absence. Instead the moderator fetches every block from the height of the first funding output to the tip and rejects the letter if any input in any transaction carries a reconstructed key image. A daemon sees only a range of heights, which is the same request any wallet makes while syncing. The range is bounded by the policy's lifetime cap. The price is bandwidth proportional to the number of blocks since funding.
+
+\subsection{Ruling and equivocation}
+When the letter verifies, the moderator rules for exactly one of the two parties. Rulings are binary in v1: the winner is the buyer or the vendor, and the whole escrow, less the fee, goes to the winner's signed payout address. The moderator records the ruling in a store keyed by $(\text{signed-terms digest},\ \mathit{funding\_id})$ before it signs anything, and refuses to record the opposite winner for the same key. The signed ruling is
+\[
+\sigma_{\text{rule}}=\mathrm{Sign}_{k_s}\bigl(\Hash(\text{ruling};\ \text{terms digest},\ \mathit{funding\_id},\ \text{winner},\ K_s)\bigr),
+\]
+and any two valid rulings by the same ruling key for the same escrow that name opposite winners form a transferable proof of equivocation.
+
+The ruling is an accountability record and not an authorisation. The chain accepts the spend because two key shares signed it, not because of $\sigma_{\text{rule}}$; what $\sigma_{\text{rule}}$ gives the parties and the market is a public, signed commitment to hold the moderator to. After ruling, the moderator verifies the winner's proposal with the checks of Section~\ref{sec:spend}, using the policy in its own record as the fee cap, and starts the two-round signing with the winner. The winner's signature share completes the transaction.
+
+\subsection{If nobody answers}
+If the counterparty has vanished but the moderator is reachable, a dispute can pay the claimant if the moderator rules for it. If the moderator has vanished but the counterparty cooperates, a cooperative settlement works. If both vanish, no one can spend (Section~\ref{sec:limits}).

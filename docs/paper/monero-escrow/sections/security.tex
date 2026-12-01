@@ -1,0 +1,81 @@
+\section{Security Analysis}
+\label{sec:security}
+
+We argue each property informally from the assumptions of Section~\ref{sec:model}. We give no machine-checked or game-based proof; Section~\ref{sec:limits} says so.
+
+\begin{property}[No unilateral spend]
+A single participant, or an outsider, cannot produce a valid spend.
+\end{property}
+\emph{Argument.} The spend key is a degree-one Shamir secret, so one share is information-theoretically independent of $s$. Knowing the view key $a$ lets a party find outputs but not spend them. A spend needs a CLSAG under $x=o+s$, which by the upstream scheme's security needs two shares. The moderator holds at most one share and, even after a dispute, still lacks the second; the claimant's share leaves the claimant's machine only as a partial key image with a proof, never as a scalar.
+
+\begin{property}[Recoverable moderator share]
+If both parties completed setup, then on any later dispute the moderator can reconstruct $s_\Mod$ from the claimant's own half and the counterparty's ciphertext.
+\end{property}
+\emph{Argument.} At setup each party verified the other's $\VEnc$ against the other's committed $F(3)$, so by the soundness argument of Section~\ref{sec:venc} the ciphertext opens to exactly $f_Y(3)$. At dispute the claimant supplies $f_X(3)$ and the moderator checks it against $X_0+3X_1$; the sum is checked against $S_3=S+3(B_1+V_1)$. A party that sent a poisoned ciphertext is caught at setup, before any funding. Neither party can therefore make the dispute path fail by choosing its own share badly.
+
+\begin{property}[Spend integrity]
+An honest signer produces a signature share only for a transaction that pays the agreed address, spends the funding that signer verified, and charges a bounded fee.
+\end{property}
+\emph{Argument.} The signer rebuilds the transaction itself from its own scan, the signed terms, the proposal's rings and fee rate, and a deterministic outgoing view key. The share is bound to the resulting message by the threshold scheme's binding factor. A co-signer that proposes a different destination, extra or missing inputs, a different amount, or a fee above the cap produces a transaction the honest signer would not have built; the honest signer refuses, and an incompatible share cannot be completed into a valid signature.
+
+\begin{property}[Nonce safety]
+No signing nonce is used for two different messages.
+\end{property}
+\emph{Argument.} Nonces exist only inside non-cloneable in-memory machines that are consumed by the step that uses them and are never serialised. Any interruption starts a new attempt with a new salt, and thus new nonces and a new outgoing view key; attempt numbers and sender ids are checked on every message.
+
+\begin{property}[Cross-escrow isolation]
+A proof, ciphertext, partial key image, signature, or ruling made for one escrow cannot be replayed in another or in another role.
+\end{property}
+\emph{Argument.} Every proof binds the digest of the parameters or of the signed terms, the participant number, and, where relevant, the output key and the moderator key into its Fiat--Shamir challenge. Rulings bind the terms digest, the funding id, the winner, and the ruling key.
+
+\begin{property}[No dispute after release]
+A moderator does not rule on an escrow that has already been spent in a block it can see.
+\end{property}
+\emph{Argument.} The moderator reconstructs every funding output's key image and scans all blocks since first funding for any input with that image. A cooperative spend that has confirmed appears in that range. The reconstruction is correct because Equation~\ref{eq:image} holds and the partial image is proved to use the claimant's committed share. This does not cover a spend still in the mempool (Section~\ref{sec:limits}).
+
+\begin{property}[Equivocation is detectable]
+A moderator that signs rulings for both parties of one funded escrow produces a transferable proof against itself.
+\end{property}
+\emph{Argument.} The ruling store refuses a second, opposite winner. A moderator that bypasses its store and signs both produces two valid signatures over opposite winners for one $(\text{terms digest},\mathit{funding\_id})$ under one ruling key, which anyone can verify. Note that only one of the two spends can confirm, because they would share key images; the signed rulings are evidence, not a prevention.
+
+\begin{property}[Chain privacy]
+Funding and settlement are indistinguishable from ordinary Monero activity, and no daemon learns the moderator's key images.
+\end{property}
+\emph{Argument.} Funding is a payment to a standard address. A settlement is one ordinary CLSAG transaction with two outputs. The only escrow-specific fingerprint is the escrow's own address having been funded, and an observer without $a$ cannot see that. Unspent checks use block-range requests only.
+
+\paragraph{Attacks considered.} Table~\ref{tab:attacks} lists the attacks we considered and where each is stopped.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{4.3cm}X@{}}
+\toprule
+Attack & Defence \\
+\midrule
+Vendor picks $V_0=Z-B_0$ (rogue key) & Three $\Pok$ proofs per party, bound to the parameters digest and role. \\
+Counterparty sends a poisoned moderator share & $\VEnc$ verified against the committed $F(3)$ before funding. \\
+Wrong plaintext share to the counterparty & Checked against $X_0+jX_1$ at receipt. \\
+Small-order or non-canonical points & Canonical, torsion-free, non-identity enforced at every decode; fuzzed. \\
+Co-signer redirects the payout or inflates the fee & Independent proposal validation; fee cap from both policies. \\
+Retry reuses a nonce & Memory-only, non-cloneable machines; attempt counter; fresh salt. \\
+Fake funding (locked, young, duplicated, torsioned) & Funding rules of Table~\ref{tab:funding-rules}, run by each party on its own daemon. \\
+Dispute after cooperative settlement & Key-image reconstruction and block-range spent check. \\
+Moderator rules twice & Ruling store; equivocation proof. \\
+Replay into another escrow & Digests bound into every challenge. \\
+Oversized or malformed letters & Length-checked decoders; at most 16 inputs; memo at most 4096 bytes; checks ordered cheapest first. \\
+Daemon learns key images & Block-range scan, no \code{is\_key\_image\_spent}. \\
+Escrow outlives CLSAG & Optional FCMP++ horizon in the policy. \\
+\bottomrule
+\end{tabularx}
+\caption{Attacks considered and where they are stopped.}
+\label{tab:attacks}
+\end{table}
+
+\subsection{Collusion}
+Any two of the three can sign, so the design offers no protection against two of them acting together.
+\begin{itemize}
+\item Buyer and vendor together own the funds; there is nothing to protect.
+\item Buyer and moderator can take the funds from the vendor by a ruling for the buyer after delivery.
+\item Vendor and moderator can take the funds from the buyer by a ruling for the vendor without delivery.
+\end{itemize}
+The mitigation is the usual one for moderated marketplaces: moderators are chosen by the parties (the vendor names them in its signed record, and the buyer may decline), carry a public record, and sign rulings that make double dealing visible. We do not claim more.

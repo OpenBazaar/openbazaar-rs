@@ -1,0 +1,87 @@
+% Offline-moderator 2-of-3 threshold escrow for Monero (whitepaper).
+%
+% Build:
+%   cd docs/paper/monero-escrow
+%   tectonic main.tex
+%   cp main.pdf monero-escrow.pdf
+\documentclass[11pt]{article}
+
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[T1]{fontenc}
+  \usepackage[utf8]{inputenc}
+  \usepackage{lmodern}
+\fi
+\usepackage[letterpaper,margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs,tabularx,array,longtable}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,calc,shapes.geometric,backgrounds}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{xurl}
+\usepackage[hidelinks]{hyperref}
+\usepackage{microtype}
+\usepackage{caption}
+
+% Allow tall figures (the message-flow diagram) to float near their first mention.
+\renewcommand{\topfraction}{0.9}
+\renewcommand{\bottomfraction}{0.9}
+\renewcommand{\textfraction}{0.08}
+\renewcommand{\floatpagefraction}{0.75}
+
+\setlist{itemsep=2pt,topsep=4pt}
+\setlength{\emergencystretch}{3em}
+\captionsetup{font=small,labelfont=bf}
+
+\newtheorem{property}{Property}
+\theoremstyle{definition}
+\newtheorem{assumption}{Assumption}
+\newtheorem{goal}{Goal}
+
+\newcommand{\code}[1]{\texttt{\small #1}}
+\newcommand{\Hash}{\mathsf{H}}
+\newcommand{\Hp}{\mathsf{H}_p}
+\newcommand{\Hs}{\mathsf{H}_s}
+\newcommand{\Zl}{\mathbb{Z}_\ell}
+\newcommand{\VEnc}{\mathsf{VEnc}}
+\newcommand{\Pok}{\mathsf{PoK}}
+\newcommand{\Dleq}{\mathsf{DLEQ}}
+\newcommand{\Buyer}{\mathsf{B}}
+\newcommand{\Vendor}{\mathsf{V}}
+\newcommand{\Mod}{\mathsf{M}}
+
+\title{Offline-Moderator 2-of-3 Threshold Escrow for Monero:\\FROST-Based CLSAG Multisig with Verifiably Encrypted Moderator Shares}
+\author{Brian Hoffman\\[2pt]\normalsize OpenBazaar project}
+\date{November 2026}
+
+\begin{document}
+\maketitle
+
+\input{sections/abstract}
+\input{sections/introduction}
+\input{sections/background}
+\input{sections/constraints}
+\input{sections/model}
+\input{sections/overview}
+\input{sections/dkg}
+\input{sections/venc}
+\input{sections/terms}
+\input{sections/funding}
+\input{sections/spend}
+\input{sections/dispute}
+\input{sections/security}
+\input{sections/implementation}
+\input{sections/limitations}
+\input{sections/related}
+\input{sections/conclusion}
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\clearpage
+\appendix
+\input{sections/appendix}
+
+\end{document}

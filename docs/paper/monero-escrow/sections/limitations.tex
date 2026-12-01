@@ -1,0 +1,28 @@
+\section{Limitations and Future Work}
+\label{sec:limits}
+
+\paragraph{No automatic refund.} Monero cannot presign a timeout (Section~\ref{sec:constraints}). If the vendor and the moderator both disappear for good, the buyer's funds remain locked; if the buyer and the moderator both do, so do the vendor's. The protocol minimises the window in which this can matter (cooperative paths need no moderator; a reachable moderator resolves a disagreement) but it cannot remove it. A future design could add an optional social recovery, a second moderator, or a bonded moderator.
+
+\paragraph{Binary payouts.} A ruling gives the whole escrow, less the fee, to one party. Splitting the funds (partial refunds, shipping refunds) needs a moderator-chosen amount in the signed transaction and a three-output shape; it is deferred.
+
+\paragraph{Moderator trust and collusion.} The moderator must rule honestly and be reachable; collusion between it and one commercial party cannot be prevented (Section~\ref{sec:security}). The filing fee is paid outside the escrow and is not enforced by the protocol.
+
+\paragraph{Decoy selection is the proposer's.} A co-signer verifies that each ring has 16 members and contains the real output, but it cannot judge whether the decoys were drawn well. A careless or hostile proposer can weaken the privacy of the spend, though not redirect its funds. A signer that cares can run its own decoy selection and propose.
+
+\paragraph{Mempool and races.} The unspent check reads confirmed blocks only. A cooperative spend that is broadcast but not yet mined is not seen by a moderator; whichever of two conflicting spends confirms first wins, and the other is rejected by consensus on its key image. The moderator should treat very recent funding as unsettled and may re-check the pool.
+
+\paragraph{Partial funding window.} A letter verified before $h_F$ scans only the blocks up to the current tip, so its \code{funding\_id} commits to the funding confirmed so far; later funding yields a different id, and the ruling store keys on it. A moderator should decline to rule until $h_F$ has passed and the funding is confirmed, or treat later funding as a separate case.
+
+\paragraph{Bandwidth of the spent check.} Scanning every block since first funding costs bandwidth proportional to the range, up to the policy's lifetime cap. This is the price of not leaking key images; a moderator can price it into the filing fee or run a local daemon.
+
+\paragraph{Verification cost and denial of service.} A letter carries 253 bit proofs to check. The pipeline orders checks cheaply first, but a moderator that expects heavy load should add rate limits and a cache of seen letters, and could adopt batched verification of the OR proofs.
+
+\paragraph{State that is not yet durable.} The signing machines are intentionally memory-only. The per-party DKG secrets, the finalised escrow state, and the ruling store need durable, secret-safe storage in a node; the reference implementation provides an in-memory ruling store and a trait for a durable one.
+
+\paragraph{FCMP++.} The escrow signs CLSAG, which the announced FCMP++ upgrade is expected to replace. The policy's horizon refuses new escrows that would end near a known activation height. Thresholdability of the FCMP++ spend-authorisation and linkability proof, and a corresponding redesign of the signing step, are future work and are not claimed here.
+
+\paragraph{Key reuse.} The party's constant term $x_0$ is both a Shamir coefficient and its per-order signing key. The signatures are domain-separated, but we have not proved joint security of this reuse; a separate signing key would remove the question.
+
+\paragraph{Assurance.} The reference implementation has not been independently audited and the protocol has no machine-checked proof. The threshold CLSAG scheme itself is taken from upstream libraries and is not re-analysed here.
+
+\paragraph{Scope of the view key.} A dispute letter reveals the view key $a$ of a one-time escrow address to the moderator. It lets the moderator see incoming payments to that address, nothing else. The address is never reused.
