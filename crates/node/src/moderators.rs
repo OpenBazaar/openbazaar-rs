@@ -134,7 +134,12 @@ impl Book {
             if known.checked == 0 {
                 (known.rulings, known.stores, known.cases, known.checked) = (old.rulings, old.stores, old.cases, old.checked);
             }
-            if old.profile == known.profile && old.checked == known.checked {
+            // `checked` is whole seconds, so two counts taken within one second
+            // share it: compare the counts too, or the newer one is dropped.
+            if old.profile == known.profile
+                && old.checked == known.checked
+                && (old.rulings, old.stores, old.cases) == (known.rulings, known.stores, known.cases)
+            {
                 return false;
             }
         }
@@ -527,6 +532,37 @@ mod tests {
             moderator_key: openbazaar_protocol::xonly(&secret),
         };
         json!(hex(&Signed::sign(terms, &secret).unwrap().encode().unwrap()))
+    }
+
+    fn counted(rulings: u32, cases: CaseCounts, checked: u64) -> Known {
+        let profile = moderator_keys(NetworkMode::Testnet4)
+            .unwrap()
+            .sign_profile(ModeratorProfile {
+                moderator_key: moderator_record(NetworkMode::Testnet4).unwrap().id(),
+                updated: 0,
+                name: "Counted".into(),
+                description: String::new(),
+                terms: String::new(),
+                languages: vec!["en".into()],
+                address: "http://127.0.0.1:1".into(),
+                mailbox_key: *moderator_mail_key().as_bytes(),
+                record: moderator_record(NetworkMode::Testnet4).unwrap().to_bytes(),
+            })
+            .unwrap();
+        Known { profile, rulings, stores: 0, cases, checked }
+    }
+
+    #[test]
+    fn a_second_count_taken_within_the_same_second_replaces_the_first() {
+        let mut book = Book { path: PathBuf::new(), accepted: None, known: BTreeMap::new() };
+        let first = counted(0, CaseCounts::default(), 1_000);
+        let id = first.profile.id();
+        assert!(book.learn(first.clone()));
+        assert!(!book.learn(first), "the same count again changes nothing");
+        let case = CaseCounts { accepted: 1, decided: 1, ..CaseCounts::default() };
+        assert!(book.learn(counted(1, case, 1_000)), "new counts are kept even in the same second");
+        assert_eq!(book.known[&id].cases, case);
+        assert_eq!(book.known[&id].rulings, 1);
     }
 
     #[test]
