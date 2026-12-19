@@ -11,7 +11,7 @@
 
 \paragraph{Mempool and races.} The unspent check reads confirmed blocks only. A cooperative spend that is broadcast but not yet mined is not seen by a moderator; whichever of two conflicting spends confirms first wins, and the other is rejected by consensus on its key image. The moderator should treat very recent funding as unsettled and may re-check the pool.
 
-\paragraph{Partial funding window.} A letter verified before $h_F$ scans only the blocks up to the current tip, so its \code{funding\_id} commits to the funding confirmed so far; later funding yields a different id, and the ruling store keys on it. A moderator should decline to rule until $h_F$ has passed and the funding is confirmed, or treat later funding as a separate case.
+\paragraph{Partial funding window.} A letter verified before $h_F$ would scan only the blocks up to the current tip, so its \code{funding\_id} would commit to the funding confirmed so far and later confirmations would yield a different id. The implementation therefore refuses dispute verification and ruling until the tip is past $h_F$, and the ruling store keys only on the signed-terms digest so opposite winners under different funding digests are still equivocation. Outputs mined at or before $h_F$ that reach ten confirmations only after the deadline can still enlarge a later scan; the store allows an idempotent re-rule for the same winner so the fuller set can be swept, but not a flip to the other party.
 
 \paragraph{Bandwidth of the spent check.} Scanning every block since first funding costs bandwidth proportional to the range, up to the policy's lifetime cap. This is the price of not leaking key images; a moderator can price it into the filing fee or run a local daemon.
 

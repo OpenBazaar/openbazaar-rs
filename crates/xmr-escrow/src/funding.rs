@@ -58,7 +58,7 @@ pub struct FundingScan {
     pub first_height: u64,
     /// Chain tip observed during the scan.
     pub tip: u64,
-    /// Canonical digest binding this exact funding set (used as `RulingStore` key component).
+    /// Canonical digest binding this exact funding set (carried in dispute letters and rulings).
     pub funding_id: [u8; 32],
 }
 

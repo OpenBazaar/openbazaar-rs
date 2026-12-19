@@ -21,6 +21,8 @@ pub enum Error {
     ModeratorMismatch,
     /// Heights violate timeline gaps, delivery window, lifetime cap, or FCMP++ horizon.
     HeightsOutOfRange,
+    /// A dispute arrived before `funding_deadline_height` has passed (funding set not yet final).
+    FundingWindowOpen,
     /// The dispute arrived after `dispute_deadline_height`.
     DisputeWindowClosed,
     /// Funding outputs are missing, unconfirmed, timelocked, below `funding_piconero`, or too many.
@@ -53,6 +55,12 @@ impl fmt::Display for Error {
             Error::ModeratorMismatch => write!(f, "terms name a different moderator record"),
             Error::HeightsOutOfRange => {
                 write!(f, "XMR escrow heights are out of range for the current tip or policy")
+            }
+            Error::FundingWindowOpen => {
+                write!(
+                    f,
+                    "the XMR escrow funding deadline has not passed; disputes must wait"
+                )
             }
             Error::DisputeWindowClosed => write!(f, "the XMR escrow dispute deadline has passed"),
             Error::BadFunding(msg) => write!(f, "invalid XMR escrow funding: {msg}"),
