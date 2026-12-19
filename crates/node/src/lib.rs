@@ -35,6 +35,7 @@ mod commerce_http;
 mod coupons;
 mod directory;
 mod directory_head;
+mod discovery;
 mod head_plan;
 mod egress;
 mod escrow_bump;
@@ -394,6 +395,8 @@ pub struct Node {
     advertised_onion: Mutex<Option<String>>,
     /// Signed seed document and the store records replicated from introductions.
     seed_replica: Mutex<directory::Replica>,
+    /// Free-discovery metadata (unpaid stores/listings). Not follows, not admissions.
+    discovery: Mutex<discovery::Discovery>,
     /// What the last directory pass saw of this store's fee. Requests read it; they do not ask the chain.
     directory_fee: Mutex<Option<admission::FeeSeen>>,
     /// Optional directory operator key for automatic `OBAX` admission snapshot signing.
@@ -484,6 +487,7 @@ impl Node {
         catalog.stores.retain(|store| store.id != own_store);
         catalog.stores.extend(own.record);
         let mut seed_replica = directory::Replica::open(&dir)?;
+        let discovery = discovery::Discovery::open(&dir)?;
         eprintln!("ob-node: checking directory admissions");
         let live = admission::live_admissions(
             config.chain.as_ref(),
@@ -509,6 +513,7 @@ impl Node {
             |_| true,
             |admission| seed_replica.is_live(admission),
         );
+        discovery.apply(&mut catalog, own_store, |_| true);
         let own_secret = wallet_keys::vault_tier_seed(&buyer_wallet.dir, &vault, network)?
             .map(|seed| seed.store_signing_key());
         let secrets: Vec<_> = catalog
@@ -594,6 +599,7 @@ impl Node {
             onion_shop: Mutex::new(None),
             advertised_onion: Mutex::new(None),
             seed_replica: Mutex::new(seed_replica),
+            discovery: Mutex::new(discovery),
             directory_fee: Mutex::new(None),
             admission_signer: Mutex::new(None),
             admission_index_pushed: Mutex::new(BTreeMap::new()),

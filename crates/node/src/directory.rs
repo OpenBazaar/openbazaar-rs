@@ -81,6 +81,10 @@ impl Source for Introduction {
     fn admission_index_bytes(&self) -> Result<Option<Vec<u8>>, String> {
         ask(&self.state_dir, &self.onion, self.proxy.as_deref(), tormail::QUERY_ADMISSION_INDEX, [0u8; 32])
     }
+
+    fn discovery_inv_bytes(&self) -> Result<Option<Vec<u8>>, String> {
+        ask(&self.state_dir, &self.onion, self.proxy.as_deref(), tormail::QUERY_DISCOVERY_INV, [0u8; 32])
+    }
 }
 
 fn socks5_connect(proxy: &str, host: &str, port: u16, timeout: Duration) -> Result<TcpStream, String> {
@@ -279,6 +283,11 @@ pub(crate) trait Source {
 
     /// The directory's signed admission snapshot. `Ok(None)` means this source has none.
     fn admission_index_bytes(&self) -> Result<Option<Vec<u8>>, String> {
+        Ok(None)
+    }
+
+    /// Compact free-discovery INV. `Ok(None)` means this source does not serve one.
+    fn discovery_inv_bytes(&self) -> Result<Option<Vec<u8>>, String> {
         Ok(None)
     }
 }
@@ -499,6 +508,32 @@ impl Replica {
         self.listings.values().any(|listing| listing.store_id.as_bytes() == id)
     }
 
+    /// Listing hashes named by the held catalog index that are not on disk yet.
+    fn missing_listing_hashes(&self, id: &[u8; 32]) -> Vec<[u8; 32]> {
+        let Some(index) = self.catalog_indexes.get(id) else {
+            return Vec::new();
+        };
+        index
+            .listings
+            .iter()
+            .copied()
+            .filter(|hash| !self.listings.contains_key(hash))
+            .collect()
+    }
+
+    /// Whether this store still needs a listings fetch from introductions.
+    fn listing_pull_needed(&self, id: &[u8; 32]) -> bool {
+        if self.catalog_indexes.contains_key(id) {
+            return !self.missing_listing_hashes(id).is_empty();
+        }
+        !self.holds_listing(id)
+    }
+
+    /// Compact INV over every verified store this replica holds (paid or free).
+    pub(crate) fn discovery_inv(&self) -> Vec<u8> {
+        crate::discovery::encode_inv(self.stores.keys().map(|id| (id, self.catalog_indexes.get(id))))
+    }
+
     fn listing_ids(&self, own: [u8; 32]) -> Vec<[u8; 32]> {
         let mut ids = Vec::new();
         if own != [0u8; 32] {
@@ -557,6 +592,7 @@ impl Replica {
                 }
                 Some(out)
             }
+            tormail::QUERY_DISCOVERY_INV => Some(self.discovery_inv()),
             _ => None,
         }
     }
@@ -1073,6 +1109,10 @@ impl Source for Replica {
             None => Ok(None),
         }
     }
+
+    fn discovery_inv_bytes(&self) -> Result<Option<Vec<u8>>, String> {
+        Ok(Some(self.discovery_inv()))
+    }
 }
 
 fn atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -1188,13 +1228,16 @@ fn pull_stores(held: &impl Held, sources: &[&dyn Source]) -> Result<(), String> 
 
 fn pull_wanted_listings(held: &impl Held, sources: &[&dyn Source], own: [u8; 32]) -> Result<(), String> {
     for id in held.with(|replica| replica.listing_ids(own)) {
-        if held.with(|replica| replica.holds_listing(&id)) {
+        if !held.with(|replica| replica.listing_pull_needed(&id)) {
             continue;
         }
         for source in sources {
             let Ok(lists) = source.listing_bytes(&id) else { continue };
-            let kept = held.with(|replica| replica.keep_listings(&id, &lists).map(|()| replica.holds_listing(&id)))?;
-            if kept {
+            let done = held.with(|replica| {
+                replica.keep_listings(&id, &lists)?;
+                Ok::<bool, String>(!replica.listing_pull_needed(&id))
+            })?;
+            if done {
                 break;
             }
         }
@@ -1260,6 +1303,12 @@ impl Node {
                 if out.is_empty() { None } else { Some(out) }
             }
             tormail::QUERY_ADMISSIONS | tormail::QUERY_INBOX | tormail::QUERY_CATALOG_INDEX | tormail::QUERY_ADMISSION_INDEX => from_replica,
+            tormail::QUERY_DISCOVERY_INV => {
+                if from_replica.as_ref().is_some_and(|bytes| !bytes.is_empty()) {
+                    return from_replica;
+                }
+                Some(self.discovery_inv_bytes())
+            }
             _ => None,
         }
     }
@@ -1407,6 +1456,11 @@ impl Node {
             }
         };
         if accepted.is_ok() {
+            // Free discovery: keep verified store/index/listing metadata without
+            // creating follows or admissions, and without scheduling image pulls.
+            if let Err(err) = self.discovery_observe_submit(kind, body) {
+                eprintln!("ob-node: discovery: {err}");
+            }
             self.recheck_admissions();
             if matches!(kind, tormail::SUBMIT_ADMISSION | tormail::SUBMIT_DOCUMENT) {
                 match self.try_issue_admission_index() {
@@ -1421,6 +1475,26 @@ impl Node {
             self.refresh_market();
         }
         accepted.is_ok()
+    }
+
+    /// Mirror free catalog submissions into the discovery collection.
+    fn discovery_observe_submit(&self, kind: u8, body: &[u8]) -> Result<(), String> {
+        let mut discovery = self.discovery.lock().unwrap_or_else(|err| err.into_inner());
+        match kind {
+            tormail::SUBMIT_STORE => {
+                let store = Store::decode(body).map_err(|err| err.to_string())?;
+                discovery.keep_store(store)
+            }
+            tormail::SUBMIT_CATALOG_INDEX => {
+                let index = CatalogIndex::decode(body).map_err(|err| err.to_string())?;
+                discovery.keep_index(index)
+            }
+            tormail::SUBMIT_LISTING => {
+                let listing = Listing::decode(body).map_err(|err| err.to_string())?;
+                discovery.keep_listing(listing)
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Ask the chain which admissions still pass the fee check. The replica
@@ -1438,12 +1512,14 @@ impl Node {
     pub(crate) fn refresh_market(&self) {
         // Stores followed by URL and admitted stores replicated over HTTP are
         // kept in `replicas.rs`. Copy them before taking `seed_replica` and
-        // `catalog`, matching the lock order in `replicate`.
+        // `catalog`, matching the lock order in `replicate`. Discovery is
+        // metadata-only and must not touch `replicas.obv`.
         let (followed_by_url, admitted_by_url) = {
             let replicas = self.replicas();
             (replicas.served_copies(), replicas.served_admitted_copies())
         };
         let replica = self.seed_replica.lock().unwrap_or_else(|err| err.into_inner());
+        let discovery = self.discovery.lock().unwrap_or_else(|err| err.into_inner());
         let own = self.own_store;
         let mut catalog = self.catalog.write().unwrap_or_else(|err| err.into_inner());
         replica.apply(
@@ -1452,6 +1528,7 @@ impl Node {
             |store| store.id == own || crate::demo_secret(store).is_some(),
             |admission| replica.is_live(admission),
         );
+        discovery.apply(&mut catalog, own, |store| store.id == own || crate::demo_secret(store).is_some());
         for copy in &admitted_by_url {
             if copy.store.id == own || crate::demo_secret(&copy.store).is_some() {
                 continue;
@@ -1604,6 +1681,11 @@ impl Node {
     }
 
     fn flush_outbox(&self, sources: &[Introduction]) {
+        // Free catalog publish is independent of the directory fee. Queue the
+        // current store + OBCX even when admission is unpaid or there is no head.
+        if let Err(err) = self.queue_catalog_index() {
+            eprintln!("ob-node: free catalog: {err}");
+        }
         if let Err(err) = self.publish_admission() {
             eprintln!("ob-node: directory fee: {err}");
         }
@@ -1735,8 +1817,114 @@ impl Node {
         let tip = self.chain.tip_height().ok();
         pull_into(&self.seed_replica, sources, &DOCUMENT_KEY, own, tip)?;
         self.recheck_admissions();
+        self.pull_discovery(sources)?;
         self.refresh_market();
         Ok(())
+    }
+
+    /// Pull free-discovery INV + missing store/index/listing metadata.
+    /// Does not create follows, admissions, or HTTP image replication.
+    fn pull_discovery(&self, sources: &[&dyn Source]) -> Result<(), String> {
+        let mut best: BTreeMap<[u8; 32], crate::discovery::InvEntry> = BTreeMap::new();
+        for source in sources {
+            let Ok(Some(bytes)) = source.discovery_inv_bytes() else { continue };
+            for entry in crate::discovery::parse_inv(&bytes) {
+                match best.get(&entry.store_id) {
+                    Some(have) if have.sequence >= entry.sequence => {}
+                    _ => {
+                        best.insert(entry.store_id, entry);
+                    }
+                }
+            }
+        }
+        let own = *self.own_store.as_bytes();
+        for entry in best.values() {
+            if entry.store_id == own {
+                continue;
+            }
+            let needed = self.discovery.lock().unwrap_or_else(|err| err.into_inner()).needs(entry);
+            if !needed {
+                let missing = self
+                    .discovery
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .missing_listing_hashes(&entry.store_id);
+                if missing.is_empty() {
+                    continue;
+                }
+                for source in sources {
+                    let Ok(lists) = source.listing_bytes(&entry.store_id) else { continue };
+                    let mut discovery = self.discovery.lock().unwrap_or_else(|err| err.into_inner());
+                    discovery.keep_listings(&entry.store_id, &lists)?;
+                    if discovery.missing_listing_hashes(&entry.store_id).is_empty() {
+                        break;
+                    }
+                }
+                continue;
+            }
+            let mut got_store = false;
+            for source in sources {
+                let Ok(Some(bytes)) = source.store_bytes(&entry.store_id) else { continue };
+                let Ok(store) = Store::decode(&bytes) else { continue };
+                if store.verify().is_err() || store.id.as_bytes() != &entry.store_id {
+                    continue;
+                }
+                self.discovery.lock().unwrap_or_else(|err| err.into_inner()).keep_store(store)?;
+                got_store = true;
+                break;
+            }
+            if !got_store {
+                continue;
+            }
+            for source in sources {
+                let Ok(Some(bytes)) = source.catalog_index_bytes(&entry.store_id) else { continue };
+                let Ok(index) = CatalogIndex::decode(&bytes) else { continue };
+                if index.store_id != entry.store_id || index.verify().is_err() {
+                    continue;
+                }
+                if index.sequence < entry.sequence {
+                    continue;
+                }
+                let _ = self.discovery.lock().unwrap_or_else(|err| err.into_inner()).keep_index(index);
+                break;
+            }
+            for source in sources {
+                let Ok(lists) = source.listing_bytes(&entry.store_id) else { continue };
+                let mut discovery = self.discovery.lock().unwrap_or_else(|err| err.into_inner());
+                discovery.keep_listings(&entry.store_id, &lists)?;
+                if discovery.missing_listing_hashes(&entry.store_id).is_empty()
+                    || discovery.get(&entry.store_id).is_some_and(|have| !have.listings.is_empty() && have.index.is_none())
+                {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// INV over discovery + the own store's catalog index, for nodes that are
+    /// not holding introduction replicas of foreign stores.
+    fn discovery_inv_bytes(&self) -> Vec<u8> {
+        let discovery = self.discovery.lock().unwrap_or_else(|err| err.into_inner());
+        let mut rows: Vec<([u8; 32], Option<CatalogIndex>)> = discovery
+            .stores()
+            .iter()
+            .map(|(id, have)| (*id, have.index.clone()))
+            .collect();
+        if let Some(store) = self.own_record() {
+            let id = *store.id.as_bytes();
+            if !rows.iter().any(|(have, _)| have == &id) {
+                let index = self
+                    .seed_replica
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .catalog_indexes
+                    .get(&id)
+                    .cloned();
+                rows.push((id, index));
+            }
+        }
+        crate::discovery::encode_inv(rows.iter().map(|(id, index)| (id, index.as_ref())))
     }
 
     /// Follow a store. A record this node already holds goes back in the shop
@@ -2022,6 +2210,10 @@ impl Source for Report<'_> {
 
     fn admission_index_bytes(&self) -> Result<Option<Vec<u8>>, String> {
         self.inner.admission_index_bytes()
+    }
+
+    fn discovery_inv_bytes(&self) -> Result<Option<Vec<u8>>, String> {
+        self.inner.discovery_inv_bytes()
     }
 }
 
@@ -3654,5 +3846,119 @@ mod tests {
         assert_eq!(catalog.stores.len(), 1);
         assert_eq!(catalog.listings.len(), 1);
         assert_eq!(catalog.listings[0].title, "Cedar bowl");
+    }
+
+    #[test]
+    fn missing_listing_hashes_are_reconciled_after_partial_hold() {
+        let dir_secret = secret_from_label("reconcile-dir");
+        let dir_key = xonly(&dir_secret);
+        let (store_secret, store) = shop("reconcile-shop", "Cedar Workshop");
+        let first = goods(&store, &store_secret, "Cedar spoon", 2_400);
+        let second = goods(&store, &store_secret, "Maple spoon", 2_600);
+        let first_hash = *first.content_hash().unwrap().as_bytes();
+        let second_hash = *second.content_hash().unwrap().as_bytes();
+        let digest = store.record_digest().unwrap();
+        let index = CatalogIndex::sign(1, 20261219, digest, vec![first_hash, second_hash], &store_secret).unwrap();
+        let head = SeedDocument::sign(4, vec![onion('a')], DirectoryTerms::standard(dir_key), None, &dir_secret).unwrap();
+
+        let intro_dir = TempDir::new();
+        let mut intro = Replica::open(&intro_dir.0).unwrap();
+        intro.accept_document(&head.encode().unwrap(), &dir_key).unwrap();
+        intro.accept_store(&store.encode().unwrap()).unwrap();
+        intro.accept_catalog_index(&index.encode().unwrap()).unwrap();
+        intro.accept_listing(&first.encode().unwrap()).unwrap();
+        intro.accept_listing(&second.encode().unwrap()).unwrap();
+
+        let peer_dir = TempDir::new();
+        let mut peer = Replica::open(&peer_dir.0).unwrap();
+        peer.follow(*store.id.as_bytes()).unwrap();
+        peer.accept_store(&store.encode().unwrap()).unwrap();
+        peer.accept_catalog_index(&index.encode().unwrap()).unwrap();
+        peer.accept_listing(&first.encode().unwrap()).unwrap();
+        assert!(peer.holds_listing(store.id.as_bytes()));
+        assert!(peer.listing_pull_needed(store.id.as_bytes()), "one listing must not skip the rest of the index");
+        assert_eq!(peer.missing_listing_hashes(store.id.as_bytes()), vec![second_hash]);
+
+        peer.pull(&[&intro], &dir_key, [0u8; 32]).unwrap();
+        assert!(!peer.listing_pull_needed(store.id.as_bytes()));
+        let titles: BTreeSet<_> = peer.listings.values().map(|listing| listing.title.clone()).collect();
+        assert_eq!(titles, BTreeSet::from(["Cedar spoon".into(), "Maple spoon".into()]));
+    }
+
+    #[test]
+    fn free_discovery_shows_unpaid_store_without_follow_or_admission() {
+        use crate::harness::{self, TempDir};
+        use crate::network::NetworkMode;
+
+        let (store_secret, store) = shop("free-disc-shop", "Cedar Workshop");
+        let listing = goods(&store, &store_secret, "Cedar spoon", 2_400);
+        let hash = *listing.content_hash().unwrap().as_bytes();
+        let index = CatalogIndex::sign(1, 20261219, store.record_digest().unwrap(), vec![hash], &store_secret).unwrap();
+
+        let intro_dir = TempDir::new();
+        let mut intro = Replica::open(&intro_dir.0).unwrap();
+        intro.accept_store(&store.encode().unwrap()).unwrap();
+        intro.accept_catalog_index(&index.encode().unwrap()).unwrap();
+        intro.accept_listing(&listing.encode().unwrap()).unwrap();
+        assert!(!intro.discovery_inv().is_empty(), "introductions advertise unpaid stores in INV");
+
+        let buyer_dir = TempDir::new();
+        let chain = harness::MockChain::new();
+        let buyer = harness::open_node(&buyer_dir.0, NetworkMode::Testnet4, &chain, 1, harness::unreachable_escrow());
+        buyer.pull_directory(&[&intro]).unwrap();
+
+        assert!(
+            buyer.discovery.lock().unwrap().get(store.id.as_bytes()).is_some(),
+            "buyer discovery holds the unpaid store"
+        );
+        assert!(
+            buyer.catalog().stores.iter().any(|have| have.id == store.id),
+            "refresh_market merges discovered store into the catalog"
+        );
+        assert!(
+            buyer.catalog().listings.iter().any(|have| have.title == "Cedar spoon"),
+            "buyer sees the unpaid listing metadata"
+        );
+        assert!(
+            !buyer.seed_replica.lock().unwrap().followed.contains(store.id.as_bytes()),
+            "discovery must not create a follow"
+        );
+        assert!(
+            !buyer.seed_replica.lock().unwrap().admissions.contains_key(store.id.as_bytes()),
+            "discovery must not create an admission"
+        );
+        assert!(buyer.replicas().follows.is_empty(), "replicas.obv follows stay empty");
+        assert!(buyer.replicas().admitted.is_empty(), "replicas.obv admitted stays empty");
+        let refuse = |_: &Admission| false;
+        assert!(
+            !buyer.seed_replica.lock().unwrap().show_store(store.id.as_bytes(), &refuse),
+            "show_store stays false so admitted_replica_urls does not widen"
+        );
+        assert!(
+            buyer.admitted_replica_urls().is_empty(),
+            "discovered stores must not schedule full HTTP/image replication"
+        );
+        assert!(buyer.media.get(&[0u8; 32]).is_none());
+    }
+
+    #[test]
+    fn directory_submit_feeds_discovery_without_images() {
+        use crate::harness::{self, TempDir};
+        use crate::network::NetworkMode;
+
+        let (store_secret, store) = shop("submit-disc-shop", "Maple Goods");
+        let listing = goods(&store, &store_secret, "Maple bowl", 3_100);
+        let hash = *listing.content_hash().unwrap().as_bytes();
+        let index = CatalogIndex::sign(1, 20261219, store.record_digest().unwrap(), vec![hash], &store_secret).unwrap();
+
+        let dir = TempDir::new();
+        let chain = harness::MockChain::new();
+        let node = harness::open_node(&dir.0, NetworkMode::Testnet4, &chain, 1, harness::unreachable_escrow());
+        assert!(node.directory_submit(tormail::SUBMIT_STORE, &store.encode().unwrap()));
+        assert!(node.directory_submit(tormail::SUBMIT_CATALOG_INDEX, &index.encode().unwrap()));
+        assert!(node.directory_submit(tormail::SUBMIT_LISTING, &listing.encode().unwrap()));
+        assert!(node.discovery.lock().unwrap().get(store.id.as_bytes()).is_some());
+        assert!(node.catalog().listings.iter().any(|have| have.title == "Maple bowl"));
+        assert!(node.admitted_replica_urls().is_empty());
     }
 }

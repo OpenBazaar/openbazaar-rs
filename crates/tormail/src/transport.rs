@@ -21,6 +21,8 @@ pub const QUERY_ADMISSIONS: u8 = 5;
 pub const QUERY_HEAD: u8 = 6;
 pub const QUERY_CATALOG_INDEX: u8 = 7;
 pub const QUERY_ADMISSION_INDEX: u8 = 8;
+/// Compact free-discovery inventory: `(store_id, catalog_sequence, catalog_index_hash)*`.
+pub const QUERY_DISCOVERY_INV: u8 = 9;
 pub const SUBMIT_MAGIC: &[u8; 4] = b"OBSB";
 pub const SUBMIT_STORE: u8 = 1;
 pub const SUBMIT_LISTING: u8 = 2;

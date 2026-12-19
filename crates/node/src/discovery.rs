@@ -1,0 +1,584 @@
+//! Free store and listing discovery, separate from directory admission and from
+//! private follows.
+//!
+//! Introductions (and later warm replicas) advertise a compact INV of verified
+//! store ids and catalog-index sequences. This module keeps the resulting
+//! metadata so [`crate::Node::refresh_market`] can merge it into the local
+//! catalog without writing `replicas.obv`, without creating admissions, and
+//! without scheduling full HTTP image replication.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use bitcoin::hashes::{sha256, Hash};
+use openbazaar_protocol::{Catalog, CatalogIndex, Listing, Store, StoreId};
+
+use crate::Error;
+
+/// Hard cap on discovered stores (Phase 4 adds PoW leases; this is a local bound).
+pub(crate) const MAX_DISCOVERED_STORES: usize = 2048;
+
+/// One INV entry: store id, catalog sequence, hash of the encoded `OBCX` (or zeros).
+pub(crate) const INV_ENTRY_LEN: usize = 32 + 8 + 32;
+
+#[derive(Clone, Debug)]
+pub(crate) struct DiscoveredStore {
+    pub store: Store,
+    pub index: Option<CatalogIndex>,
+    pub listings: BTreeMap<[u8; 32], Listing>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct InvEntry {
+    pub store_id: [u8; 32],
+    pub sequence: u64,
+    pub index_hash: [u8; 32],
+}
+
+/// Verified free-discovery catalog metadata under `data/discovery/`.
+pub(crate) struct Discovery {
+    dir: PathBuf,
+    stores: BTreeMap<[u8; 32], DiscoveredStore>,
+}
+
+impl Discovery {
+    pub(crate) fn open(dir: &Path) -> Result<Self, Error> {
+        let dir = dir.join("discovery");
+        fs::create_dir_all(dir.join("stores")).map_err(|err| Error::Detail(err.to_string()))?;
+        fs::create_dir_all(dir.join("indexes")).map_err(|err| Error::Detail(err.to_string()))?;
+        fs::create_dir_all(dir.join("listings")).map_err(|err| Error::Detail(err.to_string()))?;
+        let mut discovery = Self {
+            dir,
+            stores: BTreeMap::new(),
+        };
+        discovery.load().map_err(Error::Detail)?;
+        Ok(discovery)
+    }
+
+    pub(crate) fn stores(&self) -> &BTreeMap<[u8; 32], DiscoveredStore> {
+        &self.stores
+    }
+
+    pub(crate) fn get(&self, id: &[u8; 32]) -> Option<&DiscoveredStore> {
+        self.stores.get(id)
+    }
+
+    /// True when this node should fetch a newer (or first) copy for `entry`.
+    pub(crate) fn needs(&self, entry: &InvEntry) -> bool {
+        match self.stores.get(&entry.store_id) {
+            None => true,
+            Some(have) => match &have.index {
+                None => entry.sequence > 0 || entry.index_hash != [0u8; 32],
+                Some(index) => {
+                    entry.sequence > index.sequence
+                        || (entry.sequence == index.sequence
+                            && index_hash(index).ok().as_ref() != Some(&entry.index_hash))
+                }
+            },
+        }
+    }
+
+    /// Keep a verified store record. Evicts the lowest-sequence entry when full.
+    pub(crate) fn keep_store(&mut self, store: Store) -> Result<(), String> {
+        store.verify().map_err(|err| err.to_string())?;
+        let id = *store.id.as_bytes();
+        if !self.stores.contains_key(&id) && self.stores.len() >= MAX_DISCOVERED_STORES {
+            self.evict_one();
+        }
+        let bytes = store.encode().map_err(|err| err.to_string())?;
+        atomic(&self.store_path(&id), &bytes)?;
+        self.stores
+            .entry(id)
+            .and_modify(|have| have.store = store.clone())
+            .or_insert(DiscoveredStore {
+                store,
+                index: None,
+                listings: BTreeMap::new(),
+            });
+        Ok(())
+    }
+
+    pub(crate) fn keep_index(&mut self, index: CatalogIndex) -> Result<(), String> {
+        index.verify().map_err(|err| err.to_string())?;
+        let id = index.store_id;
+        if !self.stores.contains_key(&id) {
+            return Err("that catalog index has no discovered store record".into());
+        }
+        if self
+            .stores
+            .get(&id)
+            .and_then(|have| have.index.as_ref())
+            .is_some_and(|held| index.sequence <= held.sequence)
+        {
+            return Ok(());
+        }
+        self.retract_absent(&index);
+        let bytes = index.encode().map_err(|err| err.to_string())?;
+        atomic(&self.index_path(&id), &bytes)?;
+        if let Some(have) = self.stores.get_mut(&id) {
+            have.index = Some(index);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn keep_listing(&mut self, listing: Listing) -> Result<(), String> {
+        listing.verify().map_err(|err| err.to_string())?;
+        let id = *listing.store_id.as_bytes();
+        let hash = *listing
+            .content_hash()
+            .map_err(|err| err.to_string())?
+            .as_bytes();
+        {
+            let Some(have) = self.stores.get(&id) else {
+                return Err("that listing has no discovered store record".into());
+            };
+            if let Some(index) = &have.index {
+                if index.record_digest
+                    == have.store.record_digest().map_err(|err| err.to_string())?
+                    && index.listings.binary_search(&hash).is_err()
+                {
+                    return Err("that listing is not in the store's catalog index".into());
+                }
+            }
+        }
+        let bytes = listing.encode().map_err(|err| err.to_string())?;
+        let path = self.listing_path(&hash);
+        atomic(&path, &bytes)?;
+        self.stores
+            .get_mut(&id)
+            .ok_or_else(|| "that listing has no discovered store record".to_string())?
+            .listings
+            .insert(hash, listing);
+        Ok(())
+    }
+
+    /// Keep listings that verify for `id`. Skips bad bytes.
+    pub(crate) fn keep_listings(&mut self, id: &[u8; 32], lists: &[Vec<u8>]) -> Result<(), String> {
+        for bytes in lists {
+            let Ok(listing) = Listing::decode(bytes) else {
+                continue;
+            };
+            if listing.verify().is_err() || listing.store_id.as_bytes() != id {
+                continue;
+            }
+            let _ = self.keep_listing(listing);
+        }
+        Ok(())
+    }
+
+    /// Listing content hashes named by the held index that are not on disk yet.
+    pub(crate) fn missing_listing_hashes(&self, id: &[u8; 32]) -> Vec<[u8; 32]> {
+        let Some(have) = self.stores.get(id) else {
+            return Vec::new();
+        };
+        let Some(index) = &have.index else {
+            return Vec::new();
+        };
+        index
+            .listings
+            .iter()
+            .copied()
+            .filter(|hash| !have.listings.contains_key(hash))
+            .collect()
+    }
+
+    /// Merge discovered metadata into `catalog`. Does not remove followed,
+    /// admitted, own, or demo stores already present.
+    pub(crate) fn apply(&self, catalog: &mut Catalog, own: StoreId, keep: impl Fn(&Store) -> bool) {
+        for discovered in self.stores.values() {
+            let id = discovered.store.id;
+            if id == own || keep(&discovered.store) {
+                continue;
+            }
+            if !catalog.stores.iter().any(|store| store.id == id) {
+                catalog.stores.push(discovered.store.clone());
+            }
+            for listing in discovered.listings.values() {
+                if !self.index_keeps(discovered, listing) {
+                    continue;
+                }
+                let hash = listing.content_hash().ok();
+                let present = catalog
+                    .listings
+                    .iter()
+                    .any(|have| have.content_hash().ok() == hash);
+                if !present {
+                    catalog.listings.push(listing.clone());
+                }
+            }
+        }
+    }
+
+    fn index_keeps(&self, discovered: &DiscoveredStore, listing: &Listing) -> bool {
+        let Some(index) = &discovered.index else {
+            return true;
+        };
+        let Ok(digest) = discovered.store.record_digest() else {
+            return true;
+        };
+        if index.record_digest != digest {
+            return true;
+        }
+        let Ok(hash) = listing.content_hash() else {
+            return false;
+        };
+        index.listings.binary_search(hash.as_bytes()).is_ok()
+    }
+
+    fn retract_absent(&mut self, index: &CatalogIndex) {
+        let drop = {
+            let Some(have) = self.stores.get(&index.store_id) else {
+                return;
+            };
+            let Ok(digest) = have.store.record_digest() else {
+                return;
+            };
+            if index.record_digest != digest {
+                return;
+            }
+            have.listings
+                .keys()
+                .copied()
+                .filter(|hash| index.listings.binary_search(hash).is_err())
+                .collect::<Vec<_>>()
+        };
+        for hash in drop {
+            if let Some(have) = self.stores.get_mut(&index.store_id) {
+                have.listings.remove(&hash);
+            }
+            let path = self.listing_path(&hash);
+            let _ = fs::remove_file(path);
+        }
+    }
+
+    fn evict_one(&mut self) {
+        let victim = self
+            .stores
+            .iter()
+            .min_by_key(|(_, have)| have.index.as_ref().map(|index| index.sequence).unwrap_or(0))
+            .map(|(id, _)| *id);
+        let Some(id) = victim else { return };
+        if let Some(have) = self.stores.remove(&id) {
+            let _ = fs::remove_file(self.store_path(&id));
+            let _ = fs::remove_file(self.index_path(&id));
+            for hash in have.listings.keys() {
+                let _ = fs::remove_file(self.listing_path(hash));
+            }
+        }
+    }
+
+    fn load(&mut self) -> Result<(), String> {
+        if let Ok(entries) = fs::read_dir(self.dir.join("stores")) {
+            for entry in entries.flatten() {
+                let Ok(bytes) = fs::read(entry.path()) else {
+                    continue;
+                };
+                let Ok(store) = Store::decode(&bytes) else {
+                    continue;
+                };
+                if store.verify().is_err() {
+                    continue;
+                }
+                let id = *store.id.as_bytes();
+                self.stores.insert(
+                    id,
+                    DiscoveredStore {
+                        store,
+                        index: None,
+                        listings: BTreeMap::new(),
+                    },
+                );
+            }
+        }
+        if let Ok(entries) = fs::read_dir(self.dir.join("indexes")) {
+            for entry in entries.flatten() {
+                let Ok(bytes) = fs::read(entry.path()) else {
+                    continue;
+                };
+                let Ok(index) = CatalogIndex::decode(&bytes) else {
+                    continue;
+                };
+                if index.verify().is_err() {
+                    continue;
+                }
+                if let Some(have) = self.stores.get_mut(&index.store_id) {
+                    if have
+                        .index
+                        .as_ref()
+                        .is_some_and(|held| index.sequence <= held.sequence)
+                    {
+                        continue;
+                    }
+                    have.index = Some(index);
+                }
+            }
+        }
+        if let Ok(entries) = fs::read_dir(self.dir.join("listings")) {
+            for entry in entries.flatten() {
+                let Ok(bytes) = fs::read(entry.path()) else {
+                    continue;
+                };
+                let Ok(listing) = Listing::decode(&bytes) else {
+                    continue;
+                };
+                if listing.verify().is_err() {
+                    continue;
+                }
+                let Ok(hash) = listing.content_hash() else {
+                    continue;
+                };
+                let id = *listing.store_id.as_bytes();
+                if let Some(have) = self.stores.get_mut(&id) {
+                    have.listings.insert(*hash.as_bytes(), listing);
+                }
+            }
+        }
+        let indexes: Vec<CatalogIndex> = self
+            .stores
+            .values()
+            .filter_map(|have| have.index.clone())
+            .collect();
+        for index in indexes {
+            self.retract_absent(&index);
+        }
+        Ok(())
+    }
+
+    fn store_path(&self, id: &[u8; 32]) -> PathBuf {
+        self.dir.join("stores").join(hex(id))
+    }
+
+    fn index_path(&self, id: &[u8; 32]) -> PathBuf {
+        self.dir.join("indexes").join(hex(id))
+    }
+
+    fn listing_path(&self, hash: &[u8; 32]) -> PathBuf {
+        self.dir.join("listings").join(hex(hash))
+    }
+}
+
+/// Build an INV body from verified stores and their highest catalog indexes.
+pub(crate) fn encode_inv<'a>(
+    stores: impl IntoIterator<Item = (&'a [u8; 32], Option<&'a CatalogIndex>)>,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (id, index) in stores {
+        if out.len() + INV_ENTRY_LEN > tormail::MAX_QUERY_LEN {
+            break;
+        }
+        out.extend_from_slice(id);
+        match index {
+            Some(index) => {
+                out.extend_from_slice(&index.sequence.to_le_bytes());
+                let hash = index_hash(index).unwrap_or([0u8; 32]);
+                out.extend_from_slice(&hash);
+            }
+            None => {
+                out.extend_from_slice(&0u64.to_le_bytes());
+                out.extend_from_slice(&[0u8; 32]);
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn parse_inv(bytes: &[u8]) -> Vec<InvEntry> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at + INV_ENTRY_LEN <= bytes.len() {
+        let mut store_id = [0u8; 32];
+        store_id.copy_from_slice(&bytes[at..at + 32]);
+        let sequence = u64::from_le_bytes(bytes[at + 32..at + 40].try_into().expect("8 bytes"));
+        let mut index_hash = [0u8; 32];
+        index_hash.copy_from_slice(&bytes[at + 40..at + 72]);
+        out.push(InvEntry {
+            store_id,
+            sequence,
+            index_hash,
+        });
+        at += INV_ENTRY_LEN;
+    }
+    out
+}
+
+pub(crate) fn index_hash(index: &CatalogIndex) -> Result<[u8; 32], String> {
+    Ok(sha256::Hash::hash(&index.encode().map_err(|err| err.to_string())?).to_byte_array())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    }
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, bytes).map_err(|err| err.to_string())?;
+    fs::rename(&tmp, path).map_err(|err| err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openbazaar_protocol::{
+        secret_from_label, ContentLabel, ContentRating, DirectPay, ListingKind, StoreDetails,
+        StoreProfile,
+    };
+
+    fn temp() -> (tempfile_dir::Temp, Discovery) {
+        let dir = tempfile_dir::Temp::new();
+        let discovery = Discovery::open(&dir.0).unwrap();
+        (dir, discovery)
+    }
+
+    // Minimal temp dir without pulling harness into this unit module.
+    mod tempfile_dir {
+        use std::path::PathBuf;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        pub struct Temp(pub PathBuf);
+        impl Temp {
+            pub fn new() -> Self {
+                let nanos = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos();
+                let path = std::env::temp_dir().join(format!("ob-discovery-{nanos}"));
+                std::fs::create_dir_all(&path).unwrap();
+                Self(path)
+            }
+        }
+        impl Drop for Temp {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+    }
+
+    fn shop(label: &str, name: &str) -> (bitcoin::secp256k1::SecretKey, Store) {
+        let secret = secret_from_label(label);
+        let store = Store::sign(
+            name,
+            "Maine",
+            DirectPay {
+                bolt12_offer: String::new(),
+                silent_payment_code: String::new(),
+            },
+            ContentRating::General,
+            StoreDetails {
+                mailbox_key: [4u8; 32],
+                onion: format!("{}.onion", "d".repeat(56)),
+                moderators: vec![],
+                profile: StoreProfile {
+                    created_on: 20261219,
+                    ..StoreProfile::default()
+                },
+                accepts_xmr: false,
+                accepts_lightning: false,
+                accepts_zec: false,
+            },
+            &secret,
+        )
+        .unwrap();
+        (secret, store)
+    }
+
+    fn goods(
+        store: &Store,
+        secret: &bitcoin::secp256k1::SecretKey,
+        title: &str,
+        price: u64,
+    ) -> Listing {
+        Listing::sign(
+            store.id,
+            title,
+            "Home",
+            price,
+            "Maine",
+            "A small item.",
+            store.name.clone(),
+            3,
+            20261219,
+            false,
+            ListingKind::Physical,
+            "",
+            0,
+            0,
+            ContentLabel::GENERAL,
+            secret,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn inv_round_trip_and_needs_newer_sequence() {
+        let (_dir, mut discovery) = temp();
+        let (secret, store) = shop("disc-inv", "Cedar Workshop");
+        let listing = goods(&store, &secret, "Cedar spoon", 2_400);
+        let hash = *listing.content_hash().unwrap().as_bytes();
+        let index = CatalogIndex::sign(
+            1,
+            20261219,
+            store.record_digest().unwrap(),
+            vec![hash],
+            &secret,
+        )
+        .unwrap();
+        discovery.keep_store(store.clone()).unwrap();
+        discovery.keep_index(index.clone()).unwrap();
+        discovery.keep_listing(listing).unwrap();
+
+        let body = encode_inv(std::iter::once((store.id.as_bytes(), Some(&index))));
+        let parsed = parse_inv(&body);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].store_id, *store.id.as_bytes());
+        assert_eq!(parsed[0].sequence, 1);
+        assert!(!discovery.needs(&parsed[0]));
+
+        let newer = CatalogIndex::sign(
+            2,
+            20261219,
+            store.record_digest().unwrap(),
+            vec![hash],
+            &secret,
+        )
+        .unwrap();
+        let entry = InvEntry {
+            store_id: *store.id.as_bytes(),
+            sequence: 2,
+            index_hash: index_hash(&newer).unwrap(),
+        };
+        assert!(discovery.needs(&entry));
+    }
+
+    #[test]
+    fn apply_merges_without_touching_own_store() {
+        let (_dir, mut discovery) = temp();
+        let (secret, store) = shop("disc-apply", "Cedar Workshop");
+        let listing = goods(&store, &secret, "Cedar spoon", 2_400);
+        let hash = *listing.content_hash().unwrap().as_bytes();
+        let index = CatalogIndex::sign(
+            1,
+            20261219,
+            store.record_digest().unwrap(),
+            vec![hash],
+            &secret,
+        )
+        .unwrap();
+        discovery.keep_store(store.clone()).unwrap();
+        discovery.keep_index(index).unwrap();
+        discovery.keep_listing(listing).unwrap();
+
+        let mut catalog = Catalog {
+            stores: vec![],
+            moderator: openbazaar_protocol::fixture_catalog().moderator,
+            listings: vec![],
+        };
+        discovery.apply(&mut catalog, StoreId::from_bytes([1u8; 32]), |_| false);
+        assert_eq!(catalog.stores.len(), 1);
+        assert_eq!(catalog.listings.len(), 1);
+        assert_eq!(catalog.listings[0].title, "Cedar spoon");
+    }
+}
