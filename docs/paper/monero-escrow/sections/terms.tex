@@ -1,0 +1,39 @@
+\section{Terms, Policy, and Heights}
+\label{sec:terms}
+
+\subsection{Objects}
+\begin{description}[leftmargin=0pt, labelsep=0.5em, itemsep=3pt]
+\item[Moderator record (\code{OBXM}).] The ruling key (verifies rulings), the encryption key $K$ (receives shares; it must differ from the ruling key), a filing fee in piconero paid outside the escrow, and the moderator's acceptance policy.
+\item[Escrow parameters (\code{OBXP}).] Network, a 16-byte order id, the moderator record, the funding amount in piconero, the creation height $h_0$, the funding deadline $h_F$, the dispute deadline $h_D$, and the buyer's and vendor's payout addresses.
+\item[Escrow terms (\code{OBXE}).] The parameters together with both parties' commitments $(X_0,X_1,A_X)$.
+\item[Signed terms (\code{OBXS}).] The terms with a Schnorr signature by $b_0$ and one by $v_0$ over the terms digest. The digest of the signed terms identifies the escrow everywhere else: it is the context for proofs, partial key images, and rulings.
+\end{description}
+
+\subsection{Policy}
+Each party holds a local policy, and the moderator publishes one in its record. A set of parameters is acceptable only if it satisfies \emph{both}, so neither party can be talked into windows shorter than it is willing to accept, and the moderator can refuse orders it would be unable to judge in time.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}llr@{}}
+\toprule
+Policy field & Meaning & Default \\
+\midrule
+Minimum funding & smallest escrow & $10^9$ piconero (0.001 XMR) \\
+Minimum funding window & $h_F-h_0$ & 360 blocks ($\approx$12 h) \\
+Minimum delivery window & $h_D-h_F$ & 5,040 blocks ($\approx$7 d) \\
+Maximum lifetime & $h_D-h_0$ & 32,400 blocks ($\approx$45 d) \\
+Maximum spend fee & cap on the network fee of a co-signed spend & $5\times10^{10}$ piconero (0.05 XMR) \\
+FCMP++ horizon and margin & optional fork height $h_{\mathrm{fork}}$, margin $m$ & margin 5,040 blocks ($\approx$7 d) \\
+\bottomrule
+\end{tabular}
+\caption{Policy fields and defaults. Heights are Monero block heights at about two minutes per block.}
+\label{tab:policy}
+\end{table}
+
+\subsection{Checks on the parameters}
+A party accepts parameters only if all of the following hold: the embedded moderator record equals the one it expects; $h_0<h_F<h_D$ and each window and the lifetime respect both policies; the funding amount meets the minimum; both payout addresses are standard addresses (no integrated address with a payment id) on the escrow's network and differ from each other; and, when a fork height is announced, the dispute deadline $h_D$ does not exceed $h_{\mathrm{fork}}-m$ (Figure~\ref{fig:timeline}). At setup, the creation height $h_0$ may not exceed the local tip by more than 30 blocks, and $h_F$ must be at least the minimum funding window past the tip. The moderator re-runs the policy checks when it receives a letter and refuses a letter filed after $h_D$.
+
+\input{figures/timeline}
+
+\paragraph{No timeout height.} Unlike the Bitcoin design, $h_D$ is not a refund height. It bounds when the moderator will entertain a dispute. After $h_D$ the only way to move the funds is cooperative settlement by the two commercial parties.

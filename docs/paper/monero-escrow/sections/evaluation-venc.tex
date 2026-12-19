@@ -1,0 +1,19 @@
+We timed the verifiable share with a throwaway harness (not part of the repository) on an Apple M2 Max (arm64), \code{rustc} 1.94, release profile, single thread. Table~\ref{tab:venc-time} gives the median of 20 runs, each with a fresh random scalar.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{@{}lr@{}}
+\toprule
+Operation & Median \\
+\midrule
+Encrypt $f_X(3)$ with 253 bit proofs and the link proof & 54~ms \\
+Verify (253 bit proofs, link proof, expected image) & 81~ms \\
+Open (moderator decryption and check) & 8~ms \\
+\bottomrule
+\end{tabular}
+\caption{Cost of one verifiable share on Ed25519 (48,672 bytes).}
+\label{tab:venc-time}
+\end{table}
+
+A setup round therefore costs the receiving party one verification (about 81~ms on this machine), and a dispute costs the moderator one verification plus one open. The verification is dominated by the 253 OR proofs, each of which checks four group relations. The harness did not use batched multi-scalar verification, which would lower the figure and is the obvious optimisation for a moderator under load. The Bitcoin design's equivalent share is 49,761 bytes~\cite{openbazaar2026}; the Ed25519 share is about 2\% smaller.

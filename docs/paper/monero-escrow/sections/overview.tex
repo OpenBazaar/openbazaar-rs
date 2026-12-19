@@ -1,0 +1,35 @@
+\section{Protocol Overview}
+\label{sec:overview}
+
+An escrow moves through five phases: \emph{setup}, \emph{awaiting funding}, \emph{funded}, \emph{disputed}, and \emph{settled}. Figure~\ref{fig:sequence} shows the messages.
+
+\input{figures/sequence}
+
+\begin{enumerate}
+\item \textbf{Setup.} The buyer proposes commercial parameters and opens a two-party key generation (\code{OBXO}). The vendor replies with its commitments and its share material (\code{OBXR}). The buyer completes the exchange (\code{OBXC}). Each side verifies everything it receives before it reveals anything it still holds. At the end both hold a signed, agreed set of terms, a threshold key share, and the escrow's address $(S,A)$. The moderator has been sent nothing.
+\item \textbf{Funding.} The buyer pays at least the agreed amount to $(S,A)$ from any wallet, in one or several transactions. Both parties scan with the shared view key and accept funding only under the rules of Section~\ref{sec:funding}.
+\item \textbf{Cooperative settlement.} If the order completes, buyer and vendor co-sign a sweep to the vendor (release). If it is cancelled by agreement, they co-sign a sweep to the buyer (refund). The moderator learns nothing.
+\item \textbf{Dispute.} If they disagree, either side builds a dispute letter (\code{OBXD}) and sends it to the moderator before $h_D$. The moderator verifies it completely, rules for one party (\code{OBXG}), and co-signs a sweep to that party.
+\item \textbf{Settled.} The signed transaction is broadcast and confirms. The escrow address is never reused.
+\end{enumerate}
+
+\paragraph{Who can sign with whom.} Any two of the three participants can sign, and any signing pair can choose either commercial party as the payee, but the protocol constrains the combinations in practice (Table~\ref{tab:pairs}). In v1 the payee is always the buyer or the vendor; the moderator is never a payee and the payout is never split.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+Outcome & Signers (share ids) & Payee & Moderator involved \\
+\midrule
+Cooperative release & buyer, vendor $(1,2)$ & vendor & no \\
+Cooperative refund & buyer, vendor $(1,2)$ & buyer & no \\
+Dispute, buyer wins & buyer, moderator $(1,3)$ & buyer & yes \\
+Dispute, vendor wins & vendor, moderator $(2,3)$ & vendor & yes \\
+\bottomrule
+\end{tabular}
+\caption{The four settlement outcomes. Each is one two-round threshold signing of one transaction that sweeps all confirmed funding to the payee's address from the signed terms.}
+\label{tab:pairs}
+\end{table}
+
+\paragraph{State and secrets.} Each role is a type-state machine whose steps consume the previous state: a buyer moves from an opening session to a state awaiting the vendor's reply to a finalised escrow, and the vendor and moderator are symmetric. None of these types is cloneable, and key material is zeroised on drop. The signing machines for one spend attempt live only in memory (Section~\ref{sec:spend}).

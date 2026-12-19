@@ -6,6 +6,9 @@ use monero_wallet::{OutputWithDecoys, WalletOutput};
 
 use crate::BackendStatus;
 
+/// One mempool entry: its hash paired with the pruned transaction body.
+pub type PoolTransaction = ([u8; 32], Transaction<Pruned>);
+
 /// A monerod the user chose, or a test double. Every call is blocking and
 /// may go over Tor, so the node calls it off the HTTP thread except for the
 /// fee estimate in a quote.
@@ -23,5 +26,5 @@ pub trait XmrChain: Send + Sync {
     /// Hashes of the transactions in the daemon's mempool.
     fn pool_hashes(&self) -> Result<Vec<[u8; 32]>, String>;
     /// The pool transactions with these hashes. One that left the pool meanwhile is left out.
-    fn pool_transactions(&self, hashes: &[[u8; 32]]) -> Result<Vec<([u8; 32], Transaction<Pruned>)>, String>;
+    fn pool_transactions(&self, hashes: &[[u8; 32]]) -> Result<Vec<PoolTransaction>, String>;
 }

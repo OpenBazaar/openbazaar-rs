@@ -109,7 +109,7 @@ pub fn quote_payment(
             Err(err) => return Err(SendError::Library(err.to_string())),
         };
         if total >= amount.saturating_add(fee) {
-            return Ok(PaymentQuote { destination: destination.clone(), amount, fee, fee_rate, inputs });
+            return Ok(PaymentQuote { destination: *destination, amount, fee, fee_rate, inputs });
         }
     }
     Err(SendError::NotEnough { needed: amount.saturating_add(fee), unlocked })
@@ -150,7 +150,7 @@ fn signable(
         RctType::ClsagBulletproofPlus,
         outgoing_view_key,
         inputs,
-        vec![(destination.clone(), amount)],
+        vec![(*destination, amount)],
         Change::new(wallet.keys().view_pair(), None),
         Vec::new(),
         fee_rate,

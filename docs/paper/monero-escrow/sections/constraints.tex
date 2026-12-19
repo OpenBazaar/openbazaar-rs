@@ -1,0 +1,30 @@
+\section{Why the Bitcoin Design Does Not Port}
+\label{sec:constraints}
+
+The companion Bitcoin escrow~\cite{openbazaar2026} funds a Taproot key-path output under the MuSig2~\cite{nick2021musig2} aggregate of buyer and vendor keys, presigns the refund and dispute spends before funding, and settles a dispute with an adaptor signature whose secret is split between the favoured party and a moderator half. Each of those steps depends on something Monero does not offer.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}p{3.1cm}XX@{}}
+\toprule
+ & Bitcoin escrow & Monero constraint \\
+\midrule
+Where the rule lives & On chain in the output script, or hidden behind a key-path aggregate. & No scripts. The rule must live in the key that owns the output. \\
+Presigned timeout refund & Sign a refund with \code{nLockTime} $=h_R$ before funding; it is invalid until $h_R$. & No absolute transaction timelock. \code{unlock\_time} delays when a transaction's \emph{outputs} become spendable, not when the transaction is valid. A presigned refund could be broadcast at once. \\
+Signing before funding & The spend names an outpoint; the funding transaction id is known before it confirms. & A spend commits to a ring containing the input's one-time key, which does not exist until the (possibly external) funding transaction is built. \\
+Seeing a spend & Anyone can see that an outpoint was spent. & Only the key image shows that an output was spent, and computing it needs the spend secret. \\
+Reading the chain & Public explorers, compact filters. & Outputs are found only by scanning with the view key. A server that scans for you learns the view key. \\
+\bottomrule
+\end{tabularx}
+\caption{What Monero removes from the Bitcoin escrow design.}
+\label{tab:constraints}
+\end{table}
+
+Three consequences drive the rest of the paper.
+
+\begin{enumerate}
+\item \textbf{The escrow must be a threshold key, not a script.} If the output's spend key is Shamir-shared, any two holders can sign a spend later, with nothing presigned and nothing pre-committed on chain. The funding transaction can come from any wallet, even an exchange withdrawal.
+\item \textbf{There is no automatic timeout.} Without a presigned timelocked refund, nothing returns the buyer's funds if both the vendor and the moderator vanish. We state this as a limitation (Section~\ref{sec:limits}) instead of simulating a timeout the chain cannot enforce.
+\item \textbf{The moderator needs the key image.} To rule on a dispute it must know the escrow has not already been spent. That is a fact about a key image, which depends on the secret shared across three parties, so the dispute protocol must let the moderator \emph{reconstruct} the image from public data and partial contributions (Section~\ref{sec:dispute}).
+\end{enumerate}

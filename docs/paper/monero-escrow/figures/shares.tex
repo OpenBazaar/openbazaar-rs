@@ -1,0 +1,20 @@
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[x=2.6cm, y=1.25cm, font=\small]
+\draw[->, thick] (-0.25,0) -- (3.7,0) node[right] {$x$};
+\draw[->, thick] (0,-0.25) -- (0,3.2);
+\draw[thick, black!70] (-0.15,0.85) -- (3.4,2.9);
+\foreach \x/\y/\l/\f in {1/1.55/{$s_\Buyer = f(1)$}/black, 2/2.13/{$s_\Vendor = f(2)$}/black, 3/2.71/{$s_\Mod = f(3)$}/black!35} {
+  \fill[\f] (\x,\y) circle (2.6pt);
+  \node[above left, align=right] at (\x,\y) {\l};
+  \draw[dotted] (\x,0) -- (\x,\y);
+  \node[below] at (\x,0) {$\x$};
+}
+\draw[thick, fill=white] (0,0.97) circle (2.6pt);
+\node[right, align=left, font=\small] at (0.1,0.62) {$s = f(0)$\\[-1pt]\footnotesize never reconstructed};
+\node[below] at (0,0) {$0$};
+\node[align=left, font=\footnotesize, anchor=west] at (1.75,0.55) {$f = f_\Buyer + f_\Vendor$, degree 1.\\ Any two points fix the line,\\ so any two parties can sign.};
+\end{tikzpicture}
+\caption{The 2-of-3 sharing. The spend secret is $s=f(0)$ for a degree-one polynomial that is the sum of the buyer's and vendor's private polynomials. Each participant holds one point on the line; no single point reveals $s$, and no one ever computes $s$ itself, because signing uses Lagrange-weighted shares.}
+\label{fig:shares}
+\end{figure}

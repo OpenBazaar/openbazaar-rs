@@ -1,0 +1,58 @@
+\section{Verifiable Delivery of the Moderator's Share}
+\label{sec:venc}
+
+\subsection{The problem}
+The moderator must be able to sign only after a dispute, yet each party must be sure \emph{now} that it will be able to. Three simpler designs fail.
+\begin{itemize}
+\item \emph{Send the share to the moderator at setup.} Every order becomes a message to the moderator, which learns that the order exists, and the moderator carries one stored secret per order for the whole order lifetime, including the vast majority that never reach a dispute.
+\item \emph{Encrypt the share to the moderator and attach it.} The counterparty could encrypt a random value. The moderator is offline and cannot complain, and the honest party cannot tell. When a dispute is filed, the moderator cannot reconstruct its share and the escrow can only be spent by the two commercial parties together, which is exactly the deadlock escrow exists to break.
+\item \emph{Have a trusted dealer.} There is none; the point of the design is that neither party trusts the other.
+\end{itemize}
+A \emph{verifiable encryption} closes the gap: the sender attaches a proof that the ciphertext decrypts to the specific scalar $f_X(3)$ whose public image $F_X(3)=X_0+3X_1$ is already fixed by its key-generation commitments, and anyone can check the proof without the decryption key~\cite{stadler1996,camenisch2003}.
+
+\subsection{Construction}
+Let $K = k_{\mathrm{xmr}}G$ be the moderator's encryption key and let $t\in\Zl$ be the scalar to encrypt, with public image $T=tG$. Because $\ell<2^{253}$, write $t=\sum_{i=0}^{252} b_i 2^i$ with bits $b_i\in\{0,1\}$ (reduction mod $\ell$ is implicit when the sum is read as a scalar).
+
+\paragraph{Encrypt.} For each bit sample $r_i\in\Zl^*$ and output the exponential ElGamal~\cite{elgamal1985} ciphertext
+\[
+(A_i,B_i) \;=\; \bigl(r_iG,\;\; r_iK + b_iG\bigr).
+\]
+Let $\mathit{ctx}=\Hash(\text{mod-share};\ \text{params digest},\ \text{party})$ be a 32-byte context, and let
+\[
+d=\Hash\bigl(\text{vencrypt};\ \mathit{ctx},\ K,\ T,\ \{(A_i,B_i)\}_i\bigr)
+\]
+be a digest of the whole transcript.
+
+\paragraph{Bit proofs.} For each $i$, attach $\mathsf{BitProof}_i$ that $(A_i,B_i)$ encrypts a bit: an OR proof of $\Dleq(G,K;A_i,B_i)$ (so $b_i=0$) or $\Dleq(G,K;A_i,B_i-G)$ (so $b_i=1$), with challenge $\Hash(\cdot;d,i,K,A_i,B_i,\ldots)$.
+
+\paragraph{Link proof.} Set $\hat A=\sum_i 2^iA_i = \rho G$ and $\hat B=\sum_i2^iB_i = \rho K + tG$ with $\rho=\sum_i 2^ir_i$. Attach $\Dleq(G,K;\hat A,\;\hat B-T)$, which holds with witness $\rho$ and ties the encrypted bits to $T$.
+
+\paragraph{Verify.} Check $T$ equals the expected public image $F_X(3)$, check all 253 bit proofs, and check the link proof. Every point is checked canonical, torsion-free, and non-identity.
+
+\paragraph{Open.} The moderator, with $k_{\mathrm{xmr}}$, computes $B_i-k_{\mathrm{xmr}}A_i = b_iG$ for each $i$, which is either the identity or $G$ and so needs no discrete-logarithm search, and recomposes $t$. It then checks $tG = T$.
+
+\subsection{Why it is sound and private}
+\paragraph{Soundness.} Each bit proof is a Cramer--Damg\aa rd--Schoenmakers OR proof, so a verifier that accepts has, in the random-oracle model, a ciphertext that decrypts to $0$ or $1$ (the unproven alternative cannot be fabricated without breaking the proof's special soundness). The link proof then shows $\sum_i2^ib_iG = T$ as group elements, so the decrypted integer equals $t$ modulo $\ell$. Since $T=F_X(3)$ is derived from the sender's earlier committed polynomial, the moderator recovers precisely $f_X(3)$ or the proof does not verify. Binding $d$ to the sender, the order, and the moderator key stops a valid ciphertext from being replayed into another escrow or role.
+
+\paragraph{Privacy.} Under DDH in the prime-order subgroup, ElGamal ciphertexts are indistinguishable from random pairs, and the OR proofs and link proof are honest-verifier zero-knowledge, so no one without $k_{\mathrm{xmr}}$ learns anything about $f_X(3)$ from the message. Even the moderator, after opening both halves, learns only $s_\Mod=f(3)$, which with a single share reveals nothing about $s$.
+
+\subsection{Size and cost}
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}lr@{}}
+\toprule
+Component & Bytes \\
+\midrule
+253 ciphertexts $(A_i,B_i)$, $2\times32$ each & 16,192 \\
+253 bit proofs, $4\times32$ each (two challenges, two responses) & 32,384 \\
+Public image $T$ & 32 \\
+Link proof $(c,z)$ & 64 \\
+\midrule
+Total (47.5~KiB) & 48,672 \\
+\bottomrule
+\end{tabular}
+\caption{Serialised size of one verifiable share on Ed25519. The 64~KiB letter cap leaves room for the surrounding message.}
+\label{tab:venc-size}
+\end{table}
+A share is 48,672 bytes (Table~\ref{tab:venc-size}). Round 1 and round 2 each carry one share plus under a kilobyte of parameters, proofs, and commitments, and a dispute letter carries the counterparty's share plus the signed terms and partial key images, in total about 48--53~KiB depending on the number of funding outputs and the memo. All of these fit in one sealed letter below 64~KiB. Verification costs 253 bit proofs and one link proof and so grows linearly in the bit length; Section~\ref{sec:impl} reports measured times. The bitwise encoding is the simplest scheme that stays inside the prime-order Ed25519 group and needs no big-integer or pairing machinery; a chunked encoding with range proofs would shrink it at the cost of a more complex verifier, and we leave that as future work.

@@ -1,0 +1,48 @@
+\section{Background}
+\label{sec:background}
+
+\paragraph{Notation.} All group elements are in the prime-order subgroup of Ed25519, of order $\ell$ (about $2^{252}$), with basepoint $G$; scalars are in $\Zl$. Lower-case letters are scalars and the matching upper-case letter is the point $X = xG$. $\Hs$ is Monero's hash to a scalar and $\Hp$ is its hash to a point (Keccak-256 followed by a cofactor-clearing map into the prime-order subgroup). $\Hash(\mathit{tag};\ldots)$ is a domain-separated, length-prefixed tagged hash; the implementation uses SHA-256, and SHA-512 reduced mod $\ell$ when a scalar is needed.
+
+\subsection{Monero keys, outputs, and key images}
+We summarise only what the escrow needs; see~\cite{vansaberhagen2013,alonso2020} for the full construction. A Monero address is a pair $(S,A)$ of a public spend key $S=sG$ and a public view key $A=aG$. To pay output $i$ of a transaction to $(S,A)$, the sender picks a random $r$, publishes $R=rG$, and creates the one-time output key
+\[
+P \;=\; \Hs(rA \,\|\, i)\,G + S .
+\]
+The receiver, who knows $a$, computes the same offset $o=\Hs(aR\,\|\,i)$ (since $aR=rA$), recognises $P=oG+S$ as its own, and can spend it with the one-time secret $x=o+s$. A holder of only $a$ can find incoming outputs and read their amounts but cannot spend. Amounts are hidden in Pedersen commitments $C = \mathit{mask}\cdot G + \mathit{amount}\cdot H$; the mask is derived from the same shared secret, so the view-key holder recovers both.
+
+Spending output $P$ reveals its \emph{key image}
+\[
+I \;=\; x\,\Hp(P) .
+\]
+$I$ is a deterministic function of the output and its secret, so a second spend of the same output carries the same $I$ and is rejected by consensus; this is Monero's double-spend rule, and $I$ cannot be linked to $P$ by anyone who does not know $x$.
+
+\subsection{Ring signatures and the shape of a spend}
+A Monero input names a \emph{ring} of outputs: the real one and decoys (15 decoys, ring size 16, in the transaction type used here). It carries a pseudo-output commitment $C'$ for the same amount and a CLSAG signature~\cite{goodell2019clsag}. For a ring $\{(P_j,C_j)\}$, a CLSAG proves, for some hidden index $\pi$, knowledge of $x$ with $P_\pi = xG$ and $I = x\,\Hp(P_\pi)$, and knowledge of $z$ with $C_\pi - C' = zG$, without revealing $\pi$. The message signed binds the transaction prefix, ring members, outputs, and range proofs (Bulletproofs+~\cite{chung2020bpp}). A transaction needs at least two outputs; wallets add a (possibly zero-valued) change output to the sender to meet that rule.
+
+\subsection{Chain rules that matter for escrow}
+Three consensus and wallet rules shape the design.
+\begin{itemize}
+\item \textbf{Confirmations.} A received output is spendable after 10 confirmations. The escrow treats an output as funding only at that depth.
+\item \textbf{Additional locks.} A transaction can give its \emph{outputs} a non-zero \code{unlock\_time}, delaying when the recipient may spend them. The escrow rejects such outputs, since a locked funding output cannot be swept on demand.
+\item \textbf{The burning bug.} Two outputs with the same one-time key $P$ share a key image, so only one of them can ever be spent. A wallet must count one and ignore the rest, or it will credit funds that cannot be spent.
+\end{itemize}
+
+\subsection{Shamir sharing and Lagrange interpolation}
+In a $(t,n)=(2,3)$ Shamir sharing~\cite{shamir1979} of a secret $s$, a degree-one polynomial $f(x)=s+cx$ over $\Zl$ is chosen with $f(0)=s$, and participant $i\in\{1,2,3\}$ holds $s_i=f(i)$. One share reveals nothing about $s$; any two determine the line. For a signing pair $\{i,j\}$,
+\begin{equation}
+s \;=\; \lambda_{i|ij}\,s_i + \lambda_{j|ij}\,s_j,\qquad \lambda_{i|ij}=\frac{j}{j-i}.
+\label{eq:lagrange}
+\end{equation}
+Public \emph{verification shares} $S_i = s_i G$ let anyone check a claimed share.
+
+\subsection{FROST and threshold CLSAG}
+FROST~\cite{komlo2020frost} is a two-round threshold Schnorr signature: in round one each signer publishes nonce commitments, and in round two, given the other signers' commitments and the message, each publishes a signature share; the shares add to one ordinary signature. The upstream Monero libraries used here adapt it to CLSAG. In round one each signer additionally commits its nonce on the second base $\Hp(P_\pi)$ and attaches a \emph{partial key image} with a discrete-logarithm-equality proof; the signers combine the partial images with Lagrange coefficients to obtain the true key image. The result is an ordinary CLSAG that any Monero node verifies. We call this construction FROSTLASS, as the implementation does, and we use it as a black box: its security argument is the upstream libraries', and we do not re-derive it.
+
+\subsection{Sigma proofs}
+We use three non-interactive Fiat--Shamir~\cite{fiatshamir1986} proofs over the prime-order subgroup. Every challenge hashes a 32-byte context that binds the proof to one escrow and one party.
+\begin{itemize}
+\item $\Pok$: a Schnorr proof~\cite{schnorr1991} of knowledge of $x$ with $X=xG$.
+\item $\Dleq$: a Chaum--Pedersen proof~\cite{chaum1992} that $A=xG$ and $B=xH$ for one $x$.
+\item $\mathsf{BitProof}$: a Cramer--Damg\aa rd--Schoenmakers OR proof~\cite{cramer1994} that an exponential ElGamal ciphertext $(A,B)=(rG,\,rM+bG)$ encrypts a bit $b\in\{0,1\}$, i.e.\ $\Dleq(G,M;A,B)$ or $\Dleq(G,M;A,B-G)$.
+\end{itemize}
+Every point entering a verifier is checked to be canonically encoded, in the prime-order subgroup, and not the identity, so cofactor-8 torsion components cannot be smuggled in.

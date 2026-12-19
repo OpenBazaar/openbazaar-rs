@@ -1,0 +1,51 @@
+\section{System Model, Goals, and Threats}
+\label{sec:model}
+
+\paragraph{Parties.} The \emph{buyer} (participant 1) and the \emph{vendor} (participant 2) are the commercial parties. The \emph{moderator} (participant 3) is a third party named in the vendor's signed store record and published with a \emph{moderator record}: a ruling key, a distinct encryption key $K$ for share delivery, an external filing fee, and an acceptance policy (Section~\ref{sec:terms}). Participant numbers are the Shamir evaluation points. The \emph{chain} is the Monero network as seen through each party's own daemon.
+
+\paragraph{Assumptions.}
+\begin{assumption}[Cryptography]
+The decisional Diffie--Hellman problem is hard in the prime-order subgroup of Ed25519; SHA-256 and SHA-512 behave as random oracles under the Fiat--Shamir transform with the stated domain separation; and the upstream threshold CLSAG scheme is secure.
+\end{assumption}
+\begin{assumption}[Channels]
+Buyer--vendor and claimant--moderator messages travel over confidential, authenticated channels with a 64~KiB per-letter limit. In OpenBazaar these are sealed letters carried over Tor; the escrow layer treats them as an abstract transport.
+\end{assumption}
+\begin{assumption}[Chain view]
+Each party reads the chain through a daemon it chooses and sees a consistent view of at least the 10 most recent confirmations. A daemon may be slow or fail, but is not assumed to hide a confirmed block from the moderator indefinitely.
+\end{assumption}
+\begin{assumption}[Moderator]
+The moderator is trusted to rule honestly on the evidence and to be reachable during the dispute window. It is \emph{not} trusted to hold funds: alone it cannot spend.
+\end{assumption}
+\begin{assumption}[Memory]
+Signing nonces and key shares held in process memory are not exposed during an attempt.
+\end{assumption}
+
+\paragraph{Goals.}
+\begin{goal}[No unilateral spend]
+No single participant, and no outside observer, can produce a valid spend of the escrow.
+\end{goal}
+\begin{goal}[Offline moderator]
+Setup, funding, and cooperative release or refund need no message to or from the moderator.
+\end{goal}
+\begin{goal}[Recoverable moderator share]
+Once both parties have completed setup, neither can prevent the moderator from reconstructing its share on a later dispute.
+\end{goal}
+\begin{goal}[Spend integrity]
+A signer signs only a transaction that pays the agreed party, spends exactly the funding it has itself verified, and charges a bounded fee.
+\end{goal}
+\begin{goal}[Single outcome]
+For one funded escrow the moderator rules for at most one party, and an escrow already spent cannot be disputed.
+\end{goal}
+\begin{goal}[Chain privacy]
+The funding and the settlement are ordinary Monero transactions; no daemon learns which key images the moderator checks.
+\end{goal}
+
+\paragraph{Adversaries.} Each of the following may be malicious and arbitrary in the messages it sends:
+\begin{itemize}
+\item a \emph{buyer} who wants goods and funds back, or wants to stall the vendor;
+\item a \emph{vendor} who wants to be paid without delivering, or who sends malformed setup material;
+\item a \emph{moderator} who wants to favour one side, rule twice, or learn about orders;
+\item a \emph{daemon operator} who watches which blocks and key images a client requests;
+\item a \emph{network observer} who sees the chain and, with the keys of one party, tries to link the escrow to the marketplace.
+\end{itemize}
+Collusion between the moderator and one commercial party is the one case the design cannot prevent: any two shares can sign. We discuss it in Section~\ref{sec:limits}.

@@ -1,0 +1,21 @@
+\section{Introduction}
+\label{sec:intro}
+
+A marketplace for physical goods has a timing problem: one side must move first. If the buyer pays first, the vendor can keep the money; if the vendor ships first, the buyer can keep the goods. The standard remedy is an escrow with a third-party moderator who can decide a dispute but who cannot, alone, take the funds. On Bitcoin, OpenBazaar has used 2-of-3 multisignature scripts, and more recently a scriptless design built on MuSig2, adaptor signatures, and presigned timelocked refunds~\cite{openbazaar2026}. The Monero rail of the same marketplace has so far had no escrow at all: a buyer who wants dispute protection must pay in bitcoin.
+
+Monero is the harder chain for this job. It hides senders with ring signatures, receivers with one-time addresses, and amounts with commitments. The same properties that make payments private take away the tools that Bitcoin escrow depends on (Section~\ref{sec:constraints}): there is no script to encode ``two of these three keys'', no absolute timelock on a spend, and no outpoint a transaction can commit to before the output exists, since a spend names its input only inside a ring of decoys.
+
+\paragraph{Approach.} We do not try to imitate the Bitcoin construction. We move the 2-of-3 rule into the \emph{key}. The escrow is a standard Monero address $(S,A)$ whose private spend key $s$ is Shamir-shared among the buyer, the vendor, and the moderator, and whose private view key $a$ is known to the buyer and vendor. Anyone can fund it from any wallet. Any two of the three holders can later produce a valid CLSAG signature for a transaction that sweeps it, using the FROST-based threshold signing of the upstream Monero libraries. To the chain, the funding and the settlement are ordinary Monero transactions.
+
+\paragraph{The moderator stays offline.} A naive 2-of-3 would have the moderator take part in key generation, which makes every order a message to the moderator, reveals which orders exist, and burdens a role that most orders never need. Instead, buyer and vendor run a two-party key generation between themselves and deliver the moderator's share to it \emph{verifiably encrypted}: each party encrypts its half of the moderator's share to the moderator's key and proves, in zero knowledge, that the ciphertext decrypts to exactly the value committed by its key-generation polynomial. A counterparty therefore cannot hand the moderator garbage and then dispute (Section~\ref{sec:venc}).
+
+\paragraph{Contributions.}
+\begin{itemize}
+\item A 2-of-3 Monero escrow protocol in which the moderator takes no part in setup, funding, or cooperative settlement, and in which any pair of the three can sign (Sections~\ref{sec:overview}--\ref{sec:dkg}).
+\item An Ed25519 verifiable encryption of a Shamir share half, built from exponential ElGamal and Cramer--Damg\aa rd--Schoenmakers proofs, that fits a single sealed letter below a 64~KiB cap (Section~\ref{sec:venc}).
+\item A self-verifying dispute letter and a moderator verification pipeline that reconstructs Monero key images from partial key images and checks an escrow is unspent by scanning blocks, so that no daemon learns which key images are being tracked (Sections~\ref{sec:funding} and~\ref{sec:dispute}).
+\item A signing discipline---independent validation of each proposal, deterministic transaction construction, per-attempt nonces held only in memory, and an equivocation-resistant ruling record---that prevents a co-signer from redirecting funds or forcing nonce reuse (Section~\ref{sec:spend}).
+\item A Rust reference implementation of the cryptographic core and its test suite, including end-to-end runs that verify the produced CLSAG signatures and that a recipient wallet receives the funds (Section~\ref{sec:impl}).
+\end{itemize}
+
+\paragraph{Scope.} This paper describes the escrow as a protocol and as implemented by the cryptographic core of the reference implementation. Integration with the marketplace node (listing records, mailbox transport, wallet persistence, user interface) is outside its scope, as is a formal proof; Section~\ref{sec:limits} lists what remains.

@@ -1,0 +1,63 @@
+\section{Implementation and Evaluation}
+\label{sec:impl}
+
+\subsection{The reference implementation}
+The cryptographic core is the Rust crate \code{openbazaar-xmr-escrow} in the OpenBazaar workspace, about 3,800 lines of library code with \code{\#![forbid(unsafe\_code)]}. It depends on the upstream \code{monero-wallet} 0.2 and \code{monero-clsag} 0.1 crates with their \code{multisig} features, on \code{modular-frost} 0.11 for the Ed25519 FROST machinery, and on the workspace's chain abstraction, which supplies the tip, blocks, a fee rate, decoys, and broadcast, and which is the only place the crate touches a daemon. Table~\ref{tab:modules} lists the modules.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.5cm}X@{}}
+\toprule
+Module & Role \\
+\midrule
+\code{wire} & Magic-prefixed, versioned, length-checked canonical reader and writer; rejects trailing bytes, non-canonical scalars, and non-canonical or torsioned points. \\
+\code{crypto} & Prime-order point and scalar decoding, Monero's hash to point, tagged hashes, domain-separated Schnorr signatures, Lagrange coefficients. \\
+\code{proofs} & $\Pok$, $\Dleq$, and the OR bit proof. \\
+\code{vencrypt} & 253-bit verifiable share: encrypt, verify, open. \\
+\code{terms} & Policy, moderator record, parameters, terms, and signed terms. \\
+\code{dkg} & Two-party Shamir key generation, share checks, FROST key construction, view pair, escrow address. \\
+\code{funding} & Funding scan; partial key images and reconstruction; block-range spent check. \\
+\code{spend} & Proposal, validation, deterministic transaction, two-round signing machines. \\
+\code{buyer}, \code{vendor} & Type-state machines for the commercial parties. \\
+\code{moderator} & Keys, dispute-letter verification, ruling store, rulings, co-signing. \\
+\bottomrule
+\end{tabularx}
+\caption{Modules of the reference implementation.}
+\label{tab:modules}
+\end{table}
+
+\paragraph{Wire formats.} Each message begins with a four-byte magic and a version byte, uses fixed-width little-endian integers and length-prefixed variable fields, and must be consumed exactly. The twelve magics (Appendix~\ref{app:formats}) are unique across the whole workspace, which a test enforces.
+
+\paragraph{Memory hygiene.} Secrets are zeroised on drop. The state machines are not cloneable, each step consumes the one before, and the signing machines are never serialised.
+
+\subsection{Test suite}
+The crate has 22 tests, all passing, and passes \code{clippy} with warnings denied. The flow tests run on an in-memory mock chain and, for every spend, verify each CLSAG signature with the standard verifier and sync a recipient wallet to confirm the funds arrive.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.2cm}X@{}}
+\toprule
+Group & What is tested \\
+\midrule
+Proofs and encoding & $\Pok$ and $\Dleq$ round trips and rejection of the wrong point, base, or context; verifiable-share round trips for random and boundary scalars; rejection of a corrupted bit, wrong key, or wrong context; rejection of torsion points, the identity, and non-canonical encodings; 2,000 iterations of decoder fuzzing with no panic. \\
+Key generation & Matching address and valid shares for every signing pair $\{1,2\}$, $\{1,3\}$, $\{2,3\}$; rejection of a bad $\Pok$ and of a poisoned moderator ciphertext; rejection of a mismatched scalar share or view half; policy windows, distinct payouts, and the FCMP++ horizon. \\
+Cooperative flows & Release pays the vendor and refund pays the buyer, neither contacting the moderator; an external wallet funding the escrow with several outputs, swept deterministically. \\
+Dispute flows & Buyer wins and vendor wins, each with the moderator co-signing; the reconstructed key image equals the one in the signed transaction, and a tampered letter is rejected; rejection of a dispute after a cooperative release (spent), after the deadline, or for the wrong moderator. \\
+Signing discipline & A mid-signing restart succeeds with a fresh attempt and rejects the stale one; a co-signer rejects a tampered proposal, a wrong winner, or an excessive fee. \\
+Moderator integrity & The ruling store refuses an opposite winner, and two opposite signed rulings prove equivocation. \\
+Funding rules & Rejection of under-confirmed outputs and of non-zero \code{unlock\_time}; burning-bug deduplication. \\
+\bottomrule
+\end{tabularx}
+\caption{The reference test suite.}
+\label{tab:tests}
+\end{table}
+
+The whole suite, including every end-to-end threshold signing, finishes in under three seconds in an unoptimised build on the machine below.
+
+\subsection{Measured cost of a verifiable share}
+\input{sections/evaluation-venc}
+
+\subsection{What was not measured}
+We have not measured the unspent-check bandwidth on mainnet, end-to-end latency over Tor, or behaviour under adversarial load. The tests run on a mock chain and, as of this writing, there has been no run against live Monero. These are the first things to do next.

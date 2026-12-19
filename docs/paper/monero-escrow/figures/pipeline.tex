@@ -1,0 +1,20 @@
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[
+  font=\small,
+  node distance=5mm,
+  st/.style={draw, rounded corners=2pt, align=left, text width=12.4cm, inner sep=4pt, fill=white},
+  arr/.style={-{Stealth[length=2mm]}, thick},
+]
+\node[st] (s0) {\textbf{0. Parse.} Length-checked decode; every scalar canonical, every point canonical, torsion-free, and non-identity; at most 16 partial key images; memo at most 4096 bytes.};
+\node[st, below=of s0] (s1) {\textbf{1. Cheap checks, before any proof or chain work.} Terms valid under the moderator's own policy; embedded moderator record equals ours; claimant's signature over the letter; chain tip $\le h_D$.};
+\node[st, below=of s1] (s2) {\textbf{2. Algebraic checks, before any decryption.} $a\,G = A$; claimant's own half satisfies $f_X(3)\,G = X_0 + 3X_1$; counterparty's $\VEnc$ verifies against $Y_0 + 3Y_1$ (253 bit proofs and one link proof).};
+\node[st, below=of s2] (s3) {\textbf{3. Funding scan on the moderator's own daemon.} Derive $(S,a)$, rescan $[h_0,h_F]$ under the funding rules, and require the same \code{funding\_id} and the same output count as the letter.};
+\node[st, below=of s3] (s4) {\textbf{4. Reconstruct the moderator share.} Decrypt the counterparty half, $s_\Mod = f_X(3)+f_Y(3)$, check $s_\Mod G = S_3$, and build the moderator's FROST keys.};
+\node[st, below=of s4] (s5) {\textbf{5. Unspent check.} Verify each partial-key-image DLEQ, reconstruct the true key image $I$ of every funding output, and scan blocks from the first funding height to the tip for any input carrying $I$.};
+\foreach \a/\b in {s0/s1, s1/s2, s2/s3, s3/s4, s4/s5} { \draw[arr] (\a.south) -- (\b.north); }
+\draw[arr, black!55] ([xshift=-0.55cm]s0.north west) -- node[left, rotate=90, anchor=south, font=\scriptsize, black!70, yshift=0.1cm] {cheap $\rightarrow$ expensive} ([xshift=-0.55cm]s5.south west);
+\end{tikzpicture}
+\caption{Dispute-letter verification pipeline. Checks run from cheapest to most expensive so that a malformed or late letter costs the moderator almost nothing; the counterparty's ciphertext is never decrypted before it has been verified.}
+\label{fig:pipeline}
+\end{figure}
