@@ -257,7 +257,16 @@ export async function crawl(page: Page, options: CrawlOptions): Promise<Finding[
     const after = await signature(page).catch(() => before)
     const isPressable = ['button', 'summary', 'tab', 'switch', 'menuitem', 'a'].includes(control.kind) || control.tag === 'button'
     // A visible error already answers the press, e.g. pressing Review again on an invalid form.
+    // Native HTML5 constraint validation also answers a submit: the browser blocks the request
+    // and shows a tooltip, which does not change the DOM signature the crawler hashes.
     const answered = (await scope(page).getByRole('alert').filter({ visible: true }).count()) > 0
+      || (isPressable && await handle.evaluate(el => {
+        const button = el as HTMLButtonElement
+        if (button.tagName !== 'BUTTON' && button.tagName !== 'INPUT') return false
+        if (button.type === 'button' || button.type === 'reset') return false
+        const form = button.form ?? button.closest('form')
+        return !!form?.querySelector(':invalid')
+      }).catch(() => false))
     if (acted && isPressable && !control.current && !answered && after === before && !requests.length && (await stillDead(page, handle))) {
       const href = control.tag === 'a' ? await handle.getAttribute('href') : null
       const section = href?.startsWith('#') ? href.slice(1) : ''
