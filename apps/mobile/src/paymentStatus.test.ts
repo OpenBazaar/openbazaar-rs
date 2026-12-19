@@ -102,7 +102,22 @@ test('no wallet or nothing due gives no balance note', () => {
 
 test('change held back for privacy is not shown as waiting for a confirmation', () => {
   const note = view({ wallet: { spendableSats: 0, totalSats: 5_000, heldBackSats: 5_000 } }).balance
-  assert.equal(note?.kind, 'short')
-  assert.match(note!.message, /5,000 sats of change from earlier payments is held back/)
+  assert.equal(note?.kind, 'heldback')
+  assert.match(note!.message, /5,000 sats of change from earlier payments would cover the 2,900 you are short/)
+  assert.match(note!.message, /links this payment to the earlier one/)
   assert.doesNotMatch(note!.message, /waiting for a confirmation/)
+})
+
+test('change too small for the payment is still short, not an offer', () => {
+  const note = view({ wallet: { spendableSats: 0, totalSats: 1_000, heldBackSats: 1_000 } }).balance
+  assert.equal(note?.kind, 'short')
+  assert.match(note!.message, /1,000 sats of change from earlier payments is held back/)
+})
+
+test('the held-back offer needs the change to cover what is missing', () => {
+  // 2,400 due plus the 500 reserve is 2,900, so 2,400 spendable leaves 500 short.
+  const covers = view({ wallet: { spendableSats: 2_400, totalSats: 4_900, heldBackSats: 2_500 } }).balance
+  assert.equal(covers?.kind, 'heldback')
+  const short = view({ wallet: { spendableSats: 2_400, totalSats: 2_800, heldBackSats: 400 } }).balance
+  assert.equal(short?.kind, 'short')
 })

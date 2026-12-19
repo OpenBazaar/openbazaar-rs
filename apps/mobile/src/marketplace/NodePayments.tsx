@@ -386,9 +386,15 @@ export function OrderPayment({
   const [error, setError] = useState(''),
     [sending, setSending] = useState(false),
     [step, setStep] = useState<
-      { kind: 'unlock' } | { kind: 'confirm'; quote: Quote } | null
+      | { kind: 'unlock'; link: boolean }
+      | { kind: 'confirm'; quote: Quote; link: boolean }
+      | null
     >(null)
   const submitting = useRef(false)
+  // Spending change the wallet held back is the user's call. The choice is
+  // carried by the step it produced, never by long lived state, so a refused
+  // or superseded attempt cannot leave it armed behind the user's back. The
+  // consequence is stated in the dialog that asks for the passphrase.
   const resource = useNodeResource(
     () => fetchOrder(id),
     12000,
@@ -432,7 +438,9 @@ export function OrderPayment({
     payTxid: order.payTxid,
     wallet: kind === 'btc' || kind === 'escrow' ? wallet.data?.balance : null
   })
-  const lowBalance = !!view.balance
+  // The held-back balance is the only block the user may lift, and only by
+  // choosing to link. Everything else here is a condition they cannot skip.
+  const balanceShort = !!view.balance
   const blocked =
     !offerBitcoinPay ||
     !net ||
@@ -445,24 +453,33 @@ export function OrderPayment({
     !!resource.error ||
     resource.loading ||
     !!wallet.data.syncError ||
-    lowBalance ||
     sending ||
     order.paying
   // Unlock if needed, then ask the node for the exact terms and step up.
-  async function start(status = lock.data) {
-    if (submitting.current || blocked || !net) return
+  async function start(status = lock.data, useLink = false) {
+    if (submitting.current || !net || blocked) return
+    // A plain click never links. The note's choice only counts while the note
+    // still says the held-back change is what the payment is missing.
+    const link = useLink && view.balance?.kind === 'heldback'
+    if (balanceShort && !link) {
+      // The note can change while the unlock step is open (a deposit lands,
+      // a payment starts elsewhere). Say so if that dropped the choice.
+      if (useLink)
+        setError('The wallet balance changed while this was open. Check the wallet, then choose again.')
+      return
+    }
     setError('')
     if (status?.state !== 'unlocked') {
-      setStep({ kind: 'unlock' })
+      setStep({ kind: 'unlock', link })
       return
     }
     submitting.current = true
     try {
-      setStep({ kind: 'confirm', quote: await quotePayment(id) })
+      setStep({ kind: 'confirm', quote: await quotePayment(id, link), link })
     } catch (e) {
       if (isLocked(e)) {
         await lock.refresh()
-        setStep({ kind: 'unlock' })
+        setStep({ kind: 'unlock', link })
       } else
         setError(e instanceof Error ? e.message : 'Payment could not be quoted.')
     } finally {
@@ -470,18 +487,30 @@ export function OrderPayment({
     }
   }
   function unlocked(status: LockStatus) {
+    const link = step?.kind === 'unlock' ? step.link : false
     lock.update(status)
     setStep(null)
-    if (status.state === 'unlocked') void start(status)
+    if (status.state === 'unlocked') void start(status, link)
   }
-  async function send(ticket: Ticket) {
+  async function send(ticket: Ticket, link: boolean) {
     setStep(null)
-    if (submitting.current || blocked || !net) return
+    if (submitting.current || !net) return
+    if (blocked) {
+      setError('The wallet is not ready to pay just now. Check the wallet panel and try again.')
+      return
+    }
+    // A deposit can land while this dialog is open. Then the reason for
+    // linking is gone, and the quoted fee cap was priced with those coins,
+    // so this quote is abandoned rather than paid with or without the link.
+    if (link && view.balance?.kind !== 'heldback') {
+      setError('The wallet balance changed while this was open, so nothing was sent. Review the payment and try again.')
+      return
+    }
     submitting.current = true
     setSending(true)
     setError('')
     try {
-      resource.update(await payOrder(id, net, ticket.ticket))
+      resource.update(await payOrder(id, net, ticket.ticket, link))
     } catch (e) {
       if (isLocked(e)) void lock.refresh()
       setError(e instanceof Error ? e.message : 'Payment could not be started.')
@@ -630,7 +659,7 @@ export function OrderPayment({
                 <p className='ob-rail'><RailMark rail='bitcoin' /> Bitcoin on-chain</p>
                 <button
                   className='ob-primary'
-                  disabled={blocked}
+                  disabled={blocked || balanceShort}
                   onClick={() => void start()}
                 >
                   Pay from your node wallet
@@ -638,10 +667,22 @@ export function OrderPayment({
                 {view.balance && (
                   <p className='ob-pay-note is-blocking'>
                     {view.balance.message}{' '}
+                    {view.balance.kind === 'heldback' && (
+                      <>
+                        <button
+                          className='ob-text-link'
+                          disabled={blocked}
+                          onClick={() => void start(lock.data, true)}
+                        >
+                          Use that change anyway
+                        </button>{' '}
+                      </>
+                    )}
+                    {/* Funding instead of linking stays available in every state. */}
                     <button className='ob-text-link' onClick={onWallet}>
-                      {view.balance.kind === 'pending'
-                        ? 'Open wallet'
-                        : 'Fund your node wallet'}
+                      {view.balance.kind === 'heldback' || view.balance.kind === 'short'
+                        ? 'Fund your node wallet'
+                        : 'Open wallet'}
                     </button>
                   </p>
                 )}
@@ -708,7 +749,9 @@ export function OrderPayment({
       {step?.kind === 'unlock' && lock.data && (
         <UnlockDialog
           status={lock.data}
-          onCancel={() => setStep(null)}
+          onCancel={() => {
+            setStep(null)
+                }}
           onUnlocked={unlocked}
         />
       )}
@@ -716,8 +759,11 @@ export function OrderPayment({
         <SpendConfirmDialog
           quote={step.quote}
           seller={order.seller}
-          onCancel={() => setStep(null)}
-          onTicket={ticket => void send(ticket)}
+          link={step.link}
+          onCancel={() => {
+            setStep(null)
+                }}
+          onTicket={ticket => void send(ticket, step.link)}
         />
       )}
     </section>

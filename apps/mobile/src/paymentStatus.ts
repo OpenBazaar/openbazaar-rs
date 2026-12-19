@@ -23,8 +23,12 @@ export type PaymentStatusInput = {
   wallet?: { spendableSats: number; totalSats: number; heldBackSats?: number } | null
 }
 
-/** Why the node wallet cannot pay yet. `pending` clears once coins confirm. */
-export type BalanceNote = { kind: 'pending' | 'short'; message: string }
+/**
+ * Why the node wallet cannot pay yet. `pending` clears once coins confirm.
+ * `heldback` means the wallet holds enough change from earlier payments, but
+ * spending it would link this payment to the one that created it.
+ */
+export type BalanceNote = { kind: 'pending' | 'short' | 'heldback'; message: string }
 
 export type PaymentStatusView = {
   confirmations: string
@@ -79,6 +83,14 @@ function balanceNote({ network, status, dueSats, wallet }: PaymentStatusInput): 
     return {
       kind: 'pending',
       message: `${sats(unconfirmed)} sats are waiting for a confirmation. You can pay once they confirm.`
+    }
+  // Enough change exists, and it is only the privacy rule standing in the way.
+  // The order screen offers to spend it when the user chooses to link.
+  const shortfall = needed - wallet.spendableSats
+  if (heldBack > 0 && heldBack >= shortfall)
+    return {
+      kind: 'heldback',
+      message: `Your wallet has ${sats(wallet.spendableSats)} spendable sats and this payment needs about ${sats(needed)}. ${sats(heldBack)} sats of change from earlier payments would cover the ${sats(shortfall)} you are short, but spending it links this payment to the earlier one.`
     }
   const waiting = (unconfirmed > 0 ? ` ${sats(unconfirmed)} more sats are waiting for a confirmation.` : '')
     + (heldBack > 0 ? ` ${sats(heldBack)} sats of change from earlier payments is held back so those payments stay unlinked on chain.` : '')

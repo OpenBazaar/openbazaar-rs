@@ -514,11 +514,14 @@ export function UnlockDialog({
 export function SpendConfirmDialog({
   quote,
   seller,
+  link = false,
   onCancel,
   onTicket
 }: {
   quote: Quote
   seller: string
+  /** This quote spends change from an earlier payment, so the two link. */
+  link?: boolean
   onCancel: () => void
   onTicket: (ticket: Ticket) => void
 }) {
@@ -557,6 +560,11 @@ export function SpendConfirmDialog({
             <code>{quote.orderId}</code>
           </dd>
         </dl>
+        {link && (
+          <p className='ob-pay-note is-blocking'>
+            This spends change from an earlier payment, so the two payments are linkable on chain.
+          </p>
+        )}
         <p className='ob-page-intro'>
           Your node will refuse to send anything else. Bitcoin payments cannot be reversed. This confirmation expires in{' '}
           {quote.expiresInSecs} seconds.

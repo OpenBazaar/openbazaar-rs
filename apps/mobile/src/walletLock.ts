@@ -147,8 +147,13 @@ export async function updateLockSettings(settings: {
 }): Promise<LockStatus> {
   return parseLockStatus(await post('/lock/settings', settings, 'PUT'))
 }
-export async function quotePayment(id: string): Promise<Quote> {
-  const r = record(await post(`/orders/${encodeURIComponent(id)}/pay/quote`))
+export async function quotePayment(id: string, linkCoins = false): Promise<Quote> {
+  const r = record(
+    await post(
+      `/orders/${encodeURIComponent(id)}/pay/quote`,
+      linkCoins ? { linkCoins: true } : undefined
+    )
+  )
   return { ...parseTerms(r), quote: text(r.quote) }
 }
 export async function issueTicket(
