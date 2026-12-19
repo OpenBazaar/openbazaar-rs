@@ -22,7 +22,14 @@ pub const QUERY_HEAD: u8 = 6;
 pub const QUERY_CATALOG_INDEX: u8 = 7;
 pub const QUERY_ADMISSION_INDEX: u8 = 8;
 /// Compact free-discovery inventory: `(store_id, catalog_sequence, catalog_index_hash)*`.
+/// Request `id` is an exclusive lower-bound cursor on `store_id` (zeros = start).
 pub const QUERY_DISCOVERY_INV: u8 = 9;
+/// Selective catalog index: `id` = store_id; optional body = desired sequence `u64` LE.
+pub const QUERY_GET_INDEX: u8 = 10;
+/// Selective records by content/index/store hash: body = `hash[32]*`.
+pub const QUERY_GET_RECORDS: u8 = 11;
+/// Incremental journal catch-up: body = opaque cursor (empty = start).
+pub const QUERY_JOURNAL_SINCE: u8 = 12;
 pub const SUBMIT_MAGIC: &[u8; 4] = b"OBSB";
 pub const SUBMIT_STORE: u8 = 1;
 pub const SUBMIT_LISTING: u8 = 2;
@@ -32,6 +39,14 @@ pub const SUBMIT_CATALOG_INDEX: u8 = 5;
 pub const SUBMIT_ADMISSION_INDEX: u8 = 6;
 /// Sent by the vendor on the same stream, after `Mailbox::accept`.
 pub(crate) const STORED_ACK: u8 = 1;
+
+/// Query kinds that carry a request body after the 32-byte id.
+pub fn query_kind_has_body(kind: u8) -> bool {
+    matches!(
+        kind,
+        QUERY_GET_INDEX | QUERY_GET_RECORDS | QUERY_JOURNAL_SINCE
+    )
+}
 
 /// Carries a sealed letter to one vendor.
 ///
@@ -102,7 +117,10 @@ impl ArtiOrderTransport<tor_rtcompat::PreferredRuntime> {
     /// Same as [`Self::from_onion_address`], with Arti state kept in `state_dir`.
     ///
     /// Call this inside a running Tokio runtime. Nothing is dialed here.
-    pub fn from_state_dir(state_dir: &std::path::Path, onion: impl AsRef<str>) -> Result<Self, Error> {
+    pub fn from_state_dir(
+        state_dir: &std::path::Path,
+        onion: impl AsRef<str>,
+    ) -> Result<Self, Error> {
         Self::from_client(crate::client::open_client(state_dir)?, onion)
     }
 }
@@ -154,7 +172,9 @@ impl<R: Runtime + Send + Sync> OrderTransport for ArtiOrderTransport<R> {
                 let _ = stream.close().await;
                 Ok(())
             }
-            Ok(_) => Err(Error::Transport("vendor did not acknowledge the stored letter")),
+            Ok(_) => Err(Error::Transport(
+                "vendor did not acknowledge the stored letter",
+            )),
             Err(err) => Err(err.into()),
         }
     }
@@ -219,12 +239,14 @@ where
 
 /// Ask one introduction for the seed document (`kind` 1), one store (2),
 /// that store's listings (3), the inbox (4), one page of admissions (5),
-/// the version 3 directory head (6), one store's catalog index (7), or the
-/// directory admission snapshot (8). An introduction older than kind 6
-/// answers a newer kind with `Ok(None)`.
-/// The 32-byte id is the store id, or the admission cursor. The snapshot
-/// ignores it. `Ok(None)` means the introduction answered and does not have
-/// it. An error means it did not answer.
+/// the version 3 directory head (6), one store's catalog index (7), the
+/// directory admission snapshot (8), discovery INV (9), get-index (10),
+/// get-records (11), or journal catch-up (12). An introduction older than
+/// kind 6 answers a newer kind with `Ok(None)`.
+/// The 32-byte id is the store id, admission/INV cursor, or unused zeros.
+/// Kinds that [`query_kind_has_body`] should use [`ask_directory_with_body`].
+/// `Ok(None)` means the introduction answered and does not have it. An error
+/// means it did not answer.
 pub async fn ask_directory<R>(
     client: &arti_client::TorClient<R>,
     onion: &OnionAddress,
@@ -234,13 +256,49 @@ pub async fn ask_directory<R>(
 where
     R: Runtime + Send + Sync,
 {
-    client.bootstrap().await.map_err(|err| Error::Arti(err.to_string()))?;
+    ask_directory_with_body(client, onion, kind, id, &[]).await
+}
+
+/// Like [`ask_directory`], with an optional request body for kinds 10–12.
+pub async fn ask_directory_with_body<R>(
+    client: &arti_client::TorClient<R>,
+    onion: &OnionAddress,
+    kind: u8,
+    id: [u8; 32],
+    body: &[u8],
+) -> Result<Option<Vec<u8>>, Error>
+where
+    R: Runtime + Send + Sync,
+{
+    if body.len() > MAX_QUERY_LEN {
+        return Err(Error::Malformed);
+    }
+    if !body.is_empty() && !query_kind_has_body(kind) {
+        return Err(Error::Malformed);
+    }
+    client
+        .bootstrap()
+        .await
+        .map_err(|err| Error::Arti(err.to_string()))?;
     let target = format!("{}:{}", onion.as_str(), ORDER_PORT);
-    let mut stream = client.connect(target).await.map_err(|err| Error::Arti(err.to_string()))?;
+    let mut stream = client
+        .connect(target)
+        .await
+        .map_err(|err| Error::Arti(err.to_string()))?;
     stream.write_all(QUERY_MAGIC).await?;
     stream.write_all(&[FRAME_VERSION, kind]).await?;
     stream.write_all(&id).await?;
-    stream.flush().await.map_err(|err| Error::Arti(err.to_string()))?;
+    if query_kind_has_body(kind) {
+        let len = u32::try_from(body.len()).map_err(|_| Error::Malformed)?;
+        stream.write_all(&len.to_le_bytes()).await?;
+        if !body.is_empty() {
+            stream.write_all(body).await?;
+        }
+    }
+    stream
+        .flush()
+        .await
+        .map_err(|err| Error::Arti(err.to_string()))?;
     read_query_reply(&mut stream).await
 }
 
@@ -259,15 +317,24 @@ where
     if body.len() > MAX_QUERY_LEN {
         return Err(Error::Malformed);
     }
-    client.bootstrap().await.map_err(|err| Error::Arti(err.to_string()))?;
+    client
+        .bootstrap()
+        .await
+        .map_err(|err| Error::Arti(err.to_string()))?;
     let target = format!("{}:{}", onion.as_str(), ORDER_PORT);
-    let mut stream = client.connect(target).await.map_err(|err| Error::Arti(err.to_string()))?;
+    let mut stream = client
+        .connect(target)
+        .await
+        .map_err(|err| Error::Arti(err.to_string()))?;
     let len = u32::try_from(body.len()).map_err(|_| Error::Malformed)?;
     stream.write_all(SUBMIT_MAGIC).await?;
     stream.write_all(&[FRAME_VERSION, kind]).await?;
     stream.write_all(&len.to_le_bytes()).await?;
     stream.write_all(body).await?;
-    stream.flush().await.map_err(|err| Error::Arti(err.to_string()))?;
+    stream
+        .flush()
+        .await
+        .map_err(|err| Error::Arti(err.to_string()))?;
     let mut status = [0u8; 1];
     read_exact(&mut stream, &mut status).await?;
     match status[0] {
@@ -311,6 +378,24 @@ where
     let mut id = [0u8; 32];
     read_exact(reader, &mut id).await?;
     Ok((head[1], id))
+}
+
+/// Read the optional request body that follows the id for kinds 10–12.
+pub(crate) async fn read_query_body<R>(reader: &mut R) -> Result<Vec<u8>, Error>
+where
+    R: AsyncRead + Unpin,
+{
+    let mut len_bytes = [0u8; 4];
+    read_exact(reader, &mut len_bytes).await?;
+    let len = u32::from_le_bytes(len_bytes) as usize;
+    if len > MAX_QUERY_LEN {
+        return Err(Error::Malformed);
+    }
+    let mut body = vec![0u8; len];
+    if len > 0 {
+        read_exact(reader, &mut body).await?;
+    }
+    Ok(body)
 }
 
 pub(crate) async fn write_query_reply<W>(writer: &mut W, body: Option<&[u8]>) -> Result<(), Error>
@@ -373,12 +458,20 @@ mod tests {
 
     #[test]
     fn a_directory_reply_round_trips_and_a_missing_one_is_empty() {
-        let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         runtime.block_on(async {
             let mut present = Vec::new();
-            write_query_reply(&mut present, Some(b"obsd")).await.unwrap();
+            write_query_reply(&mut present, Some(b"obsd"))
+                .await
+                .unwrap();
             let mut cursor = futures::io::Cursor::new(present);
-            assert_eq!(read_query_reply(&mut cursor).await.unwrap().as_deref(), Some(&b"obsd"[..]));
+            assert_eq!(
+                read_query_reply(&mut cursor).await.unwrap().as_deref(),
+                Some(&b"obsd"[..])
+            );
 
             let mut missing = Vec::new();
             write_query_reply(&mut missing, None).await.unwrap();
@@ -395,13 +488,13 @@ mod letter_tests {
     use futures::io::Cursor;
 
     use super::*;
+    use crate::letter::SenderKey;
     use crate::onion::TEST_ONION;
     use crate::order::{ListingHash, Order, PaymentRail};
-    use crate::letter::SenderKey;
     use crate::reply::{DropId, ReplyDelivery, ReplyPath};
     use crate::seal::{
-        open_order, open_reply, seal_order, seal_reply, ReplyKeypair, StoreKeypair, LETTER_BUCKETS, MAX_REPLY_LEN,
-        REPLY_BUCKETS,
+        open_order, open_reply, seal_order, seal_reply, ReplyKeypair, StoreKeypair, LETTER_BUCKETS,
+        MAX_REPLY_LEN, REPLY_BUCKETS,
     };
 
     fn order_with(ship_to: &str, reply: &ReplyKeypair) -> Order {
@@ -459,7 +552,10 @@ mod letter_tests {
         let body = b"paid, shipping friday";
         let sealed_reply = seal_reply(body, &opened.reply.key, &vendor_key).unwrap();
         let read = open_reply(&sealed_reply, reply.secret()).unwrap();
-        assert_eq!((read.body.as_slice(), read.sender), (&body[..], vendor_key.id()));
+        assert_eq!(
+            (read.body.as_slice(), read.sender),
+            (&body[..], vendor_key.id())
+        );
         assert!(seal_reply(&vec![1; MAX_REPLY_LEN + 1], &opened.reply.key, &vendor_key).is_err());
     }
 
@@ -473,12 +569,18 @@ mod letter_tests {
         let frame = delivery.to_frame();
         let (drop, received) = ReplyDelivery::from_frame(&frame).unwrap();
         assert_eq!(drop, path.drop);
-        assert_eq!(open_reply(&received, reply.secret()).unwrap().body, b"shipped");
+        assert_eq!(
+            open_reply(&received, reply.secret()).unwrap().body,
+            b"shipped"
+        );
         assert!(ReplyDelivery::from_frame(&frame[..frame.len() - 1]).is_err());
 
         let pending = ReplyPath::sealed_only(path.key, path.drop);
         let reply_letter = seal_reply(b"shipped", &pending.key, &SenderKey::generate()).unwrap();
-        assert!(pending.delivery(reply_letter).is_none(), "no onion yet: sealed, not delivered");
+        assert!(
+            pending.delivery(reply_letter).is_none(),
+            "no onion yet: sealed, not delivered"
+        );
     }
 
     #[test]
@@ -487,16 +589,31 @@ mod letter_tests {
         let reply = ReplyKeypair::generate();
         let from = SenderKey::generate();
         let short = seal_order(&order_with("A", &reply), vendor.public(), &from).unwrap();
-        let long = seal_order(&order_with(&"x".repeat(1000), &reply), vendor.public(), &from).unwrap();
+        let long = seal_order(
+            &order_with(&"x".repeat(1000), &reply),
+            vendor.public(),
+            &from,
+        )
+        .unwrap();
         assert_eq!(short.to_bytes().len(), LETTER_BUCKETS[0]);
-        assert_eq!(long.to_bytes().len(), LETTER_BUCKETS[0], "ship-to length does not show");
+        assert_eq!(
+            long.to_bytes().len(),
+            LETTER_BUCKETS[0],
+            "ship-to length does not show"
+        );
         let mut options = BTreeMap::new();
         for i in 0..16 {
             options.insert(format!("{i:064}"), "9".repeat(200));
         }
         let mut big = order_with("A", &reply);
         big.options = options;
-        assert_eq!(seal_order(&big, vendor.public(), &from).unwrap().to_bytes().len(), LETTER_BUCKETS[1]);
+        assert_eq!(
+            seal_order(&big, vendor.public(), &from)
+                .unwrap()
+                .to_bytes()
+                .len(),
+            LETTER_BUCKETS[1]
+        );
         for body in [&b"ok"[..], &[7u8; 3000][..]] {
             let sealed = seal_reply(body, reply.public_key(), &from).unwrap();
             assert!(REPLY_BUCKETS.contains(&sealed.to_bytes().len()));
@@ -507,10 +624,16 @@ mod letter_tests {
         let len_at = 4 + 1 + 32;
         let ct_len = (odd.len() - len_at - 4) as u32;
         odd[len_at..len_at + 4].copy_from_slice(&ct_len.to_le_bytes());
-        assert!(SealedLetter::from_bytes(&odd).is_err(), "a size off the buckets is refused");
+        assert!(
+            SealedLetter::from_bytes(&odd).is_err(),
+            "a size off the buckets is refused"
+        );
         let mut v1 = short.to_bytes();
         v1[4] = 1;
-        assert!(SealedLetter::from_bytes(&v1).is_err(), "unauthenticated v1 letters are refused");
+        assert!(
+            SealedLetter::from_bytes(&v1).is_err(),
+            "unauthenticated v1 letters are refused"
+        );
     }
 
     #[test]
@@ -529,7 +652,11 @@ mod letter_tests {
         assert!(SealedLetter::from_bytes(&short).is_err());
         let mut flipped = sealed.to_bytes();
         flipped[100] ^= 1;
-        assert!(open_order(&SealedLetter::from_bytes(&flipped).unwrap(), vendor.secret()).is_err());
+        assert!(open_order(
+            &SealedLetter::from_bytes(&flipped).unwrap(),
+            vendor.secret()
+        )
+        .is_err());
 
         let mut ciphertext = sealed.ciphertext().to_vec();
         ciphertext.pop();

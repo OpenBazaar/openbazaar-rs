@@ -1,8 +1,8 @@
 # Decentralized Catalog Replication Network
 
-Status: **Phase 1 implemented** (free discovery + market merge). Phases 2–4 are specified here for rollout; they are not required for this PR.
+Status: **Phases 1–2 implemented** (free discovery + market merge; incremental INV/GET replication, journal cursors, immediate publish push). Phases 3–4 (warm Arti replica mesh / peer exchange; PoW leases) are specified here for rollout.
 
-This document is the technical specification for permissionless store and listing discovery in `openbazaar-rs`. Paths, structs, and behaviors are grounded in the current `main` tree unless marked as Phase 2+.
+This document is the technical specification for permissionless store and listing discovery in `openbazaar-rs`. Paths, structs, and behaviors are grounded in the current `main` tree unless marked as Phase 3+.
 
 ## Problem
 
@@ -34,7 +34,7 @@ Directory fees and curated multi-directory support ([`docs/directories.md`](dire
 
 | Concern | What it answers | Current code |
 |---|---|---|
-| **Discovery** | Which stores exist, and which listing hashes belong to their current catalog? | Phase 1: `crates/node/src/discovery.rs` + `QUERY_DISCOVERY_INV` |
+| **Discovery** | Which stores exist, and which listing hashes belong to their current catalog? | Phases 1–2: `discovery.rs` + INV/GET_* + journal/push |
 | **Curation / directories** | Which operator-backed lists does the user trust for ranking / “listed by”? | `directory.rs`, `admission.rs`, `seeds.rs`, OBAX; multi-dir design in `docs/directories.md` |
 | **Reputation / bonds** | How should the UI rank or warn? | `reputation.rs` — ranking only |
 
@@ -87,7 +87,7 @@ Sellers already queue store + listings + `OBCX` via `Node::queue_catalog_index` 
 
 ### Transport
 
-`crates/tormail` `OBQR` / `OBSB` framing on the order onion port. Existing query kinds: seed, store, listings, inbox, admissions, head, catalog index, admission index. Phase 1 adds discovery INV (below).
+`crates/tormail` `OBQR` / `OBSB` framing on the order onion port. Existing query kinds: seed, store, listings, inbox, admissions, head, catalog index, admission index. Phase 1 adds discovery INV. Phase 2 adds selective GET and journal catch-up (below).
 
 ---
 
@@ -103,8 +103,9 @@ Sellers already queue store + listings + `OBCX` via `Node::queue_catalog_index` 
 │ Seller node  │───────────────▶│ Catalog replication │──────────────▶│ Local market│
 │ OBCX + store │  (Phase 1:     │ Discovery collection│               │ + on-device  │
 │ + listings   │   intros;      │ (not replicas.obv)  │               │   search    │
-└──────────────┘  Phases 2–3:   └─────────────────────┘               └─────────────┘
-                  warm mesh)
+└──────────────┘  Phase 2:      └─────────────────────┘               └─────────────┘
+                  incremental;
+                  Phase 3: warm mesh)
 ```
 
 ---
@@ -124,25 +125,43 @@ entry    = store_id [32] | catalog_sequence u64 LE | catalog_index_hash [32]
 - If the store record is held but no index yet: `sequence = 0`, `hash = 32 zero bytes`.
 - `catalog_index_hash` is SHA-256 of the encoded signed `OBCX` bytes (`CatalogIndex::encode`).
 - Cap reply size with `tormail::MAX_QUERY_LEN` (truncate by whole entries).
+- Phase 2: request `id` is an exclusive lower-bound cursor on `store_id` (zeros = start) for bounded pagination.
 
 Wire constant: `tormail::QUERY_DISCOVERY_INV` in `crates/tormail/src/transport.rs`.
 
-Phase 1 reuses existing `QUERY_STORE`, `QUERY_CATALOG_INDEX`, and `QUERY_LISTINGS` for follow-up fetches (no new GET kinds yet). Phases 2–3 may add explicit `GET_INDEX(store_id, sequence)` / `GET_RECORDS(missing_hashes[])` as dedicated kinds if selective fetch becomes necessary; until then, full listing blobs filtered by `OBCX` are acceptable.
+Phase 1 reused existing `QUERY_STORE`, `QUERY_CATALOG_INDEX`, and `QUERY_LISTINGS` for follow-up fetches. Phase 2 adds dedicated selective kinds; full listing blobs remain a fallback for older peers.
 
-### Phases 2–3: warm replica mesh (specified, not implemented)
+### Phase 2: incremental replication (implemented)
+
+Wire constants in `crates/tormail/src/transport.rs`:
+
+| Kind | Constant | Request | Reply |
+|---|---|---|---|
+| 9 | `QUERY_DISCOVERY_INV` | `id` = exclusive store_id cursor (zeros = start) | bounded INV page |
+| 10 | `QUERY_GET_INDEX` | `id` = store_id; body = optional min sequence `u64` LE | signed `OBCX` if held ≥ sequence |
+| 11 | `QUERY_GET_RECORDS` | body = `hash[32]*` | tagged length-prefixed records (listing / store / index) |
+| 12 | `QUERY_JOURNAL_SINCE` | body = opaque cursor (empty = start) | changes since cursor, or expired → INV snapshot fallback |
+
+Kinds 10–12 carry an OBQR request body (`u32` length + bytes) after the 32-byte id. Signatures are verified on every received record; newer matching `OBCX` sequences retract absent listings.
+
+Local modules:
+
+- `crates/node/src/discovery_journal.rs` — append-only change journal + opaque cursors (`OBCJ`) with bounded retention and expired-cursor snapshot fallback
+- `crates/node/src/discovery_push.rs` — persisted immediate-publish retry queue (store + `OBCX` + changed listings) to ~3 introduction/replica peers without waiting on the 60s directory loop
+
+### Phase 3: warm replica mesh (specified, not implemented)
 
 Any node may opt in as a persistent replica (no operator gate):
 
 - Maintain ~4–8 warm peer connections over `crates/tormail`.
-- Exchange `INV` → fetch newer indexes → fetch missing listing bodies by hash.
-- On local catalog change: push INV (and optionally index) immediately to ~3 independent replicas.
-- Persist a per-peer **change-journal cursor** for offline / mobile catch-up (highest `(store_id, sequence)` acknowledged).
+- Exchange INV / journal catch-up among mesh peers (Phase 2 messages).
+- Peer exchange / discovery of warm replicas beyond introduction hosts.
 
 Follow lists remain local and sealed; mesh messages never carry follow edges.
 
 ---
 
-## Phase 1 — Free Discovery (this PR)
+## Phase 1 — Free Discovery
 
 ### Module: `crates/node/src/discovery.rs`
 
@@ -249,12 +268,17 @@ Phase 1: if a catalog index is held for the store, pull again when any index has
 
 | Phase | Deliverable |
 |---|---|
-| **1 — Free discovery** (this PR) | Spec; `discovery` module; INV query; market merge; publish decoupling; listing reconciliation; tests |
-| **2 — Warm replica opt-in** | Persistent replica mode; peer set; INV exchange among replicas; journal cursors |
-| **3 — Push + mobile catch-up** | Immediate publish push to ~3 replicas; offline cursor sync |
+| **1 — Free discovery** | Spec; `discovery` module; INV query; market merge; publish decoupling; listing reconciliation; tests |
+| **2 — Incremental replication** (this PR) | Paginated INV; `GET_INDEX` / `GET_RECORDS`; journal + opaque cursors; immediate publish push + retry queue; tests |
+| **3 — Warm replica mesh** | Persistent warm Arti replica mode; peer set / exchange; mesh INV + cursor catch-up |
 | **4 — Abuse resistance** | PoW leases, budgets, quotas, retention; bonds for ranking only |
 
 ---
+
+## Test plan (Phase 2)
+
+1. `cargo test -p ob-node --lib discovery_phase2` — selective `GET_RECORDS`, INV pagination, incremental add/edit/remove via discovery pull, journal catch-up + expired cursor, push queue persistence, privacy preserved (no follows / admitted / eager images).
+2. `cargo test -p tormail --lib` — transport framing for kinds 9–12 and `ask_directory_with_body`.
 
 ## Test plan (Phase 1)
 
@@ -263,14 +287,24 @@ Phase 1: if a catalog index is held for the store, pull again when any index has
 3. Partial listing set + newer `OBCX` naming a missing hash → reconciliation pulls the missing listing.
 4. Existing directory / admission / follow tests continue to pass.
 
+## Test plan (Phase 2)
+
+1. Listing add / edit / remove propagates via INV + selective fetch without downloading an entire unrelated store.
+2. `GET_RECORDS` returns only requested hashes (not full listing blobs).
+3. Opaque journal cursors catch up after disconnect; expired cursors force bounded INV snapshot fallback.
+4. Immediate publish push journals + enqueues without waiting on the directory loop; transient failures retry from the persisted queue.
+5. Private follows (`replicas.obv`) and lazy image fetch (`admitted_replica_urls` / media) stay untouched.
+
 ## File map
 
 | Path | Role |
 |---|---|
 | `docs/decentralized-discovery.md` | This spec |
-| `crates/tormail/src/transport.rs` | `QUERY_DISCOVERY_INV` |
-| `crates/node/src/discovery.rs` | Discovered-store collection |
-| `crates/node/src/directory.rs` | INV answer; listing reconciliation; submit → discovery hook; pull integration |
+| `crates/tormail/src/transport.rs` | `QUERY_DISCOVERY_INV`, `QUERY_GET_INDEX`, `QUERY_GET_RECORDS`, `QUERY_JOURNAL_SINCE` |
+| `crates/node/src/discovery.rs` | Discovered-store collection; INV / record codecs |
+| `crates/node/src/discovery_journal.rs` | Change journal + opaque cursors |
+| `crates/node/src/discovery_push.rs` | Immediate publish retry queue |
+| `crates/node/src/directory.rs` | INV/GET answers; selective pull; submit → discovery; push hooks |
 | `crates/node/src/admission.rs` | Fee path remains optional curation |
 | `crates/node/src/replicas.rs` | Untouched privacy boundary for follows |
 | `crates/protocol/src/catalog_index.rs` | `OBCX` / `OBAX` (unchanged format) |

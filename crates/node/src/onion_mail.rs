@@ -37,11 +37,14 @@ pub(crate) fn letter_route(peer: &str) -> Result<LetterRoute, String> {
         return Err("a peer address is required".into());
     }
     if !peer.contains("://") {
-        let onion = OnionAddress::parse(peer).map_err(|_| format!("{peer} is not a v3 onion address"))?;
+        let onion =
+            OnionAddress::parse(peer).map_err(|_| format!("{peer} is not a v3 onion address"))?;
         return Ok(LetterRoute::Onion(onion));
     }
     check_loopback(peer)?;
-    Ok(LetterRoute::LoopbackHttp(peer.trim_end_matches('/').to_string()))
+    Ok(LetterRoute::LoopbackHttp(
+        peer.trim_end_matches('/').to_string(),
+    ))
 }
 
 trait LetterSend {
@@ -63,9 +66,11 @@ struct LiveSend<'a> {
 
 impl LetterSend for LiveSend<'_> {
     fn loopback(&self, url: &str, letter: &SealedLetter) -> Result<(), String> {
-        HttpTransport::loopback().deliver(url, &letter.to_bytes()).map_err(|err| match err {
-            Refusal::Retry(message) | Refusal::Refused(message) => message,
-        })
+        HttpTransport::loopback()
+            .deliver(url, &letter.to_bytes())
+            .map_err(|err| match err {
+                Refusal::Retry(message) | Refusal::Refused(message) => message,
+            })
     }
 
     fn onion(&self, onion: &OnionAddress, letter: &SealedLetter) -> Result<(), String> {
@@ -79,7 +84,10 @@ impl LetterSend for LiveSend<'_> {
             match tokio::time::timeout(self.timeout, transport.deliver(letter)).await {
                 Ok(Ok(())) => Ok(()),
                 Ok(Err(err)) => Err(format!("dialing {onion} failed: {err}")),
-                Err(_) => Err(format!("dialing {onion} timed out after {}s", self.timeout.as_secs())),
+                Err(_) => Err(format!(
+                    "dialing {onion} timed out after {}s",
+                    self.timeout.as_secs()
+                )),
             }
         })
     }
@@ -87,7 +95,12 @@ impl LetterSend for LiveSend<'_> {
 
 /// Dial `peer` and write one sealed letter. Fails on a bad address, a refused
 /// dial, or a timeout. A network failure is not success.
-pub fn deliver_letter(state_dir: &Path, peer: &str, bytes: &[u8], timeout: Duration) -> Result<(), String> {
+pub fn deliver_letter(
+    state_dir: &Path,
+    peer: &str,
+    bytes: &[u8],
+    timeout: Duration,
+) -> Result<(), String> {
     let letter = SealedLetter::from_bytes(bytes).map_err(|err| err.to_string())?;
     send_routed(peer, &letter, &LiveSend { state_dir, timeout })
 }
@@ -130,7 +143,10 @@ impl Node {
     }
 
     pub(crate) fn advertised_onion(&self) -> Option<String> {
-        self.advertised_onion.lock().unwrap_or_else(|err| err.into_inner()).clone()
+        self.advertised_onion
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone()
     }
 
     /// Advertise `onion` as this node's letter address. The loopback shop URL
@@ -140,16 +156,27 @@ impl Node {
         let tmp = self.data_dir.join("onion.address.tmp");
         fs::write(&tmp, format!("{onion}\n")).map_err(|err| err.to_string())?;
         fs::rename(&tmp, &path).map_err(|err| err.to_string())?;
-        *self.advertised_onion.lock().unwrap_or_else(|err| err.into_inner()) = Some(onion.to_string());
+        *self
+            .advertised_onion
+            .lock()
+            .unwrap_or_else(|err| err.into_inner()) = Some(onion.to_string());
         Ok(())
     }
 
     pub(crate) fn run_onion(&self, stop: &AtomicBool) {
-        let state_dir = match self.onion_dir.lock().unwrap_or_else(|err| err.into_inner()).clone() {
+        let state_dir = match self
+            .onion_dir
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone()
+        {
             Some(dir) => dir,
             None => return,
         };
-        let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+        let runtime = match tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+        {
             Ok(runtime) => runtime,
             Err(err) => {
                 eprintln!("ob-node: onion listener: {err}");
@@ -163,7 +190,10 @@ impl Node {
 
     async fn accept_onion(&self, state_dir: &Path, stop: &AtomicBool) -> Result<(), String> {
         let mut running = RunningMailbox::start(state_dir).map_err(|err| err.to_string())?;
-        let shop = *self.onion_shop.lock().unwrap_or_else(|err| err.into_inner());
+        let shop = *self
+            .onion_shop
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         if let Some(gate) = shop {
             running.set_shop(gate);
         }
@@ -175,7 +205,10 @@ impl Node {
         }
         eprintln!("ob-node: bootstrapping tor");
         running.bootstrap().await.map_err(|err| err.to_string())?;
-        eprintln!("ob-node: tor bootstrapped; onion service {}", running.status_summary());
+        eprintln!(
+            "ob-node: tor bootstrapped; onion service {}",
+            running.status_summary()
+        );
         let mut stop_wait = Box::pin(async {
             loop {
                 tokio::time::sleep(Duration::from_millis(200)).await;
@@ -186,21 +219,26 @@ impl Node {
         });
         let gate = running.shop();
         let requests = running.take_requests();
-        let serve = serve_concurrently(requests, ONION_IN_FLIGHT, ONION_REQUEST_TIMEOUT, |incoming| async move {
-            let result = tormail::serve_request(
-                incoming,
-                &self.mailbox,
-                gate,
-                |kind, id| self.directory_reply(kind, &id),
-                |kind, body| self.directory_submit(kind, body),
-            )
-            .await;
-            match result {
-                Ok(tormail::Arrival::Letter(id)) => eprintln!("ob-node: stored letter {id}"),
-                Ok(tormail::Arrival::Shop) | Ok(tormail::Arrival::Query) => {}
-                Err(err) => eprintln!("ob-node: {err}"),
-            }
-        });
+        let serve = serve_concurrently(
+            requests,
+            ONION_IN_FLIGHT,
+            ONION_REQUEST_TIMEOUT,
+            |incoming| async move {
+                let result = tormail::serve_request(
+                    incoming,
+                    &self.mailbox,
+                    gate,
+                    |kind, id, body| self.directory_reply(kind, &id, body),
+                    |kind, body| self.directory_submit(kind, body),
+                )
+                .await;
+                match result {
+                    Ok(tormail::Arrival::Letter(id)) => eprintln!("ob-node: stored letter {id}"),
+                    Ok(tormail::Arrival::Shop) | Ok(tormail::Arrival::Query) => {}
+                    Err(err) => eprintln!("ob-node: {err}"),
+                }
+            },
+        );
         let status = async {
             loop {
                 tokio::time::sleep(Duration::from_secs(20)).await;
@@ -236,7 +274,10 @@ where
             let served = tokio::time::timeout(timeout, serve(request));
             async move {
                 if served.await.is_err() {
-                    eprintln!("ob-node: onion client timed out after {}s", timeout.as_secs());
+                    eprintln!(
+                        "ob-node: onion client timed out after {}s",
+                        timeout.as_secs()
+                    );
                 }
             }
         })
@@ -261,7 +302,11 @@ impl SendLetter {
         let mut timeout = 180u64;
         let mut iter = args.iter();
         while let Some(arg) = iter.next() {
-            let mut value = |name: &str| iter.next().cloned().ok_or_else(|| format!("{name} needs a value"));
+            let mut value = |name: &str| {
+                iter.next()
+                    .cloned()
+                    .ok_or_else(|| format!("{name} needs a value"))
+            };
             match arg.as_str() {
                 "--to" => peer = Some(value("--to")?),
                 "--file" => file = Some(PathBuf::from(value("--file")?)),
@@ -269,15 +314,21 @@ impl SendLetter {
                 "--network" => network = Some(NetworkMode::from_flag(&value("--network")?)?),
                 "--timeout" => {
                     let text = value("--timeout")?;
-                    timeout = text.parse::<u64>().ok().filter(|secs| *secs > 0).ok_or_else(|| {
-                        "--timeout must be a positive number of seconds".to_string()
-                    })?;
+                    timeout = text
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|secs| *secs > 0)
+                        .ok_or_else(|| {
+                            "--timeout must be a positive number of seconds".to_string()
+                        })?;
                 }
                 other => return Err(format!("unknown option {other}")),
             }
         }
         Ok(Self {
-            peer: peer.ok_or_else(|| "--to needs an onion address or a loopback http:// URL".to_string())?,
+            peer: peer.ok_or_else(|| {
+                "--to needs an onion address or a loopback http:// URL".to_string()
+            })?,
             file: file.ok_or_else(|| "--file needs a sealed letter".to_string())?,
             data_root,
             network: network.unwrap_or(NetworkMode::Testnet4),
@@ -291,11 +342,13 @@ impl SendLetter {
 
     /// Read the letter and deliver it. Prints one line on success.
     pub fn run(&self) -> Result<(), String> {
-        let meta = fs::metadata(&self.file).map_err(|err| format!("{}: {err}", self.file.display()))?;
+        let meta =
+            fs::metadata(&self.file).map_err(|err| format!("{}: {err}", self.file.display()))?;
         if meta.len() > READ_LIMIT {
             return Err("that letter is too large".into());
         }
-        let bytes = fs::read(&self.file).map_err(|err| format!("{}: {err}", self.file.display()))?;
+        let bytes =
+            fs::read(&self.file).map_err(|err| format!("{}: {err}", self.file.display()))?;
         deliver_letter(&self.tor_dir(), &self.peer, &bytes, self.timeout)?;
         println!("sent {} bytes to {}", bytes.len(), self.peer.trim());
         Ok(())
@@ -316,7 +369,11 @@ impl PollMail {
         let mut expect = None;
         let mut iter = args.iter();
         while let Some(arg) = iter.next() {
-            let mut value = |name: &str| iter.next().cloned().ok_or_else(|| format!("{name} needs a value"));
+            let mut value = |name: &str| {
+                iter.next()
+                    .cloned()
+                    .ok_or_else(|| format!("{name} needs a value"))
+            };
             match arg.as_str() {
                 "--data-dir" => data_root = PathBuf::from(value("--data-dir")?),
                 "--network" => network = Some(NetworkMode::from_flag(&value("--network")?)?),
@@ -350,7 +407,10 @@ impl PollMail {
         match &self.expect {
             None => Ok(true),
             Some(digest) => {
-                if found.iter().any(|letter| letter.sha256.eq_ignore_ascii_case(digest)) {
+                if found
+                    .iter()
+                    .any(|letter| letter.sha256.eq_ignore_ascii_case(digest))
+                {
                     Ok(true)
                 } else {
                     eprintln!("letter {digest} is not in the mailbox");
@@ -379,7 +439,10 @@ mod tests {
 
     #[test]
     fn a_stuck_onion_client_does_not_hold_up_the_others() {
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
         let served = Mutex::new(Vec::new());
         let started = std::time::Instant::now();
         runtime.block_on(serve_concurrently(
@@ -397,17 +460,32 @@ mod tests {
             },
         ));
         let served = served.into_inner().unwrap();
-        assert_eq!(served.iter().map(|(client, _)| *client).collect::<Vec<_>>(), vec![1, 2, 3, 4]);
-        assert!(served.iter().all(|(_, at)| *at < Duration::from_millis(300)), "served while client 0 was stuck");
-        assert!(started.elapsed() < Duration::from_secs(5), "the stuck client was cut off");
+        assert_eq!(
+            served.iter().map(|(client, _)| *client).collect::<Vec<_>>(),
+            vec![1, 2, 3, 4]
+        );
+        assert!(
+            served
+                .iter()
+                .all(|(_, at)| *at < Duration::from_millis(300)),
+            "served while client 0 was stuck"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the stuck client was cut off"
+        );
     }
 
     const TEST_ONION: &str = "25njqamcweflpvkl73j4szahhihoc4xt3ktcgjnpaingr5yhkenl5sid.onion";
 
     fn letter() -> Vec<u8> {
-        seal_message(b"onion letter", StoreKeypair::generate().public(), &SenderKey::generate())
-            .unwrap()
-            .to_bytes()
+        seal_message(
+            b"onion letter",
+            StoreKeypair::generate().public(),
+            &SenderKey::generate(),
+        )
+        .unwrap()
+        .to_bytes()
     }
 
     struct Record {
@@ -437,18 +515,43 @@ mod tests {
         let mixed: String = TEST_ONION
             .chars()
             .enumerate()
-            .map(|(index, ch)| if index % 2 == 0 { ch.to_ascii_uppercase() } else { ch })
+            .map(|(index, ch)| {
+                if index % 2 == 0 {
+                    ch.to_ascii_uppercase()
+                } else {
+                    ch
+                }
+            })
             .collect();
         send_routed(&mixed, &sealed, &record).unwrap();
-        assert_eq!(record.onion.lock().unwrap().as_slice(), [TEST_ONION.to_string()]);
-        assert!(record.loopback.lock().unwrap().is_empty(), "an onion is not posted over HTTP");
+        assert_eq!(
+            record.onion.lock().unwrap().as_slice(),
+            [TEST_ONION.to_string()]
+        );
+        assert!(
+            record.loopback.lock().unwrap().is_empty(),
+            "an onion is not posted over HTTP"
+        );
 
         send_routed("http://127.0.0.1:9", &sealed, &record).unwrap();
-        assert_eq!(record.loopback.lock().unwrap().as_slice(), ["http://127.0.0.1:9".to_string()]);
-        assert_eq!(record.onion.lock().unwrap().len(), 1, "loopback does not dial Arti");
+        assert_eq!(
+            record.loopback.lock().unwrap().as_slice(),
+            ["http://127.0.0.1:9".to_string()]
+        );
+        assert_eq!(
+            record.onion.lock().unwrap().len(),
+            1,
+            "loopback does not dial Arti"
+        );
 
         let http_onion = format!("http://{TEST_ONION}");
-        for peer in ["http://example.com", "http://203.0.113.5:8787", http_onion.as_str(), "not-an-onion", ""] {
+        for peer in [
+            "http://example.com",
+            "http://203.0.113.5:8787",
+            http_onion.as_str(),
+            "not-an-onion",
+            "",
+        ] {
             assert!(send_routed(peer, &sealed, &record).is_err(), "{peer}");
         }
         assert!(check_loopback(TEST_ONION).is_err());
@@ -467,7 +570,8 @@ mod tests {
         let raw = raw.as_bytes();
         let response = dispatch(&node, raw);
         let body = std::str::from_utf8(&response).unwrap();
-        let json: serde_json::Value = serde_json::from_str(body.split_once("\r\n\r\n").unwrap().1).unwrap();
+        let json: serde_json::Value =
+            serde_json::from_str(body.split_once("\r\n\r\n").unwrap().1).unwrap();
         assert!(json["letterOnion"].is_null());
 
         let onion = OnionAddress::parse(TEST_ONION).unwrap();
@@ -476,9 +580,13 @@ mod tests {
         assert_eq!(text.trim(), TEST_ONION);
         let response = dispatch(&node, raw);
         let body = std::str::from_utf8(&response).unwrap();
-        let json: serde_json::Value = serde_json::from_str(body.split_once("\r\n\r\n").unwrap().1).unwrap();
+        let json: serde_json::Value =
+            serde_json::from_str(body.split_once("\r\n\r\n").unwrap().1).unwrap();
         assert_eq!(json["letterOnion"], TEST_ONION);
-        assert!(node.escrow.config.mailbox_url.is_none(), "publishing an onion does not invent an HTTP peer");
+        assert!(
+            node.escrow.config.mailbox_url.is_none(),
+            "publishing an onion does not invent an HTTP peer"
+        );
     }
 
     #[test]
@@ -498,20 +606,41 @@ mod tests {
                     Ok(n) => buf.extend_from_slice(&tmp[..n]),
                 }
             }
-            assert!(buf.windows(expected.len()).any(|window| window == expected.as_slice()), "the POST body is the sealed letter");
+            assert!(
+                buf.windows(expected.len())
+                    .any(|window| window == expected.as_slice()),
+                "the POST body is the sealed letter"
+            );
             let head = String::from_utf8_lossy(&buf);
             assert!(head.contains("POST /escrow/mail"), "{head}");
-            sock.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            sock.write_all(
+                b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .unwrap();
         });
-        deliver_letter(Path::new("unused"), &format!("http://127.0.0.1:{port}"), &bytes, Duration::from_secs(5)).unwrap();
+        deliver_letter(
+            Path::new("unused"),
+            &format!("http://127.0.0.1:{port}"),
+            &bytes,
+            Duration::from_secs(5),
+        )
+        .unwrap();
         server.join().unwrap();
 
-        let err = deliver_letter(Path::new("unused"), "http://198.51.100.1", &bytes, Duration::from_secs(1)).unwrap_err();
+        let err = deliver_letter(
+            Path::new("unused"),
+            "http://198.51.100.1",
+            &bytes,
+            Duration::from_secs(1),
+        )
+        .unwrap_err();
         assert!(err.contains("not a loopback"), "{err}");
 
         let dir = TempDir::new();
         let mailbox = tormail::Mailbox::open(&dir.0).unwrap();
-        mailbox.accept(&SealedLetter::from_bytes(&bytes).unwrap()).unwrap();
+        mailbox
+            .accept(&SealedLetter::from_bytes(&bytes).unwrap())
+            .unwrap();
         let found = poll_mailbox(&dir.0).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].sha256, letter_digest(&bytes));
@@ -535,7 +664,15 @@ mod tests {
         assert_eq!(send.timeout, Duration::from_secs(30));
         assert_eq!(send.tor_dir(), PathBuf::from("/tmp/ob-buyer/testnet4/tor"));
         assert!(SendLetter::parse(&["--to".into(), TEST_ONION.into()]).is_err());
-        assert!(SendLetter::parse(&["--timeout".into(), "0".into(), "--to".into(), "x".into(), "--file".into(), "y".into()]).is_err());
+        assert!(SendLetter::parse(&[
+            "--timeout".into(),
+            "0".into(),
+            "--to".into(),
+            "x".into(),
+            "--file".into(),
+            "y".into()
+        ])
+        .is_err());
 
         let poll = PollMail::parse(&[
             "--data-dir".into(),
@@ -544,7 +681,10 @@ mod tests {
             "ab".repeat(32),
         ])
         .unwrap();
-        assert_eq!(poll.mailbox(), PathBuf::from("/tmp/ob-vendor/testnet4/mailbox"));
+        assert_eq!(
+            poll.mailbox(),
+            PathBuf::from("/tmp/ob-vendor/testnet4/mailbox")
+        );
         assert!(PollMail::parse(&["--expect".into(), "abcd".into()]).is_err());
     }
 
@@ -555,7 +695,10 @@ mod tests {
         use std::time::Instant;
 
         assert!(tormail::is_shop_preface(b"GET /public/store"));
-        assert!(!tormail::is_shop_preface(b"OBML"), "a sealed letter is not a shop request");
+        assert!(
+            !tormail::is_shop_preface(b"OBML"),
+            "a sealed letter is not a shop request"
+        );
         assert!(crate::sale_gate::allowed("GET", "/public/store"));
         assert!(!crate::sale_gate::allowed("GET", "/wallet"));
         assert!(!crate::sale_gate::allowed("POST", "/orders/abc/pay"));
@@ -564,9 +707,16 @@ mod tests {
 
         let dir = crate::harness::TempDir::new();
         let chain = crate::harness::MockChain::new();
-        let node = crate::harness::open_node(&dir.0, NetworkMode::Testnet4, &chain, 1, crate::EscrowConfig::default());
+        let node = crate::harness::open_node(
+            &dir.0,
+            NetworkMode::Testnet4,
+            &chain,
+            1,
+            crate::EscrowConfig::default(),
+        );
         crate::seller_store_tests::open_store(&node);
-        let (direct_status, direct_body) = crate::seller_store_tests::peer_request(&node, "/public/store");
+        let (direct_status, direct_body) =
+            crate::seller_store_tests::peer_request(&node, "/public/store");
         assert!(direct_status.contains("200"), "{direct_status}");
 
         let shop = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -600,7 +750,10 @@ mod tests {
                 }
             });
 
-            let store = talk(gate_addr, "GET /public/store HTTP/1.1\r\nHost: example.onion\r\nConnection: close\r\n\r\n");
+            let store = talk(
+                gate_addr,
+                "GET /public/store HTTP/1.1\r\nHost: example.onion\r\nConnection: close\r\n\r\n",
+            );
             assert!(store.starts_with("HTTP/1.1 200"), "{store}");
             let body = store.split("\r\n\r\n").nth(1).unwrap_or("");
             assert_eq!(body.as_bytes(), direct_body.as_slice(), "{body}");
@@ -616,13 +769,26 @@ mod tests {
             }
             thread::sleep(Duration::from_millis(150));
             let forwarded = seen.lock().unwrap().clone();
-            assert_eq!(forwarded.len(), 1, "a closed route was forwarded: {forwarded:?}");
-            assert!(forwarded[0].starts_with("GET /public/store "), "{forwarded:?}");
-            assert!(forwarded[0].contains(&format!("Host: 127.0.0.1:{shop_port}")), "{forwarded:?}");
+            assert_eq!(
+                forwarded.len(),
+                1,
+                "a closed route was forwarded: {forwarded:?}"
+            );
+            assert!(
+                forwarded[0].starts_with("GET /public/store "),
+                "{forwarded:?}"
+            );
+            assert!(
+                forwarded[0].contains(&format!("Host: 127.0.0.1:{shop_port}")),
+                "{forwarded:?}"
+            );
             assert!(!forwarded[0].contains("example"), "{forwarded:?}");
 
             let started = Instant::now();
-            for clearnet in ["http://example.com/public/store", "http://203.0.113.5:8787/public/store"] {
+            for clearnet in [
+                "http://example.com/public/store",
+                "http://203.0.113.5:8787/public/store",
+            ] {
                 let err = crate::peer_http::call(
                     &crate::peer_http::PeerLink::default(),
                     "GET",
@@ -633,16 +799,29 @@ mod tests {
                     1024,
                 )
                 .unwrap_err();
-                assert!(started.elapsed() < Duration::from_millis(500), "a clearnet host was dialed: {err}");
+                assert!(
+                    started.elapsed() < Duration::from_millis(500),
+                    "a clearnet host was dialed: {err}"
+                );
                 assert!(err.contains("not a loopback"), "{clearnet}: {err}");
             }
             thread::sleep(Duration::from_millis(100));
-            assert_eq!(trap_hits.load(Ordering::SeqCst), 0, "a clearnet host was dialed");
+            assert_eq!(
+                trap_hits.load(Ordering::SeqCst),
+                0,
+                "a clearnet host was dialed"
+            );
             stop.store(true, Ordering::SeqCst);
         });
     }
 
-    fn serve_shop(listener: TcpListener, port: u16, node: &Node, seen: &Mutex<Vec<String>>, stop: &AtomicBool) {
+    fn serve_shop(
+        listener: TcpListener,
+        port: u16,
+        node: &Node,
+        seen: &Mutex<Vec<String>>,
+        stop: &AtomicBool,
+    ) {
         listener.set_nonblocking(true).ok();
         while !stop.load(Ordering::Relaxed) {
             match listener.accept() {
@@ -652,11 +831,22 @@ mod tests {
                     let Ok(raw) = crate::http_parse::read(&mut stream) else {
                         continue;
                     };
-                    seen.lock().unwrap().push(String::from_utf8_lossy(&raw).into_owned());
-                    let response = crate::http::respond(node, &raw, crate::http::Client { loopback: true, port });
+                    seen.lock()
+                        .unwrap()
+                        .push(String::from_utf8_lossy(&raw).into_owned());
+                    let response = crate::http::respond(
+                        node,
+                        &raw,
+                        crate::http::Client {
+                            loopback: true,
+                            port,
+                        },
+                    );
                     let _ = stream.write_all(&response);
                 }
-                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(20)),
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(20))
+                }
                 Err(_) => thread::sleep(Duration::from_millis(20)),
             }
         }
@@ -667,7 +857,9 @@ mod tests {
         let mut last = String::new();
         for _ in 0..25 {
             if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(200)) {
-                stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
                 stream.write_all(request.as_bytes()).unwrap();
                 let mut buf = Vec::new();
                 let _ = stream.read_to_end(&mut buf);

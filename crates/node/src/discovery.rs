@@ -359,11 +359,24 @@ impl Discovery {
 }
 
 /// Build an INV body from verified stores and their highest catalog indexes.
+/// When `after` is set, only store ids strictly greater than it are included
+/// (bounded pagination cursor).
 pub(crate) fn encode_inv<'a>(
     stores: impl IntoIterator<Item = (&'a [u8; 32], Option<&'a CatalogIndex>)>,
 ) -> Vec<u8> {
+    encode_inv_after(stores, &[0u8; 32])
+}
+
+/// INV page starting after exclusive lower-bound cursor `after`.
+pub(crate) fn encode_inv_after<'a>(
+    stores: impl IntoIterator<Item = (&'a [u8; 32], Option<&'a CatalogIndex>)>,
+    after: &[u8; 32],
+) -> Vec<u8> {
     let mut out = Vec::new();
     for (id, index) in stores {
+        if id <= after {
+            continue;
+        }
         if out.len() + INV_ENTRY_LEN > tormail::MAX_QUERY_LEN {
             break;
         }
@@ -381,6 +394,78 @@ pub(crate) fn encode_inv<'a>(
         }
     }
     out
+}
+
+/// Record tags in a [`tormail::QUERY_GET_RECORDS`] reply.
+pub(crate) const RECORD_LISTING: u8 = 1;
+pub(crate) const RECORD_STORE: u8 = 2;
+pub(crate) const RECORD_INDEX: u8 = 3;
+
+/// Encode length-prefixed tagged records for a selective fetch reply.
+pub(crate) fn encode_records(records: &[(u8, Vec<u8>)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (tag, bytes) in records {
+        if out.len() + 1 + 4 + bytes.len() > tormail::MAX_QUERY_LEN {
+            break;
+        }
+        let Ok(len) = u32::try_from(bytes.len()) else {
+            continue;
+        };
+        out.push(*tag);
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(bytes);
+    }
+    out
+}
+
+/// Parse a [`tormail::QUERY_GET_RECORDS`] reply into `(tag, bytes)` pairs.
+pub(crate) fn parse_records(bytes: &[u8]) -> Result<Vec<(u8, Vec<u8>)>, String> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes.len() - at < 5 {
+            return Err("record list was cut off".into());
+        }
+        let tag = bytes[at];
+        at += 1;
+        let len = u32::from_le_bytes(bytes[at..at + 4].try_into().expect("4 bytes")) as usize;
+        at += 4;
+        if len > tormail::MAX_QUERY_LEN || bytes.len() - at < len {
+            return Err("record list was cut off".into());
+        }
+        out.push((tag, bytes[at..at + len].to_vec()));
+        at += len;
+    }
+    Ok(out)
+}
+
+/// Parse `GET_RECORDS` request body: concatenated 32-byte hashes.
+pub(crate) fn parse_record_hashes(body: &[u8]) -> Result<Vec<[u8; 32]>, String> {
+    if body.len() % 32 != 0 {
+        return Err("record hash list length must be a multiple of 32".into());
+    }
+    let mut out = Vec::with_capacity(body.len() / 32);
+    let mut at = 0;
+    while at < body.len() {
+        let mut hash = [0u8; 32];
+        hash.copy_from_slice(&body[at..at + 32]);
+        out.push(hash);
+        at += 32;
+    }
+    Ok(out)
+}
+
+/// Encode desired sequence for [`tormail::QUERY_GET_INDEX`].
+pub(crate) fn encode_get_index_body(sequence: u64) -> [u8; 8] {
+    sequence.to_le_bytes()
+}
+
+pub(crate) fn parse_get_index_body(body: &[u8]) -> Option<u64> {
+    if body.len() == 8 {
+        Some(u64::from_le_bytes(body.try_into().expect("8 bytes")))
+    } else {
+        None
+    }
 }
 
 pub(crate) fn parse_inv(bytes: &[u8]) -> Vec<InvEntry> {
@@ -551,6 +636,21 @@ mod tests {
             index_hash: index_hash(&newer).unwrap(),
         };
         assert!(discovery.needs(&entry));
+    }
+
+    #[test]
+    fn records_round_trip_and_inv_after_cursor() {
+        let listing_bytes = b"listing-bytes".to_vec();
+        let encoded = encode_records(&[(RECORD_LISTING, listing_bytes.clone())]);
+        let parsed = parse_records(&encoded).unwrap();
+        assert_eq!(parsed, vec![(RECORD_LISTING, listing_bytes)]);
+
+        let id_a = [1u8; 32];
+        let id_b = [2u8; 32];
+        let body = encode_inv_after([(&id_a, None), (&id_b, None)], &id_a);
+        let parsed = parse_inv(&body);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].store_id, id_b);
     }
 
     #[test]
