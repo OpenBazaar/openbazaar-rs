@@ -49,6 +49,63 @@ test('a number field and a section link are not reported as broken', async ({ pa
   }
 })
 
+test('toggling a settings breadcrumb is not a dead control', async ({ page }) => {
+  // Mirrors Marketplace: document pointerdown closes the menu unless the
+  // breadcrumb stops propagation, and the control toggles open/closed.
+  const pageServer = createServer((_, res) => res.writeHead(200, { 'Content-Type': 'text/html' }).end(`<!doctype html><html><body>
+<h1>Monero</h1>
+<button type="button" class="ob-breadcrumb-link" aria-expanded="false" aria-controls="ob-settings-nav" id="crumb">Settings</button>
+<nav id="ob-settings-nav" hidden><button type="button">Addresses</button></nav>
+<script>
+const crumb = document.getElementById('crumb')
+const menu = document.getElementById('ob-settings-nav')
+let open = false
+const render = () => {
+  menu.hidden = !open
+  crumb.setAttribute('aria-expanded', open ? 'true' : 'false')
+}
+document.addEventListener('pointerdown', e => {
+  if (!open) return
+  if (crumb.contains(e.target) || menu.contains(e.target)) return
+  open = false
+  render()
+})
+crumb.addEventListener('pointerdown', e => e.stopPropagation())
+crumb.addEventListener('click', () => { open = !open; render() })
+</script>
+</body></html>`))
+  await new Promise<void>(r => pageServer.listen(0, '127.0.0.1', r))
+  const url = `http://127.0.0.1:${(pageServer.address() as { port: number }).port}/`
+  try {
+    await page.goto(url)
+    const findings = await crawl(page, { seed: 9, maxSteps: 16, maxMs: 30000, passphrase: 'x', home: url })
+    expect(findings.filter(f => f.control === 'Settings')).toEqual([])
+  } finally {
+    await new Promise<void>(r => pageServer.close(() => r()))
+  }
+})
+
+test('submitting an incomplete required form is not a dead control', async ({ page }) => {
+  // Keep the required field out of the crawl's control list so Save is pressed
+  // while the form is still invalid — the Dec 18 nightly failure mode.
+  const pageServer = createServer((_, res) => res.writeHead(200, { 'Content-Type': 'text/html' }).end(`<!doctype html><html><body>
+<h1>Your addresses</h1>
+<form>
+  <label data-crawl="skip">Full name<input name="name" required value=""></label>
+  <button type="submit">Save address</button>
+</form>
+</body></html>`))
+  await new Promise<void>(r => pageServer.listen(0, '127.0.0.1', r))
+  const url = `http://127.0.0.1:${(pageServer.address() as { port: number }).port}/`
+  try {
+    await page.goto(url)
+    const findings = await crawl(page, { seed: 2, maxSteps: 10, maxMs: 30000, passphrase: 'x', home: url })
+    expect(findings.filter(f => f.control === 'Save address')).toEqual([])
+  } finally {
+    await new Promise<void>(r => pageServer.close(() => r()))
+  }
+})
+
 test('reordering photos by swapping disabled move buttons is not a dead control', async ({ page }) => {
   // Distinct image URLs: with identical srcs the page signature would not change
   // when only order swaps, which is what the release crawl hit on listing photos.
