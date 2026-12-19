@@ -105,6 +105,15 @@ impl Harness {
         (buyer_scan, vendor_scan)
     }
 
+    /// Advance the tip past `funding_deadline_height` so dispute verification is allowed.
+    fn advance_past_funding_deadline(&self) {
+        let deadline = self.buyer.signed_terms().terms.params.funding_deadline_height;
+        let tip = self.chain.height();
+        if tip <= deadline {
+            self.chain.mine(deadline - tip + 1);
+        }
+    }
+
     fn sync_wallet(chain: &MockChain, wallet: &mut XmrWallet) {
         loop {
             let step = wallet.sync_step(chain, 200).unwrap();
@@ -283,6 +292,7 @@ fn external_wallet_multiple_funding_outputs_sweep_deterministically() {
 fn buyer_wins_dispute_and_moderator_cosigns_frostlass() {
     let mut h = Harness::setup(HALF_XMR);
     let (b_scan, _) = h.fund_and_confirm(&[HALF_XMR]);
+    h.advance_past_funding_deadline();
 
     let letter = h
         .buyer
@@ -333,6 +343,7 @@ fn buyer_wins_dispute_and_moderator_cosigns_frostlass() {
 fn vendor_wins_dispute_and_moderator_cosigns_frostlass() {
     let mut h = Harness::setup(HALF_XMR);
     let (_, v_scan) = h.fund_and_confirm(&[HALF_XMR]);
+    h.advance_past_funding_deadline();
 
     let letter = h
         .vendor
@@ -420,6 +431,7 @@ fn mid_signing_restart_succeeds_with_fresh_attempt_and_rejects_stale_attempt() {
 fn ruling_store_prevents_equivocation_and_dual_rulings_prove_equivocation() {
     let h = Harness::setup(HALF_XMR);
     let (b_scan, v_scan) = h.fund_and_confirm(&[HALF_XMR]);
+    h.advance_past_funding_deadline();
 
     let b_letter = h.buyer.build_dispute_letter(&b_scan, b"buyer claim").unwrap();
     let v_letter = h.vendor.build_dispute_letter(&v_scan, b"vendor claim").unwrap();
@@ -450,6 +462,9 @@ fn ruling_store_prevents_equivocation_and_dual_rulings_prove_equivocation() {
 fn moderator_rejects_dispute_after_cooperative_release_via_block_scan() {
     let h = Harness::setup(HALF_XMR);
     let (b_scan, v_scan) = h.fund_and_confirm(&[HALF_XMR]);
+    // Close the funding window before the cooperative spend so the 0-amount change back to
+    // the escrow ViewPair lands after h_F and does not alter funding_id.
+    h.advance_past_funding_deadline();
 
     let tx = run_cooperative_spend(
         &h.buyer,
@@ -473,6 +488,7 @@ fn moderator_rejects_dispute_after_cooperative_release_via_block_scan() {
 fn moderator_rejects_dispute_past_deadline_and_wrong_moderator() {
     let h = Harness::setup(HALF_XMR);
     let (b_scan, _) = h.fund_and_confirm(&[HALF_XMR]);
+    h.advance_past_funding_deadline();
     let letter = h.buyer.build_dispute_letter(&b_scan, b"claim").unwrap();
 
     // Wrong moderator record is refused before decryption.
@@ -494,6 +510,98 @@ fn moderator_rejects_dispute_past_deadline_and_wrong_moderator() {
 }
 
 #[test]
+fn moderator_rejects_dispute_before_funding_deadline() {
+    let h = Harness::setup(HALF_XMR);
+    let (b_scan, _) = h.fund_and_confirm(&[HALF_XMR]);
+    let letter = h.buyer.build_dispute_letter(&b_scan, b"too early").unwrap();
+
+    let funding_deadline = h.buyer.signed_terms().terms.params.funding_deadline_height;
+    assert!(
+        h.chain.height() <= funding_deadline,
+        "test requires tip still inside the funding window"
+    );
+    assert_eq!(
+        Moderator::verify_letter(&h.mod_keys, &h.mod_record, &letter, &h.chain).err(),
+        Some(Error::FundingWindowOpen)
+    );
+}
+
+#[test]
+fn additional_funding_after_deadline_cannot_open_opposite_ruling_branch() {
+    // Late-confirmed outputs change funding_id without creating a new escrow. The store keys
+    // on terms_digest alone, and is_equivocation detects opposite winners across funding ids.
+    let h = Harness::setup(HALF_XMR);
+    let funding_deadline = h.buyer.signed_terms().terms.params.funding_deadline_height;
+    let late_extra = 100_000_000_000;
+
+    // Primary funding confirmed well before the deadline.
+    h.chain.mine_to(h.buyer.address(), HALF_XMR);
+    h.chain.mine(CONFIRMATIONS);
+
+    // Place an extra output at h_F, then advance tip just past h_F so disputes are allowed
+    // but the extra output still lacks CONFIRMATIONS and is excluded from funding_id.
+    let tip = h.chain.height();
+    assert!(tip + 1 < funding_deadline);
+    h.chain.mine(funding_deadline - tip - 1);
+    assert_eq!(h.chain.height(), funding_deadline - 1);
+    h.chain.mine_to(h.buyer.address(), late_extra);
+    assert_eq!(h.chain.height(), funding_deadline);
+    h.chain.mine(1);
+    assert!(h.chain.height() > funding_deadline);
+
+    let early_buyer = h.buyer.scan_funding(&h.chain).unwrap();
+    let early_vendor = h.vendor.scan_funding(&h.chain).unwrap();
+    assert_eq!(early_buyer.funding_id, early_vendor.funding_id);
+    assert_eq!(early_buyer.outputs.len(), 1);
+    assert_eq!(early_buyer.total_piconero, HALF_XMR);
+
+    let b_letter = h
+        .buyer
+        .build_dispute_letter(&early_buyer, b"buyer claim on partial conf set")
+        .unwrap();
+    let store = MemoryRulingStore::default();
+    let b_case =
+        Moderator::verify_letter(&h.mod_keys, &h.mod_record, &b_letter, &h.chain).unwrap();
+    let (_, ruling_buyer) = b_case.rule(&h.mod_keys, Party::Buyer, &store).unwrap();
+
+    // Advance until the late output reaches CONFIRMATIONS; funding_id grows.
+    let late_height = funding_deadline;
+    let need_tip = late_height + CONFIRMATIONS - 1;
+    let tip = h.chain.height();
+    if tip < need_tip {
+        h.chain.mine(need_tip - tip);
+    }
+    let late_buyer = h.buyer.scan_funding(&h.chain).unwrap();
+    let late_vendor = h.vendor.scan_funding(&h.chain).unwrap();
+    assert_eq!(late_buyer.outputs.len(), 2);
+    assert_eq!(late_buyer.total_piconero, HALF_XMR + late_extra);
+    assert_ne!(late_buyer.funding_id, early_buyer.funding_id);
+    assert_eq!(late_buyer.funding_id, late_vendor.funding_id);
+
+    let v_letter = h
+        .vendor
+        .build_dispute_letter(&late_vendor, b"vendor claim on enlarged funding")
+        .unwrap();
+    let v_case =
+        Moderator::verify_letter(&h.mod_keys, &h.mod_record, &v_letter, &h.chain).unwrap();
+    assert_ne!(v_case.funding().funding_id, ruling_buyer.funding_id);
+    assert_eq!(
+        v_case.rule(&h.mod_keys, Party::Vendor, &store).err(),
+        Some(Error::AlreadyRuled)
+    );
+
+    // Bypassing the store still yields a transferable equivocation proof across funding_ids.
+    let bypass = MemoryRulingStore::default();
+    let v_case2 =
+        Moderator::verify_letter(&h.mod_keys, &h.mod_record, &v_letter, &h.chain).unwrap();
+    let (_, ruling_vendor) = v_case2
+        .rule(&h.mod_keys, Party::Vendor, &bypass)
+        .unwrap();
+    assert_ne!(ruling_buyer.funding_id, ruling_vendor.funding_id);
+    assert!(ruling_buyer.is_equivocation(&ruling_vendor));
+}
+
+#[test]
 fn cosigner_rejects_tampered_proposal_wrong_winner_or_excessive_fee() {
     let h = Harness::setup(HALF_XMR);
     let (b_scan, v_scan) = h.fund_and_confirm(&[HALF_XMR]);
@@ -510,6 +618,7 @@ fn cosigner_rejects_tampered_proposal_wrong_winner_or_excessive_fee() {
     ));
 
     // Moderator ruled Buyer, winner submits proposal paying Vendor -> BadProposal.
+    h.advance_past_funding_deadline();
     let letter = h.buyer.build_dispute_letter(&b_scan, b"claim").unwrap();
     let store = MemoryRulingStore::default();
     let case = Moderator::verify_letter(&h.mod_keys, &h.mod_record, &letter, &h.chain).unwrap();
@@ -663,6 +772,7 @@ fn funding_scan_rejects_unconfirmed_timelocked_and_deduplicates_burning_bug() {
 fn moderator_reconstructed_key_image_matches_frostlass_tx_and_rejects_tampered_letter() {
     let h = Harness::setup(HALF_XMR);
     let (b_scan, v_scan) = h.fund_and_confirm(&[HALF_XMR]);
+    h.advance_past_funding_deadline();
 
     let mut letter = h.buyer.build_dispute_letter(&b_scan, b"check ki").unwrap();
     let case = Moderator::verify_letter(&h.mod_keys, &h.mod_record, &letter, &h.chain).unwrap();

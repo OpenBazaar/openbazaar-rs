@@ -95,11 +95,14 @@ impl ModeratorKeys {
     }
 }
 
-/// Unique key identifying one funded escrow in a [`RulingStore`]: `(signed_terms.digest(), funding_id)`.
+/// Unique key identifying one escrow in a [`RulingStore`]: the signed-terms digest.
+///
+/// Keyed only on terms (not `funding_id`) so additional outputs that reach 10 confirmations
+/// after the funding deadline — or any other change to the confirmed funding set — cannot
+/// open a second ruling branch for the same order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct RulingKey {
     pub terms_digest: [u8; 32],
-    pub funding_id: [u8; 32],
 }
 
 /// Durable or in-memory store preventing a moderator from ruling for both branches of one escrow.
@@ -181,13 +184,15 @@ impl ModeratorRuling {
     }
 
     /// Returns `true` if `self` and `other` are both valid signed rulings by the same moderator
-    /// for the same funded escrow that award opposite parties (transferable equivocation proof).
+    /// for the same escrow (same terms digest) that award opposite parties.
+    ///
+    /// `funding_id` may differ: late-confirmed outputs change the funding digest without
+    /// creating a new escrow, so opposite winners under different funding ids still equivocate.
     pub fn is_equivocation(&self, other: &Self) -> bool {
         self.verify().is_ok()
             && other.verify().is_ok()
             && self.ruling_key == other.ruling_key
             && self.terms_digest == other.terms_digest
-            && self.funding_id == other.funding_id
             && self.winner != other.winner
     }
 
@@ -304,22 +309,32 @@ impl ModeratorCase {
     pub fn ruling_key(&self) -> RulingKey {
         RulingKey {
             terms_digest: self.signed.digest(),
-            funding_id: self.funding.funding_id,
         }
     }
 
     /// Record a binary ruling (`winner = Buyer` or `Vendor`) in `store` and sign [`ModeratorRuling`].
     ///
-    /// Fails with [`Error::AlreadyRuled`] if `store` already recorded the opposite winner.
+    /// Fails with [`Error::FundingWindowOpen`] if the funding tip has not passed the funding
+    /// deadline, or [`Error::AlreadyRuled`] if `store` already recorded the opposite winner.
     pub fn rule(
         self,
         keys: &ModeratorKeys,
         winner: Party,
         store: &dyn RulingStore,
     ) -> Result<(ModeratorRuledCase, ModeratorRuling), Error> {
+        // Defense in depth: verify_letter already gates on tip, but refuse again here so a
+        // case cannot be ruled while its observed funding tip is still inside the window.
+        if self.funding.tip <= self.signed.terms.params.funding_deadline_height {
+            return Err(Error::FundingWindowOpen);
+        }
         let key = self.ruling_key();
         store.record(key, winner)?;
-        let ruling = ModeratorRuling::sign(keys, key.terms_digest, key.funding_id, winner)?;
+        let ruling = ModeratorRuling::sign(
+            keys,
+            key.terms_digest,
+            self.funding.funding_id,
+            winner,
+        )?;
         Ok((
             ModeratorRuledCase {
                 signed: self.signed,
@@ -383,7 +398,8 @@ pub struct Moderator;
 
 impl Moderator {
     /// Verify a [`DisputeLetter`] completely before decrypting the counterparty's share:
-    /// 1. Check signatures, moderator record match, policy, and dispute deadline against `chain.tip()`,
+    /// 1. Check signatures, moderator record match, policy, and that `chain.tip()` is past the
+    ///    funding deadline but not past the dispute deadline,
     /// 2. Verify `view_secret` (`a * G == A`), `claimant_mod_share` (`f_X(3) * G == X_0 + 3*X_1`),
     ///    and `counterparty_mod_share`'s `VEnc` proof against `Y_0 + 3*Y_1`,
     /// 3. Scan `created_height..=funding_deadline_height` on `chain` to verify confirmed, unlocked
@@ -424,7 +440,7 @@ impl Moderator {
         let signature = r.array()?;
         r.finish()?;
 
-        // 1. Validate terms, moderator match, signature, and deadline BEFORE any chain scan or decryption.
+        // 1. Validate terms, moderator match, signature, and height windows BEFORE any chain scan or decryption.
         if &signed.terms.params.moderator != record {
             return Err(Error::ModeratorMismatch);
         }
@@ -436,6 +452,12 @@ impl Moderator {
         )?;
 
         let tip = chain.tip().map_err(Error::Chain)?;
+        // Refuse while the funding window is still open: otherwise a letter's funding_id only
+        // commits to outputs confirmed so far, and later outputs (or late 10-conf) yield a
+        // different id for the same terms.
+        if tip <= signed.terms.params.funding_deadline_height {
+            return Err(Error::FundingWindowOpen);
+        }
         if tip > signed.terms.params.dispute_deadline_height {
             return Err(Error::DisputeWindowClosed);
         }

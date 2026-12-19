@@ -36,7 +36,7 @@ A moderator does not rule on an escrow that has already been spent in a block it
 \begin{property}[Equivocation is detectable]
 A moderator that signs rulings for both parties of one funded escrow produces a transferable proof against itself.
 \end{property}
-\emph{Argument.} The ruling store refuses a second, opposite winner. A moderator that bypasses its store and signs both produces two valid signatures over opposite winners for one $(\text{terms digest},\mathit{funding\_id})$ under one ruling key, which anyone can verify. Note that only one of the two spends can confirm, because they would share key images; the signed rulings are evidence, not a prevention.
+\emph{Argument.} The ruling store refuses a second, opposite winner for the same signed-terms digest. A moderator that bypasses its store and signs both produces two valid signatures over opposite winners for one terms digest under one ruling key, which anyone can verify even when the committed $\mathit{funding\_id}$ values differ. Note that only one of the two spends can confirm, because they would share key images; the signed rulings are evidence, not a prevention.
 
 \begin{property}[Chain privacy]
 Funding and settlement are indistinguishable from ordinary Monero activity, and no daemon learns the moderator's key images.
