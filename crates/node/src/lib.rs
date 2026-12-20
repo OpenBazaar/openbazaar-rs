@@ -253,16 +253,18 @@ pub use tor_socks::TorSocks;
 pub fn pull_seed(
     data_dir: &std::path::Path,
     onions: &[String],
+    network: NetworkMode,
 ) -> Result<(u64, Vec<String>), String> {
-    directory::pull_onions(data_dir, onions)
+    directory::pull_onions(data_dir, onions, network)
 }
 
 /// Read `(head_sequence, next_snapshot_sequence, admitted_store_ids)` from the
 /// pulled directory replica in `data_dir`.
 pub fn replica_admission_state(
     data_dir: &std::path::Path,
+    network: NetworkMode,
 ) -> Result<(u64, u64, Vec<[u8; 32]>), String> {
-    directory::replica_admission_state(data_dir)
+    directory::replica_admission_state(data_dir, network)
 }
 
 /// Submit a signed admission snapshot (`OBAX`) to each introduction onion.
@@ -270,8 +272,9 @@ pub fn submit_admission_index(
     data_dir: &std::path::Path,
     onions: &[String],
     bytes: &[u8],
+    network: NetworkMode,
 ) -> Result<Vec<(String, bool)>, String> {
-    directory::submit_admission_index(data_dir, onions, bytes)
+    directory::submit_admission_index(data_dir, onions, bytes, network)
 }
 pub use orders::OrderError;
 pub use pay_order::PayError;

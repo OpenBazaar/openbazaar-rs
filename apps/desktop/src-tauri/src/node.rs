@@ -13,9 +13,6 @@ use std::time::{Duration, Instant};
 
 /// Default network for packaged desktop builds.
 pub const DEFAULT_NETWORK: &str = "mainnet";
-/// About-box label. Runtime selection uses [`resolve_network`].
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub const NETWORK: &str = DEFAULT_NETWORK;
 const NETWORK_FILE: &str = "network";
 
 /// Public Zcash testnet indexer from docs/zcash.md. Used on testnet4 unless a
@@ -27,6 +24,8 @@ const ZEC_INDEXER_FILE: &str = "zec-indexer";
 /// folder (one line, comma-separated URLs).
 const DEFAULT_XMR_DAEMONS: &str = "default";
 const XMR_DAEMON_FILE: &str = "xmr-daemon";
+/// Optional Esplora URLs, comma-separated, used instead of compact filters.
+const ESPLORA_FILE: &str = "esplora";
 
 /// Resolve Bitcoin network: `OB_NETWORK` env, else `network` file in app data, else mainnet.
 /// Only `mainnet` and `testnet4` are accepted; anything else falls back to mainnet with a log/eprintln.
@@ -52,6 +51,70 @@ fn accept_network(value: &str, source: &str) -> &'static str {
             DEFAULT_NETWORK
         }
     }
+}
+
+/// `OB_NETWORK` when it is set to a non-empty value. The Settings page cannot
+/// override it: the next launch still reads the variable first.
+pub fn env_network() -> Option<&'static str> {
+    std::env::var("OB_NETWORK").ok().and_then(|value| {
+        let value = value.trim();
+        if value.is_empty() {
+            None
+        } else {
+            Some(accept_network(value, "OB_NETWORK"))
+        }
+    })
+}
+
+/// The network saved in the `network` file, or mainnet when the file is absent.
+pub fn saved_network(app_data_dir: &Path) -> &'static str {
+    setting_line(app_data_dir, NETWORK_FILE)
+        .map(|value| accept_network(&value, NETWORK_FILE))
+        .unwrap_or(DEFAULT_NETWORK)
+}
+
+/// Save `mainnet` or `testnet4` for the next launch. Does not change a running node.
+pub fn set_network(app_data_dir: &Path, network: &str) -> io::Result<()> {
+    if network != "mainnet" && network != "testnet4" {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "network must be mainnet or testnet4",
+        ));
+    }
+    fs::write(app_data_dir.join(NETWORK_FILE), format!("{network}\n"))
+}
+
+/// Custom Esplora URLs saved for the next launch, if any.
+pub fn saved_esplora(app_data_dir: &Path) -> Option<String> {
+    setting_line(app_data_dir, ESPLORA_FILE)
+}
+
+/// Save comma-separated Esplora URLs, or clear them so the node uses compact filters.
+pub fn set_esplora(app_data_dir: &Path, urls: &str) -> io::Result<()> {
+    let cleaned: Vec<&str> = urls
+        .split(',')
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .collect();
+    let path = app_data_dir.join(ESPLORA_FILE);
+    if cleaned.is_empty() {
+        return if path.exists() {
+            fs::remove_file(path)
+        } else {
+            Ok(())
+        };
+    }
+    for url in &cleaned {
+        if !(url.starts_with("https://") || url.starts_with("http://"))
+            || url.contains(char::is_whitespace)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "each chain server must be an http or https URL",
+            ));
+        }
+    }
+    fs::write(path, format!("{}\n", cleaned.join(",")))
 }
 
 /// How long the node may go without writing to its log, and without waiting
@@ -372,6 +435,9 @@ fn sidecar_args(
         if let Some(daemons) = setting_line(app_data_dir, XMR_DAEMON_FILE) {
             args.extend(["--xmr-daemon".into(), daemons]);
         }
+    }
+    if let Some(esplora) = setting_line(app_data_dir, ESPLORA_FILE) {
+        args.extend(["--esplora".into(), esplora]);
     }
     args
 }
@@ -748,6 +814,37 @@ mod tests {
     }
 
     #[test]
+    fn settings_can_save_the_network_and_custom_chain_servers() {
+        with_ob_network(None, || {
+            let dir = temp_dir("settings-network");
+            assert_eq!(saved_network(&dir), "mainnet");
+            set_network(&dir, "testnet4").unwrap();
+            assert_eq!(saved_network(&dir), "testnet4");
+            assert_eq!(resolve_network(&dir), "testnet4");
+            assert!(set_network(&dir, "signet").is_err());
+            assert!(saved_esplora(&dir).is_none());
+            set_esplora(&dir, " https://mempool.space/api , https://blockstream.info/api ").unwrap();
+            assert_eq!(
+                saved_esplora(&dir).as_deref(),
+                Some("https://mempool.space/api,https://blockstream.info/api")
+            );
+            let args = sidecar_args(18787, &dir, false, None);
+            assert!(
+                has_flag(
+                    &args,
+                    "--esplora",
+                    "https://mempool.space/api,https://blockstream.info/api"
+                ),
+                "{args:?}"
+            );
+            assert!(set_esplora(&dir, "ftp://example").is_err());
+            set_esplora(&dir, "").unwrap();
+            assert!(saved_esplora(&dir).is_none());
+            fs::remove_dir_all(dir).unwrap();
+        });
+    }
+
+    #[test]
     fn the_sidecar_defaults_to_mainnet_without_testnet_rails() {
         with_ob_network(None, || {
             let dir = temp_dir("sidecar-mainnet");
@@ -761,6 +858,7 @@ mod tests {
             assert!(!args.iter().any(|arg| arg == "--zec-indexer"), "{args:?}");
             assert!(!args.iter().any(|arg| arg == "--xmr-daemon"), "{args:?}");
             assert!(!args.iter().any(|arg| arg == "--lightning"), "{args:?}");
+            assert!(!args.iter().any(|arg| arg == "--esplora"), "{args:?}");
             assert!(
                 args.iter().any(|arg| arg == "--remote"),
                 "escrow and order mail use the store onion: {args:?}"
@@ -772,7 +870,20 @@ mod tests {
             )
             .unwrap();
             fs::write(dir.join(XMR_DAEMON_FILE), "http://127.0.0.1:18081\n").unwrap();
+            fs::write(
+                dir.join(ESPLORA_FILE),
+                "# own chain\nhttps://mempool.space/api,https://blockstream.info/api\n",
+            )
+            .unwrap();
             let args = sidecar_args(18787, &dir, true, None);
+            assert!(
+                has_flag(
+                    &args,
+                    "--esplora",
+                    "https://mempool.space/api,https://blockstream.info/api"
+                ),
+                "{args:?}"
+            );
             assert!(
                 has_flag(&args, "--zec-indexer", "http://127.0.0.1:8137"),
                 "{args:?}"

@@ -35,7 +35,6 @@ use crate::discovery_transport::DirectoryTransport;
 use crate::http::{json_body, json_error, local_guard, Client};
 use crate::orders::OrderError;
 use crate::network::NetworkMode;
-use crate::seeds::DOCUMENT_KEY;
 use crate::{listing_value, Error, Node};
 
 /// One compiled introduction. A checksum that Arti refuses is "down": the
@@ -3562,10 +3561,20 @@ impl Node {
 /// verifies under the shipped key and extends the held terms. `dir` is one
 /// network's data directory (`…/testnet4`). No chain is asked, so a head that
 /// drops terms is not taken here.
-pub(crate) fn pull_onions(dir: &Path, onions: &[String]) -> Result<(u64, Vec<String>), String> {
-    let mut replica =
-        Replica::open(dir, NetworkMode::Testnet4).map_err(|err| err.to_string())?;
-    let transport = DirectoryTransport::open(&dir.join("tor-client"), None, false)?;
+pub(crate) fn pull_onions(
+    dir: &Path,
+    onions: &[String],
+    network: NetworkMode,
+) -> Result<(u64, Vec<String>), String> {
+    let key = crate::seeds::document_key(network).ok_or_else(|| {
+        "mainnet has no shipped directory operator yet; fetch-seed cannot verify a head".to_string()
+    })?;
+    let mut replica = Replica::open(dir, network).map_err(|err| err.to_string())?;
+    let transport = DirectoryTransport::open(
+        &dir.join("tor-client"),
+        None,
+        network == NetworkMode::Mainnet,
+    )?;
     let sources: Vec<Introduction> = onions
         .iter()
         .map(|onion| Introduction {
@@ -3581,7 +3590,7 @@ pub(crate) fn pull_onions(dir: &Path, onions: &[String]) -> Result<(u64, Vec<Str
         .iter()
         .map(|source| source as &dyn Source)
         .collect();
-    replica.pull(&refs, &DOCUMENT_KEY, [0u8; 32])?;
+    replica.pull(&refs, key, [0u8; 32])?;
     let document = replica
         .head()
         .ok_or_else(|| "no introduction returned a document".to_string())?;
@@ -3593,9 +3602,12 @@ pub(crate) fn pull_onions(dir: &Path, onions: &[String]) -> Result<(u64, Vec<Str
 }
 
 /// Read `(head_sequence, next_snapshot_sequence, admitted_store_ids)` from the
-/// directory replica stored in `dir` (`…/testnet4`).
-pub(crate) fn replica_admission_state(dir: &Path) -> Result<(u64, u64, Vec<[u8; 32]>), String> {
-    Replica::open(dir, NetworkMode::Testnet4)
+/// directory replica stored in `dir` (`…/testnet4` or `…/mainnet`).
+pub(crate) fn replica_admission_state(
+    dir: &Path,
+    network: NetworkMode,
+) -> Result<(u64, u64, Vec<[u8; 32]>), String> {
+    Replica::open(dir, network)
         .map_err(|err| err.to_string())?
         .admission_state()
 }
@@ -3605,12 +3617,21 @@ pub(crate) fn submit_admission_index(
     dir: &Path,
     onions: &[String],
     bytes: &[u8],
+    network: NetworkMode,
 ) -> Result<Vec<(String, bool)>, String> {
+    let key = crate::seeds::document_key(network).ok_or_else(|| {
+        "mainnet has no shipped directory operator yet; an admission snapshot cannot be verified"
+            .to_string()
+    })?;
     let index = AdmissionIndex::decode(bytes).map_err(|err| err.to_string())?;
     index
-        .verify_signer(&DOCUMENT_KEY)
+        .verify_signer(key)
         .map_err(|err| err.to_string())?;
-    let transport = DirectoryTransport::open(&dir.join("tor-client"), None, false)?;
+    let transport = DirectoryTransport::open(
+        &dir.join("tor-client"),
+        None,
+        network == NetworkMode::Mainnet,
+    )?;
     let mut results = Vec::with_capacity(onions.len());
     for onion in onions {
         let kept = submit_record(&transport, onion, tormail::SUBMIT_ADMISSION_INDEX, bytes)?;
@@ -4549,6 +4570,18 @@ mod tests {
         let replica = Replica::open(&dir.0, crate::NetworkMode::Mainnet).unwrap();
         assert!(replica.introduction_hosts().is_empty());
         assert!(replica.head().is_none());
+    }
+
+    #[test]
+    fn mainnet_fetch_seed_refuses_without_a_directory_operator() {
+        let dir = TempDir::new();
+        let err = pull_onions(
+            &dir.0,
+            &["a5kon2xfzc2myexkxvvrdcw73jare5ptov4cyu3zp6alfcthge7ilmqd.onion".into()],
+            NetworkMode::Mainnet,
+        )
+        .unwrap_err();
+        assert!(err.contains("no shipped directory operator"), "{err}");
     }
 
     fn terms_for(secret: &bitcoin::secp256k1::SecretKey) -> DirectoryTerms {
@@ -5774,7 +5807,7 @@ mod tests {
     fn replica_admission_state_reads_head_next_sequence_and_admitted_stores() {
         let dir = TempDir::new();
         assert!(
-            replica_admission_state(&dir.0).is_err(),
+            replica_admission_state(&dir.0, NetworkMode::Testnet4).is_err(),
             "empty dir has no head"
         );
         let dir_secret = secret_from_label("state-directory");

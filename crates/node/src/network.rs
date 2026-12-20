@@ -44,6 +44,15 @@ impl NetworkMode {
         }
     }
 
+    /// `OB_NETWORK` when set and valid, otherwise mainnet. Invalid values
+    /// fall back to mainnet so a typo cannot silently select testnet.
+    pub fn from_env_or_default() -> Self {
+        match Self::from_env() {
+            Some(Ok(mode)) => mode,
+            Some(Err(_)) | None => NetworkMode::Mainnet,
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             NetworkMode::Testnet4 => "testnet4",
@@ -147,6 +156,14 @@ pub fn resolve_vault_mode(
             Ok(Some(VaultMode::File))
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+pub(crate) fn tests_env_lock() -> std::sync::MutexGuard<'static, ()> {
+    ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner())
 }
 
 /// Everything `serve` needs to know before it opens the data directory.
@@ -739,9 +756,6 @@ pub(crate) fn bip21(address: &Address, amount: Amount) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|text| text.to_string()).collect()
@@ -1450,5 +1464,21 @@ mod tests {
             Some(PathBuf::from("/data/seed-document.key"))
         );
         assert!(ServeOptions::parse(&args(&["--admission-key"])).is_err());
+    }
+
+    #[test]
+    fn from_env_or_default_is_mainnet_unless_ob_network_is_testnet4() {
+        let _lock = tests_env_lock();
+        let previous = std::env::var("OB_NETWORK").ok();
+        std::env::remove_var("OB_NETWORK");
+        assert_eq!(NetworkMode::from_env_or_default(), NetworkMode::Mainnet);
+        std::env::set_var("OB_NETWORK", "testnet4");
+        assert_eq!(NetworkMode::from_env_or_default(), NetworkMode::Testnet4);
+        std::env::set_var("OB_NETWORK", "bitcoin");
+        assert_eq!(NetworkMode::from_env_or_default(), NetworkMode::Mainnet);
+        match previous {
+            Some(value) => std::env::set_var("OB_NETWORK", value),
+            None => std::env::remove_var("OB_NETWORK"),
+        }
     }
 }
