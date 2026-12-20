@@ -171,6 +171,10 @@ impl Node {
     }
 
     pub(crate) fn discovery_mesh_pass(&self) -> Result<(), String> {
+        // Mint own PoW lease so peers can keep this node's store from INV/journal.
+        if let Err(err) = self.ensure_own_publishing_lease() {
+            eprintln!("ob-node: publishing lease: {err}");
+        }
         let transport = self.directory_transport()?;
         let own = self.own_onions();
         let budget = self
@@ -227,10 +231,14 @@ impl Node {
             self.catch_up_from_mesh_peer(onion, &peer);
             sources.push(peer);
         }
+        // Journal catch-up writes discovery before INV pull; merge now so a
+        // later per-entry pull error cannot leave the catalog stale.
+        self.refresh_market();
         self.flush_discovery_push();
         let refs: Vec<&dyn Source> = sources.iter().map(|peer| peer as &dyn Source).collect();
         if !refs.is_empty() {
-            self.pull_discovery_only(&refs)?;
+            // pull_discovery_only always refresh_market; ignore per-entry errors.
+            let _ = self.pull_discovery_only(&refs);
         }
         Ok(())
     }

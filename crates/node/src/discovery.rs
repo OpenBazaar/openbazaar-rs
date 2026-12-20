@@ -166,6 +166,13 @@ impl Discovery {
         Ok(())
     }
 
+    /// Live lease for `id` from memory or the lease file written by [`Self::keep_lease`].
+    /// The own store is often absent from this map, so callers must not require a
+    /// discovered-store row before reusing a lease that was already minted.
+    pub(crate) fn live_lease(&self, id: &[u8; 32]) -> Option<PublishingLease> {
+        self.resolve_lease(*id, None).ok().flatten()
+    }
+
     fn resolve_lease(
         &self,
         id: [u8; 32],
