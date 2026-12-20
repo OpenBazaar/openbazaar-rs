@@ -4411,10 +4411,11 @@ button.ob-detail-seller:hover strong { color: var(--ob-link); }
 .ob-wallet-overview .ob-wallet-summary-footer .ob-wallet-sync { border:0; padding:0; display:flex; flex-flow:row wrap; align-items:center; gap:6px 10px; font-size:13px; line-height:1.5; }
 .ob-wallet-overview .ob-wallet-sync>.ob-status-dot { margin:0; }
 .ob-wallet-sync-error { padding:12px 22px; margin:0; border-top:1px solid var(--ob-line); font-size:14px; line-height:1.6; color:var(--ob-danger); }
+.ob-wallet-sync-progress { padding:12px 22px; margin:0; border-top:1px solid var(--ob-line); font-size:14px; line-height:1.6; color:var(--ob-secondary); }
 .ob-wallet-alert,.ob-wallet-attention { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px 20px; padding:14px 18px; border:1px solid var(--ob-line); border-radius:8px; background:var(--ob-selected); font-size:14px; line-height:1.6; }
 .ob-wallet-alert p,.ob-wallet-attention p { margin:0; }
 .ob-wallet-attention p { color:var(--ob-secondary); }
-.ob-wallet-workspace { display:grid; grid-template-columns:minmax(0,1fr) minmax(300px, 400px); align-items:start; gap:24px; width:100%; }
+.ob-wallet-workspace { display:grid; grid-template-columns:minmax(0,1fr) minmax(420px, 1.1fr); align-items:start; gap:24px; width:100%; }
 .ob-wallet-ledger,.ob-wallet-receive-panel { min-width:0; background:var(--ob-surface); border:1px solid var(--ob-line); border-radius:10px; padding:20px; }
 .ob-wallet-ledger>header { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; margin-bottom:12px; }
 .ob-wallet-overview :is(.ob-wallet-ledger,.ob-wallet-receive-panel) h2 { margin:0; font-size:17px; font-weight:600; line-height:1.5; }
@@ -7110,9 +7111,23 @@ body:has(.ob-sales-detail-dialog[open]) .ob-content { overflow:hidden; }
   border: 1px solid var(--ob-line); border-radius: 8px; background: var(--ob-surface);
 }
 .ob-onramp-providers { display: grid; gap: 12px; }
+@media (min-width: 900px) {
+  .ob-wallet-receive-panel .ob-onramp-providers {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 .ob-onramp-provider {
   display: grid; gap: 8px; padding: 14px; border: 1px solid var(--ob-line);
   border-radius: 10px; background: var(--ob-surface);
+}
+.ob-onramp-watch-idle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+.ob-pay-note-syncing {
+  color: var(--ob-secondary);
 }
 .ob-onramp-provider > header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; }
 .ob-onramp-provider > header strong { font-size: 14px; font-weight: 600; }

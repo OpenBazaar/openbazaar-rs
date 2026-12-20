@@ -164,7 +164,8 @@ export const ONRAMP_PROVIDERS: readonly OnrampProvider[] = [
     assets: ['btc'],
     feeNote: 'Card / Apple Pay · provider fees apply',
     flowNote: 'KYC buy → BTC sent to your address',
-    guidance: 'Copy your receive address, then complete the buy in Coinbase. Prefills amount and address when an app ID is configured.',
+    // Opens the public buy page; with appId set it can also prefill amount + address.
+    guidance: 'Opens Coinbase in your browser so you can buy BTC and send it straight to your OpenBazaar address.',
     config: {
       enabled: true,
       // Brian: Coinbase Onramp app ID (optional; without it the public buy page opens).
@@ -181,9 +182,11 @@ export const ONRAMP_PROVIDERS: readonly OnrampProvider[] = [
     assets: ['btc'],
     feeNote: 'Card / Apple Pay · provider fees apply',
     flowNote: 'KYC buy → BTC sent to your address',
-    guidance: 'Address is prefilled. Add a MoonPay public key in the registry for production checkout.',
+    // Set apiKey in the registry for production; walletAddress is always passed when present.
+    guidance: 'Opens MoonPay in your browser with your receive address ready, so bought BTC can land in this wallet.',
     config: {
       enabled: true,
+      // Brian: MoonPay public key (optional; handoff still opens with walletAddress prefilled).
       apiKey: '',
       baseUrl: 'https://buy.moonpay.com'
     },
@@ -399,4 +402,17 @@ export function depositReady(input: {
   spendableSats: number
 }): boolean {
   return paymentShortfall(input) == null && input.dueSats > 0
+}
+
+/**
+ * Compact-filter tip lookups fail with a "…are syncing…" message while the
+ * scan is still catching up. Treat that as progress, not a hard wallet error.
+ */
+export function isWalletSyncInProgress(
+  syncError: string | null | undefined,
+  chainSyncing = false
+): boolean {
+  if (chainSyncing) return true
+  if (!syncError) return false
+  return /syncing/i.test(syncError)
 }

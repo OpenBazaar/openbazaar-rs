@@ -7,6 +7,7 @@ import {
   ONRAMP_BUFFER_SATS,
   ONRAMP_PROVIDERS,
   depositReady,
+  isWalletSyncInProgress,
   paymentShortfall,
   providerHandoffUrl,
   providersForNetwork,
@@ -146,6 +147,26 @@ test('card privacy disclosure is plain language', () => {
   assert.match(CARD_PRIVACY_DISCLOSURE, /clearnet/i)
   assert.match(CARD_PRIVACY_DISCLOSURE, /identity/i)
   assert.match(CARD_PRIVACY_DISCLOSURE, /never holds/i)
+})
+
+test('buyer-facing provider guidance has no developer notes', () => {
+  for (const provider of ONRAMP_PROVIDERS) {
+    assert.doesNotMatch(provider.guidance, /app ID|public key|registry|configured/i, provider.id)
+  }
+  const coinbase = ONRAMP_PROVIDERS.find(p => p.id === 'coinbase')!
+  const moonpay = ONRAMP_PROVIDERS.find(p => p.id === 'moonpay')!
+  assert.match(coinbase.guidance, /browser/i)
+  assert.match(moonpay.guidance, /browser/i)
+})
+
+test('isWalletSyncInProgress treats compact-filter sync as progress', () => {
+  assert.equal(isWalletSyncInProgress(null), false)
+  assert.equal(isWalletSyncInProgress('connection timed out'), false)
+  assert.equal(
+    isWalletSyncInProgress('compact block filters are syncing (checked through block 120)'),
+    true
+  )
+  assert.equal(isWalletSyncInProgress(null, true), true)
 })
 
 test('external URL guard accepts only http(s)', () => {

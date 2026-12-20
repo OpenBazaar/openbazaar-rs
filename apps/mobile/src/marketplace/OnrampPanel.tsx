@@ -38,6 +38,8 @@ type Props = {
   onFreshAddress?: () => void
   onReadyToPay?: () => void
   onRefreshWallet?: () => Promise<void> | void
+  /** Increment to start deposit watching from an external copy/receive action. */
+  watchSignal?: number
 }
 
 function ProviderCard({
@@ -83,7 +85,9 @@ function ProviderCard({
             Open {provider.name} ↗
           </button>
         ) : (
-          <p className='ob-onramp-note'>Configure this provider’s key in the on-ramp registry to enable a direct handoff.</p>
+          <p className='ob-onramp-note'>
+            Open this provider in your browser, then paste your OpenBazaar receive address there.
+          </p>
         )}
       </div>
     </article>
@@ -102,7 +106,8 @@ export function OnrampPanel({
   dueSats = 0,
   onFreshAddress,
   onReadyToPay,
-  onRefreshWallet
+  onRefreshWallet,
+  watchSignal = 0
 }: Props) {
   const [tab, setTab] = useState<OnrampCategory>(network === 'testnet4' ? 'faucet' : 'kyc')
   const [receiveMode, setReceiveMode] = useState<ReceiveMode>('onchain')
@@ -111,7 +116,8 @@ export function OnrampPanel({
   const [busy, setBusy] = useState(false)
   const [opening, setOpening] = useState('')
   const [error, setError] = useState('')
-  const [watching, setWatching] = useState(mode === 'checkout')
+  // Start watching only after the buyer opens a provider, copies the address, or checks manually.
+  const [watching, setWatching] = useState(false)
   const readySent = useRef(false)
 
   const lnAvailable =
@@ -130,7 +136,9 @@ export function OnrampPanel({
     return Number.isFinite(n) && n > 0 ? Math.floor(n) : null
   })()
   const effectiveSats = parsedSats ?? targetSats ?? shortfall?.buySats ?? null
-  const fiatHint = effectiveSats ? shortfallFiatEstimate(effectiveSats, btcRate, currency) : null
+  const shortfallFiat = shortfall ? shortfallFiatEstimate(shortfall.shortfallSats, btcRate, currency) : null
+  const recommendedFiat = shortfall ? shortfallFiatEstimate(shortfall.buySats, btcRate, currency) : null
+  const handoffFiat = effectiveSats ? satsToFiatAmount(effectiveSats, btcRate, currency) : null
 
   useEffect(() => {
     if (network === 'testnet4') setTab('faucet')
@@ -141,18 +149,30 @@ export function OnrampPanel({
     if (targetSats && targetSats > 0) setAmountSats(String(targetSats))
   }, [targetSats])
 
-  // Live deposit watcher: poll the local wallet until spendable covers the due.
   useEffect(() => {
-    if (mode !== 'checkout' || !watching || dueSats <= 0) return
-    if (depositReady({ network, dueSats, spendableSats })) {
-      if (!readySent.current) {
-        readySent.current = true
-        setWatching(false)
-        onReadyToPay?.()
+    if (watchSignal > 0) setWatching(true)
+  }, [watchSignal])
+
+  function beginWatching() {
+    setWatching(true)
+  }
+
+  // Live deposit watcher: poll the local wallet until spendable covers the due (checkout)
+  // or until the buyer stops watching (wallet).
+  useEffect(() => {
+    if (!watching) return
+    if (mode === 'checkout') {
+      if (dueSats <= 0) return
+      if (depositReady({ network, dueSats, spendableSats })) {
+        if (!readySent.current) {
+          readySent.current = true
+          setWatching(false)
+          onReadyToPay?.()
+        }
+        return
       }
-      return
+      readySent.current = false
     }
-    readySent.current = false
     const id = window.setInterval(() => {
       void onRefreshWallet?.()
     }, 5_000)
@@ -170,7 +190,7 @@ export function OnrampPanel({
     setOpening(provider.id)
     try {
       await openExternalUrl(url)
-      if (mode === 'checkout') setWatching(true)
+      beginWatching()
     } catch (e) {
       setError(e instanceof Error ? e.message : 'The provider could not be opened.')
     } finally {
@@ -203,6 +223,8 @@ export function OnrampPanel({
   const title = mode === 'checkout' ? 'Add funds with card / bank' : 'Add funds / Buy crypto'
   const showKycTabs = network === 'mainnet'
   const showFaucet = network === 'testnet4'
+  const showWatching = watching && (mode === 'wallet' || !!shortfall)
+  const showReady = mode === 'checkout' && !shortfall && dueSats > 0
 
   return (
     <section className={`ob-onramp${mode === 'checkout' ? ' is-checkout' : ''}`} aria-label={title}>
@@ -210,12 +232,14 @@ export function OnrampPanel({
       {mode === 'checkout' && shortfall && (
         <div className='ob-onramp-shortfall' role='status'>
           <p>
-            You need <strong>{shortfall.shortfallSats.toLocaleString('en-US')} sats</strong>
+            Short by <strong>{shortfall.shortfallSats.toLocaleString('en-US')} sats</strong>
             {' '}({bitcoinAmount(shortfall.shortfallSats)} BTC)
-            {fiatHint ? <> · about {fiatHint}</> : null} more, including network fee reserve.
+            {shortfallFiat ? <> · about {shortfallFiat}</> : null}.
           </p>
           <p className='ob-onramp-note'>
-            Buy about {shortfall.buySats.toLocaleString('en-US')} sats so a small fee buffer is covered.
+            Recommended buy: <strong>{shortfall.buySats.toLocaleString('en-US')} sats</strong>
+            {recommendedFiat ? <> · about {recommendedFiat}</> : null}
+            {' '}(includes small fee buffer).
           </p>
         </div>
       )}
@@ -246,7 +270,7 @@ export function OnrampPanel({
 
           {receiveMode === 'onchain' && mode === 'checkout' ? (
             <div className='ob-onramp-receive'>
-              <CopyPaymentValue label='Receive address' value={address} button />
+              <CopyPaymentValue label='Receive address' value={address} button onCopied={beginWatching} />
               <PaymentQr
                 value={`bitcoin:${address}${effectiveSats ? `?amount=${bitcoinAmount(effectiveSats)}` : ''}`}
               />
@@ -280,7 +304,7 @@ export function OnrampPanel({
               </div>
               {invoice && (
                 <>
-                  <CopyPaymentValue label='Lightning invoice' value={invoice.invoice} button />
+                  <CopyPaymentValue label='Lightning invoice' value={invoice.invoice} button onCopied={beginWatching} />
                   <PaymentQr value={invoice.uri} label='Lightning invoice QR code' />
                   <p className='ob-onramp-note'>
                     Expires {new Date(invoice.expiresAt * 1000).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })}
@@ -372,7 +396,7 @@ export function OnrampPanel({
             provider={provider}
             address={address}
             invoice={invoice?.invoice ?? null}
-            fiatAmount={effectiveSats ? satsToFiatAmount(effectiveSats, btcRate, currency) : null}
+            fiatAmount={handoffFiat}
             sats={effectiveSats}
             currency={currency}
             onOpen={(p, url) => void openProvider(p, url)}
@@ -385,12 +409,21 @@ export function OnrampPanel({
       {error && <p className='ob-form-error' role='alert'>{error}</p>}
       <p className='ob-onramp-note'>{EXTERNAL_ONRAMP_NOTE}</p>
 
-      {mode === 'checkout' && watching && shortfall && (
+      {showWatching ? (
         <p className='ob-onramp-watching' role='status'>
           Waiting for deposit to arrive… Refreshing your local wallet balance.
         </p>
+      ) : (
+        <div className='ob-onramp-watch-idle'>
+          <p className='ob-onramp-note'>
+            After you buy, this page can watch your wallet for the deposit.
+          </p>
+          <button type='button' className='ob-text-link' onClick={beginWatching}>
+            Check for deposit
+          </button>
+        </div>
       )}
-      {mode === 'checkout' && !shortfall && dueSats > 0 && (
+      {showReady && (
         <p className='ob-onramp-ready' role='status'>
           Funds arrived. You can pay this order from your node wallet.
         </p>
@@ -427,12 +460,16 @@ export function CheckoutOnrampBridge({
   const [open, setOpen] = useState(false)
   if (!shortfall) return null
   const fiat = shortfallFiatEstimate(shortfall.shortfallSats, btcRate, currency)
+  const recommendedFiat = shortfallFiatEstimate(shortfall.buySats, btcRate, currency)
   return (
     <div className='ob-checkout-onramp'>
       <p className='ob-pay-note is-blocking'>
         Short by <strong>{shortfall.shortfallSats.toLocaleString('en-US')} sats</strong>
         {' '}({bitcoinAmount(shortfall.shortfallSats)} BTC)
         {fiat ? <> · about {fiat}</> : null}.
+        {' '}Recommended buy: {shortfall.buySats.toLocaleString('en-US')} sats
+        {recommendedFiat ? <> · about {recommendedFiat}</> : null}
+        {' '}(includes small fee buffer).
       </p>
       {!open ? (
         <button type='button' className='ob-secondary' onClick={() => setOpen(true)}>
