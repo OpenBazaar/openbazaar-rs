@@ -35,9 +35,9 @@ export function StoreDirectory({ onOpen, onFollowChanged }: { onOpen: (storeId: 
     <header className="ob-directory-header">
       <div>
         <h1 id="ob-directory-title">Stores<span aria-label={plural(visible.length)}>{visible.length}</span></h1>
-        <p>Every store your node knows. Open one to browse its goods, or follow it to keep its records.</p>
+        <p>Browse stores on the network. Open one to see its goods, or follow a store you like.</p>
       </div>
-      <button type="button" className="ob-secondary" onClick={() => setAdding(true)}>Follow a store</button>
+      <button type="button" className="ob-secondary" onClick={() => setAdding(true)}>Connect by address</button>
     </header>
     <div className="ob-directory-controls">
       <label className="ob-search ob-directory-search">
@@ -79,7 +79,7 @@ export function StoreDirectory({ onOpen, onFollowChanged }: { onOpen: (storeId: 
 }
 
 function DirectoryEmpty({ empty, following, onClear, onAll, onFollow }: { empty: boolean; following: boolean; onClear: () => void; onAll: () => void; onFollow: () => void }) {
-  if (empty) return <Empty icon="store" title="No stores yet" text="Stores your node knows show up here. Follow one by its key or address to start."><button type="button" className="ob-primary" onClick={onFollow}>Follow a store</button></Empty>;
-  if (following) return <Empty icon="heart" title="You are not following any stores" text="Follow a store to keep its records on your node and find it here."><button type="button" className="ob-secondary" onClick={onAll}>Browse all stores</button><button type="button" className="ob-primary" onClick={onFollow}>Follow a store</button></Empty>;
+  if (empty) return <Empty icon="store" title="No stores yet" text="Stores you discover show up here. Connect by address if someone shared a store link with you."><button type="button" className="ob-primary" onClick={onFollow}>Connect by address</button></Empty>;
+  if (following) return <Empty icon="heart" title="You are not following any stores" text="Follow a store from the directory, or connect with a link someone shared."><button type="button" className="ob-secondary" onClick={onAll}>Browse all stores</button><button type="button" className="ob-primary" onClick={onFollow}>Connect by address</button></Empty>;
   return <Empty icon="search" title="No stores match" text="Try a different search, category, or payment rail."><button type="button" className="ob-primary" onClick={onClear}>Clear filters</button></Empty>;
 }
