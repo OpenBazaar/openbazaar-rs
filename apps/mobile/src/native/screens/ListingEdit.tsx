@@ -8,6 +8,7 @@ import { categoryFieldsOf, signedCategory } from "../../listingFields.ts";
 import { draftListingId } from "../../listingDraft.ts";
 import { CONTENT_TAGS, MAX_LISTING_IMAGES, PRICE_CURRENCIES, deleteDraft, deleteListing, draftOf, fromMinorUnits, saveDraft, saveListing, toMinorUnits, uploadImage, type ListingDraft, type PriceCurrency, type SavedDraft } from "../../seller.ts";
 import { isLocked, passphraseError, unlockWallet } from "../../walletLock.ts";
+import { AvoidKeyboard } from "../keyboard.tsx";
 import { sync } from "../session.ts";
 import { ListingPhoto } from "../ListingPhoto.tsx";
 import { Button, Card, NAVY, Notice, SOFT, ui } from "../ui.tsx";
@@ -213,6 +214,7 @@ export function ListingEdit({ listing, unpublished, onClose }: { listing: Listin
 
   const unit = form.currency === "SAT" ? "sats" : form.currency;
   return (
+    <AvoidKeyboard>
     <ScrollView contentContainerStyle={ui.screen} keyboardShouldPersistTaps="handled">
       <Text style={ui.title}>{listing ? "Edit listing" : "New listing"}</Text>
       {error ? <Notice tone="error" text={error} /> : null}
@@ -365,6 +367,7 @@ export function ListingEdit({ listing, unpublished, onClose }: { listing: Listin
       <Button label="Cancel" kind="plain" disabled={busy} onPress={onClose} />
       {listing?.listingId ? <Button label="Delete listing" kind="danger" disabled={busy} onPress={remove} /> : null}
     </ScrollView>
+    </AvoidKeyboard>
   );
 }
 

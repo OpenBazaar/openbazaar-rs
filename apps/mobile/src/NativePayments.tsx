@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
+  Linking,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -88,6 +89,23 @@ function Action({
       <Text style={s.buttonText}>{label}</Text>
     </Pressable>
   )
+}
+
+async function openBitcoinUri(uri: string) {
+  try {
+    const supported = await Linking.canOpenURL(uri)
+    if (!supported) {
+      Alert.alert('No bitcoin wallet found', 'Install a bitcoin wallet app, or copy the address and amount below.')
+      return
+    }
+    await Linking.openURL(uri)
+  } catch {
+    Alert.alert('Could not open wallet', 'Copy the address and amount below, then paste them into your wallet app.')
+  }
+}
+
+function OpenInWallet({ uri }: { uri: string }) {
+  return <Action label='Open in wallet' onPress={() => void openBitcoinUri(uri)} />
 }
 function Copy({ label, value, help }: { label: string; value: string; help?: string }) {
   const [message, setMessage] = useState('')
@@ -310,6 +328,7 @@ export function NativeWallet({
           ) : address ? (
             <>
               <Qr value={bitcoinUri(address)} />
+              <OpenInWallet uri={bitcoinUri(address)} />
               <Copy label='Receive address' value={address} />
               <Action
                 label={busy ? 'Creating address…' : 'New address'}
@@ -918,6 +937,7 @@ export function NativeOrderPayment({
                 <>
                   <Text style={s.section}>Pay from another wallet</Text>
                   <Qr value={bitcoinUri(payAddress, due)} />
+                  <OpenInWallet uri={bitcoinUri(payAddress, due)} />
                   <Copy label='Payment address' value={payAddress} />
                   <Copy label='Amount in BTC' value={bitcoinAmount(due)} />
                 </>

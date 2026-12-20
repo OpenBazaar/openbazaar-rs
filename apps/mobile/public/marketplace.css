@@ -6734,3 +6734,19 @@ body:has(.ob-sales-detail-dialog[open]) .ob-content { overflow:hidden; }
   font-size: 13px;
   line-height: 1.5;
 }
+
+/* Mobile Safari: keep form controls at >=16px so focus does not auto-zoom. */
+@media (max-width: 767px) {
+  .ob-app :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea),
+  .ob-field :is(input, select, textarea),
+  .ob-search input,
+  .ob-sort select,
+  .ob-bag-controls select,
+  .ob-address-picker select,
+  .ob-advanced-filter-grid select,
+  .ob-settings-page :is(input:not([type="checkbox"]), select, textarea),
+  .ob-currency select,
+  .ob-theme-picker select {
+    font-size: 16px !important;
+  }
+}

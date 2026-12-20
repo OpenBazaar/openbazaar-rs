@@ -1,14 +1,28 @@
 import { useEffect, useRef, useState } from "react";
-import { ScrollView, Text } from "react-native";
+import { Alert, Linking, ScrollView, Text } from "react-native";
 import * as Clipboard from "expo-clipboard";
 
 import { bitcoinUri, newWalletAddress } from "../../nodeWallet.ts";
 import { Qr } from "../../NativePayments.tsx";
 import { collectionValue } from "../../homeNode/replica.ts";
+import { AvoidKeyboard } from "../keyboard.tsx";
 import { sync, useSession } from "../session.ts";
 import { Button, Card, formatBtc, Notice, Row, ui } from "../ui.tsx";
 
 type WalletDoc = { network?: string; balance?: Record<string, number>; receiveAddress?: string; lastSync?: number | null; syncError?: string | null };
+
+async function openBitcoinUri(uri: string) {
+  try {
+    const supported = await Linking.canOpenURL(uri);
+    if (!supported) {
+      Alert.alert("No bitcoin wallet found", "Install a bitcoin wallet app, or copy the address below.");
+      return;
+    }
+    await Linking.openURL(uri);
+  } catch {
+    Alert.alert("Could not open wallet", "Copy the address below, then paste it into your wallet app.");
+  }
+}
 
 export function WalletScreen() {
   const session = useSession();
@@ -25,6 +39,7 @@ export function WalletScreen() {
   }, [address]);
   const balance = wallet?.balance ?? {};
   return (
+    <AvoidKeyboard>
     <ScrollView contentContainerStyle={ui.screen}>
       <Text style={ui.title}>Wallet</Text>
       {wallet?.network === "testnet4" ? <Notice text="Testnet4: test coins with no value." /> : null}
@@ -41,6 +56,7 @@ export function WalletScreen() {
       {address ? (
         <Card title="Receive">
           <Qr value={bitcoinUri(address)} />
+          <Button label="Open in wallet" kind="plain" onPress={() => void openBitcoinUri(bitcoinUri(address))} />
           <Text selectable style={ui.subtitle}>
             {address}
           </Text>
@@ -65,5 +81,6 @@ export function WalletScreen() {
       ) : null}
       <Text style={ui.muted}>Paying from this phone always asks for your wallet passphrase. A paired phone alone cannot spend.</Text>
     </ScrollView>
+    </AvoidKeyboard>
   );
 }

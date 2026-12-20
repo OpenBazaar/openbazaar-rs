@@ -123,6 +123,17 @@ async function startTorFor(pairing: Pairing) {
   }, 1000);
 }
 
+/** Re-check Tor readiness and sync when the app returns from background or the user taps Retry. */
+export async function retryConnection(): Promise<void> {
+  const pairing = state.pairing;
+  if (!pairing || state.status !== "paired") return;
+  set({ lastError: null });
+  const ready = torStatus().state === "ready";
+  if (ready !== state.torReady) set({ torReady: ready });
+  if (!ready) await startTorFor(pairing);
+  await sync();
+}
+
 async function updatePairing(next: Pairing) {
   await savePairing(next);
   if (client) client.link = next.link;
