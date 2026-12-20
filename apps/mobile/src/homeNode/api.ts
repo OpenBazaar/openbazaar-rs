@@ -163,18 +163,29 @@ function shellInvoke(): Invoke | null {
   return typeof internals?.invoke === "function" ? internals.invoke : null;
 }
 
+/** Tauri rejects with a plain string; turn that into an Error so callers see the real message. */
+async function invokeShell<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  const invoke = shellInvoke();
+  if (!invoke) throw new Error("Only the desktop app can run this action.");
+  try {
+    return (await invoke(command, args)) as T;
+  } catch (err) {
+    if (err instanceof Error) throw err;
+    throw new Error(typeof err === "string" && err ? err : "The desktop shell refused that action.");
+  }
+}
+
 export function canRunAsHomeNode(): boolean {
   return shellInvoke() !== null;
 }
 
 export async function homeNodeMode(): Promise<boolean> {
-  return (await shellInvoke()?.("home_node_mode")) === true;
+  if (!shellInvoke()) return false;
+  return (await invokeShell<unknown>("home_node_mode")) === true;
 }
 
 export async function setHomeNodeMode(on: boolean): Promise<boolean> {
-  const invoke = shellInvoke();
-  if (!invoke) throw new Error("Only the desktop app can run as a home node.");
-  return (await invoke("set_home_node_mode", { on })) === true;
+  return (await invokeShell<unknown>("set_home_node_mode", { on })) === true;
 }
 
 export type DesktopBitcoin = {
@@ -197,21 +208,16 @@ function parseDesktopBitcoin(value: unknown): DesktopBitcoin {
 }
 
 export async function desktopBitcoin(): Promise<DesktopBitcoin | null> {
-  const invoke = shellInvoke();
-  if (!invoke) return null;
-  return parseDesktopBitcoin(await invoke("desktop_bitcoin"));
+  if (!shellInvoke()) return null;
+  return parseDesktopBitcoin(await invokeShell("desktop_bitcoin"));
 }
 
 export async function setDesktopNetwork(network: "mainnet" | "testnet4"): Promise<DesktopBitcoin> {
-  const invoke = shellInvoke();
-  if (!invoke) throw new Error("Only the desktop app can change the Bitcoin network.");
-  return parseDesktopBitcoin(await invoke("set_desktop_network", { network }));
+  return parseDesktopBitcoin(await invokeShell("set_desktop_network", { network }));
 }
 
 export async function setDesktopEsplora(urls: string): Promise<DesktopBitcoin> {
-  const invoke = shellInvoke();
-  if (!invoke) throw new Error("Only the desktop app can change the chain servers.");
-  return parseDesktopBitcoin(await invoke("set_desktop_esplora", { urls }));
+  return parseDesktopBitcoin(await invokeShell("set_desktop_esplora", { urls }));
 }
 
 /** "5gyx6c…ttfad.onion" */

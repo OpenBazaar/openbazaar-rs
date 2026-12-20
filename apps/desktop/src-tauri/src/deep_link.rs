@@ -58,9 +58,10 @@ mod tests {
         assert!(is_store_deep_link(&format!("openbazaar://store/{id}/listing/mug")));
         assert!(!is_store_deep_link("openbazaar://pair?v=2&s=abc"));
         assert!(!is_store_deep_link("https://shop.openbazaar.org/store/x"));
+        let link = format!("openbazaar://store/{id}");
         assert_eq!(
-            from_args(["openbazaar-desktop", format!("openbazaar://store/{id}")]),
-            Some(format!("openbazaar://store/{id}"))
+            from_args(["openbazaar-desktop", link.as_str()]),
+            Some(link.clone())
         );
     }
 }

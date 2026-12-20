@@ -116,16 +116,24 @@ export function NostrPublishing() {
         <h2 id="ob-nostr-heading">Nostr Publishing (NIP-99)</h2>
         <p>Optionally publish your signed listings as Nostr classified events so Nostr clients can discover them. Off by default.</p>
       </header>
-      <label className="ob-setting-switch">
-        <input
-          type="checkbox"
-          role="switch"
-          checked={status.enabled}
-          disabled={submit.busy}
-          onChange={e => void toggle(e.target.checked)}
-        />
-        <span>Publish listings to Nostr</span>
-      </label>
+      <div className="ob-setting-row">
+        <div>
+          <strong>Publish listings to Nostr</strong>
+          <span>Off by default. When on, signed listings are published as NIP-99 events.</span>
+        </div>
+        <label className="ob-setting-switch">
+          <span className="ob-sr-only">Publish listings to Nostr</span>
+          <input
+            type="checkbox"
+            role="switch"
+            aria-label="Publish listings to Nostr"
+            checked={status.enabled}
+            disabled={submit.busy}
+            onChange={e => void toggle(e.target.checked)}
+          />
+          <span aria-hidden="true" />
+        </label>
+      </div>
       {status.npub && <p className="ob-meta">npub: <code>{status.npub}</code></p>}
       <label className="ob-field ob-field-wide">
         <span>Relays (one per line)</span>

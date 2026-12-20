@@ -1,4 +1,7 @@
 import { test, expect, type Page } from '@playwright/test'
+import { mkdirSync } from 'node:fs'
+import path from 'node:path'
+import { setupMockUpdater } from './updater-mock'
 
 function settingsToggle(page: Page) {
   return page.getByRole('complementary', { name: 'Main navigation', exact: true }).getByRole('button', { name: 'Settings', exact: true })
@@ -179,4 +182,121 @@ test('Settings keeps Bitcoin, Lightning, Zcash, and Monero on a mainnet node', a
   await expect(settings.getByRole('button', { name: 'Lightning', exact: true })).toBeVisible()
   await expect(settings.getByRole('button', { name: 'Zcash', exact: true })).toBeVisible()
   await expect(settings.getByRole('button', { name: 'Monero', exact: true })).toBeVisible()
+})
+
+
+test('desktop Bitcoin settings can switch Mainnet to Testnet4', async ({ page }) => {
+  await setupMockUpdater(page)
+  const network = await (await page.request.get('/network')).json()
+  let current = 'mainnet'
+  await page.route('**/network', route => route.fulfill({ json: { ...network, network: current } }))
+  await page.goto('/')
+  await settingsToggle(page).click()
+  await page.getByRole('navigation', { name: 'Settings', exact: true }).getByRole('button', { name: 'Bitcoin', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Bitcoin', exact: true })).toBeVisible()
+  const select = page.getByLabel('Bitcoin network', { exact: true })
+  await expect(select).toHaveValue('mainnet')
+  current = 'testnet4'
+  await select.selectOption('testnet4')
+  await expect(page.getByRole('status').filter({ hasText: 'Switching network' })).toBeVisible()
+  await expect.poll(async () => {
+    return page.evaluate(() => {
+      const shell = (window as unknown as { __MOCK_SHELL__?: { getCalls: () => { command: string; args?: { network?: string } }[] } }).__MOCK_SHELL__
+      return (shell?.getCalls() ?? [])
+        .filter(call => call.command === 'set_desktop_network')
+        .map(call => call.args?.network)
+    })
+  }).toEqual(['testnet4'])
+  await expect(select).toHaveValue('testnet4')
+  await expect(page.getByRole('alert')).toHaveCount(0)
+})
+
+test('every Settings tab is spaced cleanly in dark mode', async ({ page }) => {
+  await setupMockUpdater(page, { stage: 'available' })
+  const network = await (await page.request.get('/network')).json()
+  await page.route('**/network', route => route.fulfill({ json: { ...network, network: 'mainnet' } }))
+  await page.route('**/store/profile', route =>
+    route.fulfill({
+      json: {
+        role: 'seller',
+        storeKey: 'c'.repeat(64),
+        name: 'Brook and Pine',
+        setUp: true,
+        handle: 'brook',
+        location: 'US',
+        about: '',
+      },
+    }),
+  )
+  await page.addInitScript(() => {
+    try { localStorage.setItem('ob-theme', 'dark') } catch {}
+    document.documentElement.dataset.obTheme = 'dark'
+  })
+  await page.setViewportSize({ width: 1440, height: 1100 })
+  await page.goto('/')
+  await page.getByLabel('Appearance', { exact: true }).selectOption('dark')
+  await expect(page.locator('html')).toHaveAttribute('data-ob-theme', 'dark')
+  const outDir = path.join('test-results', 'settings-tabs')
+  mkdirSync(outDir, { recursive: true })
+
+  const tabs = [
+    'Content filters',
+    'Addresses',
+    'Store labels',
+    'Home node',
+    'Browsers',
+    'Bitcoin',
+    'Lightning',
+    'Zcash',
+    'Monero',
+    'Tor',
+    'App updates',
+    'Followed stores',
+    'Store settings',
+  ] as const
+
+  for (const tab of tabs) {
+    await settingsToggle(page).click()
+    const nav = page.getByRole('navigation', { name: 'Settings', exact: true })
+    const item = nav.getByRole('button', { name: tab, exact: true })
+    await expect(item).toBeVisible()
+    await item.click()
+    await expect(page.locator('h1').first()).toBeVisible()
+    const shot = path.join(outDir, `${tab.toLowerCase().replace(/\s+/g, '-')}.png`)
+    await page.locator('#ob-content').screenshot({ path: shot })
+
+    const metrics = await page.evaluate(() => {
+      const cards = [...document.querySelectorAll('.ob-settings-card, .ob-store-section, .ob-update-card, .ob-address-card')]
+      const selects = [...document.querySelectorAll('.ob-settings-page select, .ob-store-section select')]
+      const alerts = [...document.querySelectorAll('.ob-settings-page .ob-form-error, .ob-settings-notice, .ob-settings-status, .ob-inline-notice')]
+      const cardPads = cards.map(card => {
+        const style = getComputedStyle(card)
+        return {
+          padTop: parseFloat(style.paddingTop),
+          padLeft: parseFloat(style.paddingLeft),
+          radius: parseFloat(style.borderRadius),
+        }
+      })
+      const selectHeights = selects.map(el => (el as HTMLElement).getBoundingClientRect().height)
+      const alertPads = alerts.map(el => {
+        const style = getComputedStyle(el)
+        return { padTop: parseFloat(style.paddingTop), padLeft: parseFloat(style.paddingLeft) }
+      })
+      return { cardPads, selectHeights, alertPads, overflow: document.documentElement.scrollWidth > innerWidth + 1 }
+    })
+    expect(metrics.overflow, `${tab} should not overflow horizontally`).toBeFalsy()
+    for (const pad of metrics.cardPads) {
+      expect(pad.padTop, `${tab} card padding`).toBeGreaterThanOrEqual(18)
+      expect(pad.padLeft, `${tab} card padding`).toBeGreaterThanOrEqual(18)
+      expect(pad.radius, `${tab} card radius`).toBeGreaterThanOrEqual(8)
+    }
+    for (const height of metrics.selectHeights) {
+      expect(height, `${tab} select height`).toBeGreaterThanOrEqual(36)
+      expect(height, `${tab} select height`).toBeLessThanOrEqual(52)
+    }
+    for (const pad of metrics.alertPads) {
+      expect(pad.padTop, `${tab} alert padding`).toBeGreaterThanOrEqual(10)
+      expect(pad.padLeft, `${tab} alert padding`).toBeGreaterThanOrEqual(12)
+    }
+  }
 })

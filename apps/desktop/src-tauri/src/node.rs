@@ -243,7 +243,12 @@ impl Sidecar {
         // past here belongs in this launch's error message.
         let log_from = fs::metadata(&log_path).map(|meta| meta.len()).unwrap_or(0);
         let port = match port {
-            Some(port) => port,
+            Some(port) => {
+                // Keep the same origin across network switches so the shop
+                // webview does not need a new URL; remember it for cold starts.
+                let _ = fs::write(data_dir.join("node.port"), port.to_string());
+                port
+            }
             None => node_port(&data_dir).map_err(|err| format!("No free loopback port: {err}"))?,
         };
         let binary = sidecar_path().map_err(|err| format!("Could not find ob-node: {err}"))?;
@@ -285,9 +290,35 @@ impl Sidecar {
         Ok(sidecar)
     }
 
+    /// Stop the node: close stdin so it can exit cleanly, wait briefly, then kill.
+    /// Also waits until the loopback port is free so a restart can bind it.
     pub fn stop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        drop(self.child.stdin.take());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
+                _ => {
+                    let _ = self.child.kill();
+                    let _ = self.child.wait();
+                    break;
+                }
+            }
+        }
+        wait_until_port_free(self.port, Duration::from_secs(2));
+    }
+}
+
+/// Poll until nothing is listening on `port`, or until `budget` elapses.
+fn wait_until_port_free(port: u16, budget: Duration) {
+    let deadline = Instant::now() + budget;
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    while Instant::now() < deadline {
+        if TcpStream::connect_timeout(&addr, Duration::from_millis(50)).is_err() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(40));
     }
 }
 
@@ -840,6 +871,39 @@ mod tests {
             assert!(set_esplora(&dir, "ftp://example").is_err());
             set_esplora(&dir, "").unwrap();
             assert!(saved_esplora(&dir).is_none());
+            fs::remove_dir_all(dir).unwrap();
+        });
+    }
+
+    #[test]
+    fn switching_networks_rewrites_the_file_and_isolates_sidecar_args() {
+        with_ob_network(None, || {
+            let dir = temp_dir("network-switch");
+            set_network(&dir, "mainnet").unwrap();
+            let mainnet = sidecar_args(19001, &dir, false, None);
+            assert!(has_flag(&mainnet, "--network", "mainnet"), "{mainnet:?}");
+            assert!(
+                !mainnet.iter().any(|arg| arg == "--lightning"),
+                "mainnet must not enable lightning by default: {mainnet:?}"
+            );
+
+            set_network(&dir, "testnet4").unwrap();
+            assert_eq!(
+                fs::read_to_string(dir.join("network")).unwrap().trim(),
+                "testnet4"
+            );
+            let testnet = sidecar_args(19001, &dir, false, None);
+            assert!(has_flag(&testnet, "--network", "testnet4"), "{testnet:?}");
+            assert!(
+                testnet.iter().any(|arg| arg == "--lightning"),
+                "testnet4 keeps lightning on: {testnet:?}"
+            );
+            // Same loopback port across switches keeps the shop origin stable.
+            assert_eq!(mainnet.get(1).map(String::as_str), Some("19001"));
+            assert_eq!(testnet.get(1).map(String::as_str), Some("19001"));
+
+            set_network(&dir, "mainnet").unwrap();
+            assert_eq!(resolve_network(&dir), "mainnet");
             fs::remove_dir_all(dir).unwrap();
         });
     }

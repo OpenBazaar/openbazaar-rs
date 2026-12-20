@@ -110,6 +110,34 @@ export async function setupMockUpdater(page: Page, initial: Partial<UpdateStatus
           // Desktop shell handoff for on-ramp providers (system browser).
           return null
         }
+        case 'desktop_bitcoin': {
+          return {
+            network: 'mainnet',
+            savedNetwork: 'mainnet',
+            envOverride: false,
+            esplora: null
+          }
+        }
+        case 'set_desktop_network': {
+          const network = args?.network === 'testnet4' ? 'testnet4' : 'mainnet'
+          // Mimic a short sidecar restart so the UI can show "Switching…".
+          await new Promise(resolve => setTimeout(resolve, 250))
+          return {
+            network,
+            savedNetwork: network,
+            envOverride: false,
+            esplora: null
+          }
+        }
+        case 'set_desktop_esplora': {
+          const urls = typeof args?.urls === 'string' && args.urls.trim() ? args.urls.trim() : null
+          return {
+            network: 'mainnet',
+            savedNetwork: 'mainnet',
+            envOverride: false,
+            esplora: urls
+          }
+        }
         case 'plugin:event|listen': {
           const handlerId = args?.handler as number
           return handlerId
