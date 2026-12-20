@@ -44,6 +44,23 @@ function usePairingLink(): string | null {
   return link && /^openbazaar:\/\/pair\?/i.test(link) ? link : null;
 }
 
+/** Deliver `openbazaar://store/...` links into the embedded shop once it mounts. */
+function useStoreDeepLink() {
+  useEffect(() => {
+    const deliver = (url: string | null) => {
+      if (!url || !/^openbazaar:\/\/store\//i.test(url)) return;
+      const w = globalThis as typeof globalThis & { __obDeepLink?: (u: string) => void };
+      if (typeof w.__obDeepLink === "function") w.__obDeepLink(url);
+      else {
+        (w as { __obPendingDeepLink?: string }).__obPendingDeepLink = url;
+      }
+    };
+    void Linking.getInitialURL().then(deliver);
+    const subscription = Linking.addEventListener("url", ({ url }) => deliver(url));
+    return () => subscription.remove();
+  }, []);
+}
+
 /** Sync on open, on every return to the foreground, and every two minutes while open. */
 function useSyncWhileOpen(paired: boolean) {
   useEffect(() => {
@@ -89,6 +106,7 @@ export function HomeNodeApp({ Market }: { Market: ComponentType<{ withoutNode?: 
   const compactTabs = width < 390;
   const { locked, unlock } = useAppLock(session.status === "loading" ? null : session.status === "paired");
   const link = usePairingLink();
+  useStoreDeepLink();
   const [tab, setTab] = useState<Tab>("shop");
   const [unpairedMode, setUnpairedMode] = useState<"pair" | "buyer-light" | "browse">("pair");
   useEffect(() => void boot(), []);

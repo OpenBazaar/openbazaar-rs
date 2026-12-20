@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/protocol",
     "crates/node",
+    "crates/gateway",
     "crates/pay",
     "crates/tormail",
     "crates/escrow",

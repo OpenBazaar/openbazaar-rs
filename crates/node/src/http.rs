@@ -228,6 +228,7 @@ fn route(node: &Node, request: &Request<'_>, client: Client, origin: Option<&str
     }
     let modules = [
         crate::store_http::response,
+        crate::nostr_http::response,
         crate::sales_http::response,
         crate::commerce_http::response,
         crate::reviews_http::response,
