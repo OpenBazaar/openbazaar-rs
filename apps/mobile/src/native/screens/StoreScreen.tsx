@@ -7,6 +7,7 @@ import { purchaseTerms, type AvailabilityDraft } from "../../commerceDraft.ts";
 import { couponDraft, type CouponForm } from "../../couponDraft.ts";
 import { bulkEditListings, displayNameError, fetchCoupons, saveCoupon, fetchDrafts, updateProfile, type SavedDraft, type StoreCoupon } from "../../seller.ts";
 import { isLocked, passphraseError, unlockWallet } from "../../walletLock.ts";
+import { AvoidKeyboard } from "../keyboard.tsx";
 import { ListingPhoto } from "../ListingPhoto.tsx";
 import { dismissRefused, queueEdit, sync, useSession } from "../session.ts";
 import { Button, Card, formatBtc, LINE, MUTED, NAVY, Notice, Row, SOFT, ui } from "../ui.tsx";
@@ -270,7 +271,8 @@ export function StoreScreen({ onRefresh }: { onRefresh: () => void }) {
     return <ListingEdit listing={published} unpublished={unpublished} onClose={() => setEditing(null)} />;
   }
   return (
-    <ScrollView contentContainerStyle={ui.screen}>
+    <AvoidKeyboard>
+    <ScrollView contentContainerStyle={ui.screen} keyboardShouldPersistTaps="handled">
       <Text style={ui.title}>{own?.name || catalog?.store.name || "Your store"}</Text>
       {session.lastError ? <Notice tone="error" text={session.lastError} /> : null}
       {error ? <Notice tone="error" text={error} /> : null}
@@ -331,6 +333,7 @@ export function StoreScreen({ onRefresh }: { onRefresh: () => void }) {
       ) : null}
       <Button label={session.syncing ? "Syncing…" : "Sync now"} kind="plain" busy={session.syncing} onPress={onRefresh} />
     </ScrollView>
+    </AvoidKeyboard>
   );
 }
 

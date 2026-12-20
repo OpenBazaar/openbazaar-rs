@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
+  BackHandler,
+  FlatList,
   Image,
+  KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
@@ -10,7 +13,6 @@ import {
   useWindowDimensions,
   View,
   type PressableStateCallbackType,
-  type TextStyle,
   type ViewStyle,
 } from "react-native";
 
@@ -48,12 +50,13 @@ import { ListingPhoto } from "./src/native/ListingPhoto";
 import { filterListings } from "./src/search";
 import { CATEGORY_NAMES, categoryLabel, topCategory } from "./src/listingFields";
 import { CONTENT_TAGS, parseKeywords, safetyVerdict, toggleHidden, visibleListings, type SafetySettings } from "./src/safety/filter";
-import { readSafety, writeSafety } from "./src/safety/storage";
+import { loadSafety, readSafety, writeSafety } from "./src/safety/storage";
 
-import { NativeNetworkBadge, NativeOrderPayment, NativeWallet } from "./src/NativePayments";
+import { NativeNetworkBadge, NativeOrderPayment } from "./src/NativePayments";
 import { orderPollingDone, ordersSettled } from "./src/orderState";
 import { NodePaymentsProvider } from "./src/marketplace/NodePayments";
 import { HomeNodeApp } from "./src/native/HomeNodeApp";
+import { readJsonPref, readPref, writeJsonPref, writePref } from "./src/native/prefs";
 import { fetchPublicCatalog, NOT_A_STORE, storeBase } from "./src/directStore";
 
 type SortKey = "relevance" | "price-asc" | "price-desc" | "newest";
@@ -71,12 +74,16 @@ type Route =
   | { name: "cart" }
   | { name: "saved" }
   | { name: "addresses" }
-  | { name: "wallet" }
   | { name: "orders" }
   | { name: "order"; id: string }
   | { name: "checkout" }
   | { name: "done"; receipt: CheckoutReceipt }
   | { name: "safety" };
+
+const CART_KEY = "ob-shop-cart";
+const SAVED_KEY = "ob-shop-saved";
+const CURRENCY_KEY = "ob-shop-currency";
+const VIEW_KEY = "ob-shop-view";
 
 const NAVY = "#0b1724";
 const BLUE = "#0e6da5";
@@ -120,27 +127,34 @@ function priceLabel(sats: number, rates: RateTable, currency: CurrencyCode): str
   return fiat ? `${formatBtc(sats)} (${fiat})` : formatBtc(sats);
 }
 
-function readJson<T>(key: string, fallback: T): T {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : fallback;
-  } catch {
-    return fallback;
-  }
+function parseCurrency(raw: string | null): CurrencyCode {
+  return CURRENCIES.includes(raw as CurrencyCode) ? (raw as CurrencyCode) : "USD";
 }
 
-function writeJson(key: string, value: unknown) {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // The page still keeps the value for this visit.
-  }
+function parseCart(raw: unknown): CartLine[] {
+  return Array.isArray(raw)
+    ? raw.filter((line): line is CartLine => !!line && typeof line === "object" && typeof (line as CartLine).hash === "string" && Number.isInteger((line as CartLine).quantity) && (line as CartLine).quantity > 0 && (line as CartLine).quantity <= 99)
+    : [];
 }
 
-function readCurrency(): CurrencyCode {
-  if (typeof localStorage === "undefined") return "USD";
-  const saved = localStorage.getItem("ob-shop-currency");
-  return CURRENCIES.includes(saved as CurrencyCode) ? (saved as CurrencyCode) : "USD";
+function parseSaved(raw: unknown): string[] {
+  return Array.isArray(raw) ? raw.filter((item): item is string => typeof item === "string") : [];
+}
+
+function AvoidForm({ children }: { children: ReactNode }) {
+  return (
+    <KeyboardAvoidingView style={styles.fill} behavior={Platform.OS === "ios" ? "padding" : undefined} keyboardVerticalOffset={Platform.OS === "ios" ? 12 : 0}>
+      {children}
+    </KeyboardAvoidingView>
+  );
+}
+
+function BackLink({ label = "Back", onPress }: { label?: string; onPress: () => void }) {
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} hitSlop={8} style={styles.backButton}>
+      <Text style={styles.backButtonLabel}>← {label}</Text>
+    </Pressable>
+  );
 }
 
 function blankAddress(): AddressInput {
@@ -160,7 +174,15 @@ export default function App() {
   return <HomeNodeApp Market={ShopApp} />;
 }
 
-function ShopApp({ withoutNode = false }: { withoutNode?: boolean }) {
+function ShopApp({
+  withoutNode = false,
+  onOpenWallet,
+  onOpenOrders,
+}: {
+  withoutNode?: boolean;
+  onOpenWallet?: () => void;
+  onOpenOrders?: () => void;
+}) {
   const { width } = useWindowDimensions();
   const compact = width < 860;
   const [catalog, setCatalog] = useState<ShopCatalog | null>(null);
@@ -169,25 +191,70 @@ function ShopApp({ withoutNode = false }: { withoutNode?: boolean }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [rates, setRates] = useState<RateTable>({});
-  const [currency, setCurrency] = useState<CurrencyCode>(readCurrency);
+  const [currency, setCurrency] = useState<CurrencyCode>("USD");
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
   const [sort, setSort] = useState<SortKey>("relevance");
-  const [view, setView] = useState<"grid" | "list">(
-    () => (typeof localStorage !== "undefined" && localStorage.getItem("ob-shop-view") === "list" ? "list" : "grid"),
-  );
-  const [cart, setCart] = useState<CartLine[]>(() =>
-    typeof localStorage === "undefined" ? [] : readJson<CartLine[]>("ob-shop-cart", []),
-  );
-  const [saved, setSaved] = useState<string[]>(() =>
-    typeof localStorage === "undefined" ? [] : readJson<string[]>("ob-shop-saved", []),
-  );
-  const [route, setRoute] = useState<Route>({ name: "shop" });
+  const [view, setView] = useState<"grid" | "list">("grid");
+  const [cart, setCart] = useState<CartLine[]>([]);
+  const [saved, setSaved] = useState<string[]>([]);
+  const [stack, setStack] = useState<Route[]>([{ name: "shop" }]);
+  const route = stack[stack.length - 1] ?? { name: "shop" };
   const [menu, setMenu] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [safety, setSafety] = useState<SafetySettings>(readSafety);
   const [revealed, setRevealed] = useState<string[]>([]);
   const [labelers, setLabelerState] = useState<LabelerState | null>(null);
+  const [prefsReady, setPrefsReady] = useState(false);
+
+  const pushRoute = useCallback((next: Route) => {
+    setMenu(false);
+    setStack((prev) => [...prev, next]);
+  }, []);
+  const replaceStack = useCallback((next: Route) => {
+    setMenu(false);
+    setStack([next]);
+  }, []);
+  const popRoute = useCallback(() => {
+    setMenu(false);
+    setStack((prev) => (prev.length > 1 ? prev.slice(0, -1) : prev));
+  }, []);
+
+  useEffect(() => {
+    let stop = false;
+    void (async () => {
+      const [cartRaw, savedRaw, currencyRaw, viewRaw, nextSafety] = await Promise.all([
+        readJsonPref<unknown>(CART_KEY, []),
+        readJsonPref<unknown>(SAVED_KEY, []),
+        readPref(CURRENCY_KEY),
+        readPref(VIEW_KEY),
+        loadSafety(),
+      ]);
+      if (stop) return;
+      setCart(parseCart(cartRaw));
+      setSaved(parseSaved(savedRaw));
+      setCurrency(parseCurrency(currencyRaw));
+      setView(viewRaw === "list" ? "list" : "grid");
+      setSafety(nextSafety);
+      setPrefsReady(true);
+    })();
+    return () => {
+      stop = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (Platform.OS !== "android") return;
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (stack.length > 1) {
+        popRoute();
+        return true;
+      }
+      return false;
+    });
+    return () => sub.remove();
+  }, [stack.length, popRoute]);
+
   useEffect(() => {
     void fetchLabelers().then(setLabelerState, () => setLabelerState(null));
   }, []);
@@ -284,21 +351,17 @@ function ShopApp({ withoutNode = false }: { withoutNode?: boolean }) {
 
   const onCurrency = (next: CurrencyCode) => {
     setCurrency(next);
-    try {
-      localStorage.setItem("ob-shop-currency", next);
-    } catch {
-      // kept in the page
-    }
+    void writePref(CURRENCY_KEY, next);
   };
 
   const rememberCart = (next: CartLine[]) => {
     setCart(next);
-    writeJson("ob-shop-cart", next);
+    void writeJsonPref(CART_KEY, next);
   };
 
   const rememberSaved = (next: string[]) => {
     setSaved(next);
-    writeJson("ob-shop-saved", next);
+    void writeJsonPref(SAVED_KEY, next);
   };
 
   const listingByHash = useCallback(
@@ -317,13 +380,11 @@ function ShopApp({ withoutNode = false }: { withoutNode?: boolean }) {
     rememberCart(next);
   };
 
-  const goShop = () => {
-    setMenu(false);
-    setRoute({ name: "shop" });
-  };
+  const goShop = () => replaceStack({ name: "shop" });
+  const canGoBack = stack.length > 1;
 
   let body: ReactNode = null;
-  if (loading) {
+  if (!prefsReady || loading) {
     body = <Text style={styles.status}>Loading the shop</Text>;
   } else if (loadError || !catalog) {
     body = (
@@ -363,14 +424,10 @@ function ShopApp({ withoutNode = false }: { withoutNode?: boolean }) {
         onSort={setSort}
         onView={(next) => {
           setView(next);
-          try {
-            localStorage.setItem("ob-shop-view", next);
-          } catch {
-            // kept in the page
-          }
+          void writePref(VIEW_KEY, next);
         }}
         onOpenFilters={setFiltersOpen}
-        onOpen={(hash) => setRoute({ name: "detail", hash })}
+        onOpen={(hash) => pushRoute({ name: "detail", hash })}
         onToggleSave={(hash) => rememberSaved(saved.includes(hash) ? saved.filter((item) => item !== hash) : [...saved, hash])}
         onClearQuery={() => setQuery("")}
         coverReason={(listing) => {
@@ -386,6 +443,7 @@ function ShopApp({ withoutNode = false }: { withoutNode?: boolean }) {
     const verdict = listing ? safetyVerdict(listing, catalog.store.contentRating, safety, labels) : null;
     body = listing && verdict && verdict.action !== "show" && !revealed.includes(listing.hash) ? (
       <View style={styles.sheetPad}>
+        {canGoBack ? <BackLink onPress={popRoute} /> : null}
         <Text style={styles.pageTitle}>This listing is hidden on this device.</Text>
         <Text style={styles.body}>{verdict.reason} You can change this in Content filters.</Text>
         <Button label="Show it anyway" onPress={() => setRevealed([...revealed, listing.hash])} />
@@ -397,13 +455,14 @@ function ShopApp({ withoutNode = false }: { withoutNode?: boolean }) {
         rates={rates}
         currency={currency}
         saved={saved.includes(listing.hash)}
+        onBack={canGoBack ? popRoute : goShop}
         onToggleSave={() =>
           rememberSaved(saved.includes(listing.hash) ? saved.filter((item) => item !== listing.hash) : [...saved, listing.hash])
         }
         onAdd={(quantity) => addToCart(listing.hash, quantity)}
         onBuy={(quantity) => {
           addToCart(listing.hash, quantity);
-          setRoute({ name: "checkout" });
+          pushRoute({ name: "checkout" });
         }}
         onHide={(kind) => {
           rememberSafety(
@@ -424,6 +483,7 @@ function ShopApp({ withoutNode = false }: { withoutNode?: boolean }) {
         lines={cart}
         rates={rates}
         currency={currency}
+        onBack={canGoBack ? popRoute : goShop}
         onChange={(hash, quantity) =>
           rememberCart(quantity < 1 ? cart.filter((line) => line.hash !== hash) : cart.map((line) => (line.hash === hash ? { ...line, quantity } : line)))
         }
@@ -432,15 +492,15 @@ function ShopApp({ withoutNode = false }: { withoutNode?: boolean }) {
           rememberCart(cart.filter((line) => line.hash !== hash));
         }}
         onRemovePackage={(seller) => rememberCart(cart.filter((line) => listingByHash(line.hash)?.seller !== seller))}
-        onCheckout={() => setRoute({ name: "checkout" })}
+        onCheckout={() => pushRoute({ name: "checkout" })}
       />
     );
   } else if (route.name === "checkout" && direct) {
     body = (
       <View style={styles.sheetPad}>
+        <BackLink label="Back to the bag" onPress={canGoBack ? popRoute : () => replaceStack({ name: "cart" })} />
         <Text style={styles.pageTitle}>Paying needs your home node</Text>
         <Text style={styles.body}>Your bag stays on this phone. Paying needs the home node. This phone does not hold coins and does not pay the seller.</Text>
-        <TextButton label="Back to the bag" onPress={() => setRoute({ name: "cart" })} />
       </View>
     );
   } else if (route.name === "checkout") {
@@ -450,32 +510,62 @@ function ShopApp({ withoutNode = false }: { withoutNode?: boolean }) {
         lines={cart}
         rates={rates}
         currency={currency}
+        onBack={canGoBack ? popRoute : () => replaceStack({ name: "cart" })}
         onOffline={() => {
           setCatalog(null);
           setLoadError(OFFLINE_MESSAGE);
-          setRoute({ name: "shop" });
+          replaceStack({ name: "shop" });
         }}
         onDone={(receipt, bought) => {
           rememberCart(cart.filter((line) => !bought.includes(line.hash)));
-          setRoute({ name: "done", receipt });
+          pushRoute({ name: "done", receipt });
         }}
       />
     );
   } else if (route.name === "done") {
-    body = <Confirmation receipt={route.receipt} rates={rates} currency={currency} onOrders={() => setRoute({ name: "orders" })} onShop={goShop} />;
+    body = (
+      <Confirmation
+        receipt={route.receipt}
+        rates={rates}
+        currency={currency}
+        onOrders={() => {
+          if (onOpenOrders) onOpenOrders();
+          else replaceStack({ name: "orders" });
+        }}
+        onShop={goShop}
+      />
+    );
   } else if (route.name === "safety") {
-    body = <SafetyScreen settings={safety} onChange={rememberSafety} labelers={labelers} onLabelers={setLabelerState} />;
-  } else if (route.name === "wallet") {
-    body = <NativeWallet rates={rates} currency={currency}/>;
+    body = (
+      <AvoidForm>
+        <SafetyScreen settings={safety} onChange={rememberSafety} labelers={labelers} onLabelers={setLabelerState} onBack={canGoBack ? popRoute : goShop} />
+      </AvoidForm>
+    );
   } else if (route.name === "addresses") {
-    body = <Addresses onOffline={() => { setCatalog(null); setLoadError(OFFLINE_MESSAGE); setRoute({ name: "shop" }); }} />;
+    body = (
+      <AvoidForm>
+        <Addresses
+          onBack={canGoBack ? popRoute : goShop}
+          onOffline={() => {
+            setCatalog(null);
+            setLoadError(OFFLINE_MESSAGE);
+            replaceStack({ name: "shop" });
+          }}
+        />
+      </AvoidForm>
+    );
   } else if (route.name === "orders") {
     body = (
       <Orders
         rates={rates}
         currency={currency}
-        onOpen={(id) => setRoute({ name: "order", id })}
-        onOffline={() => { setCatalog(null); setLoadError(OFFLINE_MESSAGE); setRoute({ name: "shop" }); }}
+        onBack={canGoBack ? popRoute : goShop}
+        onOpen={(id) => pushRoute({ name: "order", id })}
+        onOffline={() => {
+          setCatalog(null);
+          setLoadError(OFFLINE_MESSAGE);
+          replaceStack({ name: "shop" });
+        }}
       />
     );
   } else {
@@ -484,7 +574,12 @@ function ShopApp({ withoutNode = false }: { withoutNode?: boolean }) {
         id={route.id}
         rates={rates}
         currency={currency}
-        onOffline={() => { setCatalog(null); setLoadError(OFFLINE_MESSAGE); setRoute({ name: "shop" }); }}
+        onBack={canGoBack ? popRoute : goShop}
+        onOffline={() => {
+          setCatalog(null);
+          setLoadError(OFFLINE_MESSAGE);
+          replaceStack({ name: "shop" });
+        }}
       />
     );
   }
@@ -492,12 +587,18 @@ function ShopApp({ withoutNode = false }: { withoutNode?: boolean }) {
   const cartCount = cart.reduce((sum, line) => sum + line.quantity, 0);
 
   return (
-    <NodePaymentsProvider activeWallet={["wallet", "orders", "order", "done"].includes(route.name)} onWallet={() => { setMenu(false); setRoute({ name: "wallet" }); }}>
+    <NodePaymentsProvider
+      activeWallet={["orders", "order", "done"].includes(route.name)}
+      onWallet={() => {
+        setMenu(false);
+        if (onOpenWallet) onOpenWallet();
+      }}
+    >
     <View style={styles.page}>
       {direct ? <Text style={styles.directBanner}>Browsing {direct}. Your bag stays on this phone. Paying needs your home node.</Text> : null}
       <NativeNetworkBadge/>
       <View style={styles.trust}>
-        <Text style={styles.trustText}>Orders are sealed on this machine</Text>
+        <Text style={styles.trustText}>{withoutNode ? "Bag stays on this phone" : "Orders are sealed on your home node"}</Text>
         <Text style={styles.trustText}>Escrow when the listing accepts it</Text>
         <Text style={styles.trustText}>You pay in bitcoin</Text>
       </View>
@@ -511,22 +612,22 @@ function ShopApp({ withoutNode = false }: { withoutNode?: boolean }) {
             query={query}
             onQuery={(value) => {
               setQuery(value);
-              setRoute({ name: "shop" });
+              replaceStack({ name: "shop" });
             }}
           />
           <View style={styles.headerTools}>
-            <IconCount label="Saved" icon="heart" filled={saved.length > 0} count={saved.length} onPress={() => { setMenu(false); setRoute({ name: "saved" }); }} />
-            <IconCount label="Cart" icon="bag" count={cartCount} onPress={() => { setMenu(false); setRoute({ name: "cart" }); }} />
+            <IconCount label="Saved" icon="heart" filled={saved.length > 0} count={saved.length} onPress={() => pushRoute({ name: "saved" })} />
+            <IconCount label="Cart" icon="bag" count={cartCount} onPress={() => pushRoute({ name: "cart" })} />
             <View>
               <Pressable accessibilityRole="button" accessibilityLabel="You" onPress={() => setMenu((open) => !open)} style={styles.you}>
                 <Text style={styles.youText}>You</Text>
               </Pressable>
               {menu ? (
                 <View style={styles.menu}>
-                  <TextButton label="Wallet" onPress={() => { setMenu(false); setRoute({ name: "wallet" }); }} />
-                  <TextButton label="Addresses" onPress={() => { setMenu(false); setRoute({ name: "addresses" }); }} />
-                  <TextButton label="Orders" onPress={() => { setMenu(false); setRoute({ name: "orders" }); }} />
-                  <TextButton label="Content filters" onPress={() => { setMenu(false); setRoute({ name: "safety" }); }} />
+                  {onOpenWallet ? <TextButton label="Wallet" onPress={() => { setMenu(false); onOpenWallet(); }} /> : null}
+                  <TextButton label="Addresses" onPress={() => pushRoute({ name: "addresses" })} />
+                  {onOpenOrders ? <TextButton label="Orders" onPress={() => { setMenu(false); onOpenOrders(); }} /> : <TextButton label="Orders" onPress={() => pushRoute({ name: "orders" })} />}
+                  <TextButton label="Content filters" onPress={() => pushRoute({ name: "safety" })} />
                   <View style={styles.menuCurrency}>
                     <Text style={styles.menuCurrencyLabel}>Display currency</Text>
                     <View style={styles.currencies}>
@@ -627,6 +728,45 @@ function Shop({
     />
   );
 
+  const listColumns = view === "list" ? 1 : columns;
+  const header = (
+    <View style={styles.listHeader}>
+      {browsing && featured ? (
+        <Pressable accessibilityRole="button" accessibilityLabel={featured.title} onPress={() => onOpen(featured.hash)} style={[styles.hero, compact && styles.heroCompact]}>
+          <ListingPhoto hash={featured.images[0]} title={featured.title} style={[styles.heroImage, compact && styles.heroImageCompact]} />
+          <View style={styles.heroCopy}>
+            <Text style={styles.kicker}>{featured.category}</Text>
+            <Text style={[styles.heroTitle, compact && styles.heroTitleCompact]}>{featured.title}</Text>
+            <Text style={styles.heroSeller}>{featured.seller}</Text>
+            <Text style={styles.heroPrice}>{priceLabel(featured.priceSats, rates, currency)}</Text>
+          </View>
+        </Pressable>
+      ) : null}
+      <Text style={styles.crumb}>Home / {crumb}</Text>
+      <View style={styles.resultBar}>
+        <Text style={styles.resultCount}>{count}</Text>
+        <View style={styles.resultTools}>
+          {compact ? <TextButton label="Filter" onPress={() => onOpenFilters(true)} /> : null}
+          <TextButton label={view === "grid" ? "List" : "Grid"} onPress={() => onView(view === "grid" ? "list" : "grid")} />
+          {(["relevance", "price-asc", "price-desc", "newest"] as const).map((key) => (
+            <Pressable key={key} accessibilityRole="button" onPress={() => onSort(key)} style={[styles.sort, sort === key && styles.sortOn]}>
+              <Text style={[styles.sortText, sort === key && styles.sortTextOn]}>
+                {key === "relevance" ? "Relevance" : key === "price-asc" ? "Price low" : key === "price-desc" ? "Price high" : "Newest"}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      </View>
+      {visible.length === 0 ? (
+        <View>
+          <Text style={styles.emptyTitle}>{query.trim() ? `Nothing matches “${query.trim()}”` : "Nothing in this view"}</Text>
+          <TextButton label="Clear search" onPress={onClearQuery} />
+          <TextButton label="Clear filters" onPress={() => onFilters(EMPTY_FILTERS)} />
+        </View>
+      ) : null}
+    </View>
+  );
+
   return (
     <View style={styles.browse}>
       {compact ? null : rail}
@@ -639,62 +779,39 @@ function Shop({
           {rail}
         </View>
       ) : null}
-      <ScrollView style={styles.fill} contentContainerStyle={styles.results}>
-        {browsing && featured ? (
-          <Pressable accessibilityRole="button" accessibilityLabel={featured.title} onPress={() => onOpen(featured.hash)} style={[styles.hero, compact && styles.heroCompact]}>
-            <ListingPhoto hash={featured.images[0]} title={featured.title} style={[styles.heroImage, compact && styles.heroImageCompact]} />
-            <View style={styles.heroCopy}>
-              <Text style={styles.kicker}>{featured.category}</Text>
-              <Text style={[styles.heroTitle, compact && styles.heroTitleCompact]}>{featured.title}</Text>
-              <Text style={styles.heroSeller}>{featured.seller}</Text>
-              <Text style={styles.heroPrice}>{priceLabel(featured.priceSats, rates, currency)}</Text>
+      <FlatList
+        style={styles.fill}
+        data={visible}
+        key={`${view}-${listColumns}`}
+        keyExtractor={(item) => item.hash}
+        numColumns={listColumns}
+        initialNumToRender={6}
+        maxToRenderPerBatch={6}
+        windowSize={5}
+        removeClippedSubviews={Platform.OS !== "web"}
+        ListHeaderComponent={header}
+        contentContainerStyle={styles.results}
+        columnWrapperStyle={listColumns > 1 ? styles.gridRow : undefined}
+        renderItem={({ item: listing }) =>
+          coverReason(listing) ? (
+            <View style={[styles.card, styles.cardBody, listColumns > 1 && styles.gridCard]}>
+              <Text style={styles.meta}>Covered by your content filters. {coverReason(listing)}</Text>
+              <TextButton label="Show" onPress={() => onReveal(listing.hash)} />
             </View>
-          </Pressable>
-        ) : null}
-        <Text style={styles.crumb}>Home / {crumb}</Text>
-        <View style={styles.resultBar}>
-          <Text style={styles.resultCount}>{count}</Text>
-          <View style={styles.resultTools}>
-            {compact ? <TextButton label="Filter" onPress={() => onOpenFilters(true)} /> : null}
-            <TextButton label={view === "grid" ? "List" : "Grid"} onPress={() => onView(view === "grid" ? "list" : "grid")} />
-            {(["relevance", "price-asc", "price-desc", "newest"] as const).map((key) => (
-              <Pressable key={key} accessibilityRole="button" onPress={() => onSort(key)} style={[styles.sort, sort === key && styles.sortOn]}>
-                <Text style={[styles.sortText, sort === key && styles.sortTextOn]}>
-                  {key === "relevance" ? "Relevance" : key === "price-asc" ? "Price low" : key === "price-desc" ? "Price high" : "Newest"}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-        </View>
-        {visible.length === 0 ? (
-          <View>
-            <Text style={styles.emptyTitle}>{query.trim() ? `Nothing matches “${query.trim()}”` : "Nothing in this view"}</Text>
-            <TextButton label="Clear search" onPress={onClearQuery} />
-            <TextButton label="Clear filters" onPress={() => onFilters(EMPTY_FILTERS)} />
-          </View>
-        ) : (
-          <View style={view === "grid" ? styles.grid : styles.list}>
-            {visible.map((listing) => coverReason(listing) ? (
-              <View key={listing.hash} style={[styles.card, styles.cardBody]}>
-                <Text style={styles.meta}>Covered by your content filters. {coverReason(listing)}</Text>
-                <TextButton label="Show" onPress={() => onReveal(listing.hash)} />
-              </View>
-            ) : (
-              <ListingCard
-                key={listing.hash}
-                listing={listing}
-                rates={rates}
-                currency={currency}
-                saved={saved.includes(listing.hash)}
-                wide={view === "list" || columns === 1}
-                columns={view === "list" ? 1 : columns}
-                onOpen={() => onOpen(listing.hash)}
-                onSave={() => onToggleSave(listing.hash)}
-              />
-            ))}
-          </View>
-        )}
-      </ScrollView>
+          ) : (
+            <ListingCard
+              listing={listing}
+              rates={rates}
+              currency={currency}
+              saved={saved.includes(listing.hash)}
+              wide={view === "list" || listColumns === 1}
+              columns={listColumns}
+              onOpen={() => onOpen(listing.hash)}
+              onSave={() => onToggleSave(listing.hash)}
+            />
+          )
+        }
+      />
     </View>
   );
 }
@@ -780,9 +897,8 @@ function ListingCard({
   onOpen: () => void;
   onSave: () => void;
 }) {
-  const width = columns <= 1 ? "100%" : (`${100 / columns - 2}%` as ViewStyle["width"]);
   return (
-    <View style={[styles.card, wide && styles.cardRow, { width }]}>
+    <View style={[styles.card, wide && styles.cardRow, columns > 1 && styles.gridCard]}>
       <Pressable accessibilityRole="button" accessibilityLabel={`${listing.title}, ${priceLabel(listing.priceSats, rates, currency)}`} onPress={onOpen} style={wide ? styles.cardImageWide : styles.cardImageWrap}>
         <ListingPhoto hash={listing.images[0]} title={listing.title} style={styles.cardImage} />
       </Pressable>
@@ -791,7 +907,7 @@ function ListingCard({
           {listing.kind === "digital" ? <Text style={styles.badge}>Digital</Text> : null}
           {listing.acceptsModerator ? <Text style={styles.badge}>Escrow available</Text> : null}
           {listing.stock > 0 && listing.stock <= 3 ? <Text style={styles.badge}>Low stock</Text> : null}
-          <Pressable accessibilityRole="button" accessibilityLabel={saved ? "Remove from saved" : "Save"} onPress={onSave} hitSlop={8} style={styles.heart}>
+          <Pressable accessibilityRole="button" accessibilityLabel={saved ? "Remove from saved" : "Save"} onPress={onSave} hitSlop={10} style={styles.heart}>
             <NativeIcon name="heart" size={18} color={saved ? NAVY : MUTED} filled={saved} />
           </Pressable>
         </View>
@@ -808,6 +924,7 @@ function Detail({
   rates,
   currency,
   saved,
+  onBack,
   onToggleSave,
   onAdd,
   onBuy,
@@ -817,6 +934,7 @@ function Detail({
   rates: RateTable;
   currency: CurrencyCode;
   saved: boolean;
+  onBack: () => void;
   onToggleSave: () => void;
   onHide: (kind: "listing" | "seller") => void;
   onAdd: (quantity: number) => void;
@@ -830,8 +948,10 @@ function Detail({
   const cap = Math.min(99, Number.isFinite(available) ? available : 99);
   const valid = canOrder(quantity, available);
   return (
-    <ScrollView contentContainerStyle={styles.detail}>
+    <AvoidForm>
+    <ScrollView contentContainerStyle={styles.detail} keyboardShouldPersistTaps="handled">
       <View style={styles.detailMain}>
+        <BackLink onPress={onBack} />
         <ListingPhoto hash={listing.images[photo]} title={listing.title} index={listing.images.length ? 0 : photo} style={styles.detailImage} />
         {photos.length > 1 ? (
           <View style={styles.thumbs}>
@@ -859,6 +979,7 @@ function Detail({
         <TextButton label="Hide this seller" onPress={() => onHide("seller")} />
       </View>
     </ScrollView>
+    </AvoidForm>
   );
 }
 
@@ -875,6 +996,7 @@ function Cart({
   lines,
   rates,
   currency,
+  onBack,
   onChange,
   onSave,
   onRemovePackage,
@@ -884,6 +1006,7 @@ function Cart({
   lines: CartLine[];
   rates: RateTable;
   currency: CurrencyCode;
+  onBack: () => void;
   onChange: (hash: string, quantity: number) => void;
   onSave: (hash: string) => void;
   onRemovePackage: (seller: string) => void;
@@ -891,7 +1014,12 @@ function Cart({
 }) {
   const packages = cartPackages(catalog, lines);
   if (packages.length === 0) {
-    return <Text style={styles.status}>Your cart is empty.</Text>;
+    return (
+      <View style={styles.sheetPad}>
+        <BackLink onPress={onBack} />
+        <Text style={styles.status}>Your cart is empty.</Text>
+      </View>
+    );
   }
   const itemCount = packages.reduce((sum, pkg) => sum + pkg.items.reduce((count, item) => count + item.quantity, 0), 0);
   const itemsSats = packages.reduce((sum, pkg) => sum + pkg.itemsSats, 0);
@@ -899,6 +1027,7 @@ function Cart({
   return (
     <ScrollView contentContainerStyle={styles.detail}>
       <View style={styles.detailMain}>
+        <BackLink onPress={onBack} />
         <Text style={styles.pageTitle}>Cart</Text>
         {packages.map((pkg) => (
           <View key={pkg.seller} style={styles.group}>
@@ -954,6 +1083,7 @@ function Checkout({
   lines,
   rates,
   currency,
+  onBack,
   onOffline,
   onDone,
 }: {
@@ -961,6 +1091,7 @@ function Checkout({
   lines: CartLine[];
   rates: RateTable;
   currency: CurrencyCode;
+  onBack: () => void;
   onOffline: () => void;
   onDone: (receipt: CheckoutReceipt, bought: string[]) => void;
 }) {
@@ -1073,11 +1204,18 @@ function Checkout({
   }
 
   if (packages.length === 0) {
-    return <Text style={styles.status}>Your cart is empty.</Text>;
+    return (
+      <View style={styles.sheetPad}>
+        <BackLink onPress={onBack} />
+        <Text style={styles.status}>Your cart is empty.</Text>
+      </View>
+    );
   }
   return (
+    <AvoidForm>
     <ScrollView contentContainerStyle={styles.detail} keyboardShouldPersistTaps="handled">
       <View style={styles.detailMain}>
+        <BackLink label="Back to the bag" onPress={onBack} />
         <Text style={styles.pageTitle}>Checkout</Text>
         <Text style={styles.body}>One order is sealed to each seller. They do not see each other's items.</Text>
         {packages.map((pkg) => (
@@ -1139,6 +1277,7 @@ function Checkout({
         <Text style={styles.heroPrice}>{priceLabel(itemsSats + shippingSats, rates, currency)}</Text>
       </View>
     </ScrollView>
+    </AvoidForm>
   );
 }
 
@@ -1182,7 +1321,7 @@ function Confirmation({
   );
 }
 
-function Addresses({ onOffline }: { onOffline: () => void }) {
+function Addresses({ onBack, onOffline }: { onBack: () => void; onOffline: () => void }) {
   const [addresses, setAddresses] = useState<SavedAddress[]>([]);
   const [draft, setDraft] = useState<AddressInput>(blankAddress());
   const [editing, setEditing] = useState<string | null>(null);
@@ -1222,7 +1361,8 @@ function Addresses({ onOffline }: { onOffline: () => void }) {
   }
 
   return (
-    <ScrollView contentContainerStyle={styles.sheetPad}>
+    <ScrollView contentContainerStyle={styles.sheetPad} keyboardShouldPersistTaps="handled">
+      <BackLink onPress={onBack} />
       <Text style={styles.pageTitle}>Addresses</Text>
       <Text style={styles.body}>{ADDRESS_NOTE}</Text>
       {addresses.map((address) => (
@@ -1265,11 +1405,13 @@ function SafetyScreen({
   onChange,
   labelers,
   onLabelers,
+  onBack,
 }: {
   settings: SafetySettings;
   onChange: (settings: SafetySettings) => void;
   labelers: LabelerState | null;
   onLabelers: (state: LabelerState) => void;
+  onBack: () => void;
 }) {
   const [text, setText] = useState(() => settings.blockedKeywords.join("\n"));
   const [labelerKey, setLabelerKey] = useState("");
@@ -1287,7 +1429,8 @@ function SafetyScreen({
   };
   const current = followed.map((item) => ({ key: item.key, url: item.url }));
   return (
-    <ScrollView contentContainerStyle={styles.sheetPad}>
+    <ScrollView contentContainerStyle={styles.sheetPad} keyboardShouldPersistTaps="handled">
+      <BackLink onPress={onBack} />
       <Text style={styles.pageTitle}>Content filters</Text>
       <Text style={styles.body}>These filters run on this device. They are not sent to your node or anyone else, and they do not remove anything from the network.</Text>
       <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: settings.safeMode }} onPress={() => onChange({ ...settings, safeMode: !settings.safeMode })} style={styles.checkRow}>
@@ -1366,11 +1509,13 @@ function orderGroups(orders: BuyerOrder[]): BuyerOrder[][] {
 function Orders({
   rates,
   currency,
+  onBack,
   onOpen,
   onOffline,
 }: {
   rates: RateTable;
   currency: CurrencyCode;
+  onBack: () => void;
   onOpen: (id: string) => void;
   onOffline: () => void;
 }) {
@@ -1395,6 +1540,7 @@ function Orders({
   const groups = orders ? orderGroups(orders) : [];
   return (
     <ScrollView contentContainerStyle={styles.sheetPad}>
+      <BackLink onPress={onBack} />
       <Text style={styles.pageTitle}>Orders</Text>
       {error ? <Text style={styles.error}>{error}</Text> : null}
       {orders && orders.length === 0 ? <Text style={styles.body}>No orders yet.</Text> : null}
@@ -1428,11 +1574,13 @@ function OrderDetail({
   id,
   rates,
   currency,
+  onBack,
   onOffline,
 }: {
   id: string;
   rates: RateTable;
   currency: CurrencyCode;
+  onBack: () => void;
   onOffline: () => void;
 }) {
   const [order, setOrder] = useState<BuyerOrder | null>(null);
@@ -1453,10 +1601,16 @@ function OrderDetail({
     return () => clearInterval(timer);
   }, [id, order ? orderPollingDone(order) : false]);
   if (!order) {
-    return <Text style={styles.status}>{error ?? "Loading the order"}</Text>;
+    return (
+      <View style={styles.sheetPad}>
+        <BackLink onPress={onBack} />
+        <Text style={styles.status}>{error ?? "Loading the order"}</Text>
+      </View>
+    );
   }
   return (
     <ScrollView contentContainerStyle={styles.sheetPad}>
+      <BackLink onPress={onBack} />
       <Text style={styles.kicker}>{new Date(order.created * 1000).toLocaleString()}</Text>
       <Text style={styles.pageTitle}>{order.seller}</Text>
       <Text style={styles.body}>{order.status}</Text>
@@ -1633,25 +1787,30 @@ const styles = StyleSheet.create({
   iconButton: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 8 },
   icon: { width: 20, height: 20 },
   iconCount: { fontFamily: SANS, fontSize: 13, color: INK },
-  you: { minHeight: 36, paddingHorizontal: 8, justifyContent: "center" },
+  you: { minHeight: 44, minWidth: 44, paddingHorizontal: 10, justifyContent: "center", alignItems: "center" },
   youText: { fontFamily: SANS, fontSize: 14, color: INK },
   menuCurrency: { marginTop: 10, paddingTop: 12, borderTopWidth: 1, borderTopColor: LINE, gap: 8 },
   menuCurrencyLabel: { fontFamily: SANS, fontSize: 13, color: MUTED },
-  menu: { position: "absolute", top: 36, right: 0, backgroundColor: CARD, borderWidth: 1, borderColor: LINE, borderRadius: 8, padding: 8, zIndex: 4, minWidth: 140 },
+  menu: { position: "absolute", top: 44, right: 0, backgroundColor: CARD, borderWidth: 1, borderColor: LINE, borderRadius: 8, padding: 8, zIndex: 4, minWidth: 140 },
   browse: { flex: 1, flexDirection: "row" },
   rail: { width: 240, borderRightWidth: 1, borderRightColor: LINE, backgroundColor: CARD },
   railBody: { padding: 16, gap: 16 },
   filterGroup: { gap: 4 },
   filterLabel: { fontFamily: SANS, fontSize: 13, color: MUTED, marginBottom: 4 },
-  filterRow: { minHeight: 32, justifyContent: "center", paddingHorizontal: 8, borderRadius: 6 },
+  filterRow: { minHeight: 44, justifyContent: "center", paddingHorizontal: 8, borderRadius: 6 },
   filterRowOn: { backgroundColor: SOFT },
   filterText: { fontFamily: SANS, fontSize: 14, color: SECONDARY },
   filterTextOn: { color: BLUE, fontWeight: "500" },
   priceRow: { flexDirection: "row", gap: 8 },
-  priceInput: { flex: 1, minHeight: 36, borderWidth: 1, borderColor: LINE, borderRadius: 8, paddingHorizontal: 8, fontFamily: SANS, color: INK, backgroundColor: CARD },
+  priceInput: { flex: 1, minHeight: 44, borderWidth: 1, borderColor: LINE, borderRadius: 8, paddingHorizontal: 8, fontFamily: SANS, fontSize: 16, color: INK, backgroundColor: CARD },
   filterSheet: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: CARD, zIndex: 5 },
   filterSheetHead: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingHorizontal: 16, paddingTop: 16 },
   results: { padding: 24, gap: 16, width: "100%", maxWidth: "100%" },
+  listHeader: { gap: 16, marginBottom: 8 },
+  gridRow: { gap: 16 },
+  gridCard: { flex: 1 },
+  backButton: { minHeight: 44, minWidth: 44, justifyContent: "center", alignSelf: "flex-start", paddingHorizontal: 4, marginBottom: 4 },
+  backButtonLabel: { fontFamily: SANS, fontSize: 16, color: BLUE, fontWeight: "500" },
   hero: { flexDirection: "row", gap: 20, backgroundColor: CARD, borderRadius: 12, overflow: "hidden", borderWidth: 1, borderColor: LINE },
   heroCompact: { flexDirection: "column", gap: 0 },
   heroImage: { width: 220, height: 220, backgroundColor: SOFT },
@@ -1665,13 +1824,13 @@ const styles = StyleSheet.create({
   resultBar: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 8 },
   resultCount: { fontFamily: SANS, fontSize: 16, color: INK },
   resultTools: { flexGrow: 1, flexBasis: 220, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 4 },
-  sort: { minHeight: 32, paddingHorizontal: 8, justifyContent: "center", borderRadius: 6 },
+  sort: { minHeight: 44, paddingHorizontal: 10, justifyContent: "center", borderRadius: 6 },
   sortOn: { backgroundColor: SOFT },
   sortText: { fontFamily: SANS, fontSize: 13, color: SECONDARY },
   sortTextOn: { color: INK, fontWeight: "500" },
   grid: { flexDirection: "row", flexWrap: "wrap", gap: 16 },
   list: { gap: 12 },
-  card: { backgroundColor: CARD, borderRadius: 12, overflow: "hidden" },
+  card: { backgroundColor: CARD, borderRadius: 12, overflow: "hidden", flex: 1 },
   cardRow: { flexDirection: "row" },
   cardImageWrap: { width: "100%", aspectRatio: 1, backgroundColor: SOFT },
   cardImageWide: { width: 120, height: 120, backgroundColor: SOFT },
@@ -1679,7 +1838,7 @@ const styles = StyleSheet.create({
   cardBody: { padding: 12, gap: 4, flex: 1 },
   badgeRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 },
   badge: { fontFamily: SANS, fontSize: 12, lineHeight: 16, color: BLUE },
-  heart: { marginLeft: "auto", width: 28, height: 28, alignItems: "center", justifyContent: "center" },
+  heart: { marginLeft: "auto", minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" },
   heartIcon: { width: 18, height: 18 },
   seller: { fontFamily: SANS, fontSize: 13, color: MUTED },
   cardTitle: { fontFamily: SANS, fontSize: 16, lineHeight: 22, fontWeight: "500", color: INK },
@@ -1702,9 +1861,9 @@ const styles = StyleSheet.create({
   cartImage: { width: 72, height: 72, borderRadius: 8, backgroundColor: SOFT },
   packageHead: { flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", gap: 12 },
   stepper: { flexDirection: "row", alignItems: "center", gap: 8 },
-  step: { width: 32, height: 32, borderRadius: 8, borderWidth: 1, borderColor: LINE, alignItems: "center", justifyContent: "center" },
+  step: { minWidth: 44, minHeight: 44, borderRadius: 8, borderWidth: 1, borderColor: LINE, alignItems: "center", justifyContent: "center" },
   stepText: { fontFamily: SANS, fontSize: 18, lineHeight: 22, color: INK },
-  stepValue: { fontFamily: SANS, fontSize: 14, color: INK, minWidth: 16, textAlign: "center" },
+  stepValue: { fontFamily: SANS, fontSize: 14, color: INK, minWidth: 24, textAlign: "center" },
   hint: { fontFamily: SANS, fontSize: 13, lineHeight: 18, color: MUTED },
   section: { fontFamily: SANS, fontSize: 18, lineHeight: 24, fontWeight: "500", color: INK },
   field: { gap: 4, marginTop: 8 },
@@ -1721,7 +1880,7 @@ const styles = StyleSheet.create({
   button: { marginTop: 12, minHeight: 44, borderRadius: 8, backgroundColor: BLUE, alignItems: "center", justifyContent: "center", paddingHorizontal: 16 },
   pressed: { opacity: 0.88 },
   buttonText: { fontFamily: SANS, fontSize: 16, fontWeight: "500", color: "#f4f8fb" },
-  textButton: { minHeight: 32, justifyContent: "center", paddingHorizontal: 4 },
+  textButton: { minHeight: 44, justifyContent: "center", paddingHorizontal: 4 },
   textButtonLabel: { fontFamily: SANS, fontSize: 14, color: BLUE },
   error: { fontFamily: SANS, fontSize: 14, lineHeight: 20, color: ERROR, marginTop: 8 },
   note: { fontFamily: SANS, fontSize: 14, color: SECONDARY, marginTop: 8 },

@@ -7,6 +7,7 @@ import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
 import { PairingError, type PairingCode } from "../homeNode/pairing.ts";
 import { parsePairingLink } from "../homeNode/protocol.ts";
 import { wordsToSecret } from "../homeNode/words.ts";
+import { AvoidKeyboard } from "./keyboard.tsx";
 import { awaitApproval, beginPairing, type PairingDraft, type PairStep } from "./pairFlow.ts";
 import { SasScreen } from "./SasScreen.tsx";
 import { Button, Card, Notice, NAVY, ui } from "./ui.tsx";
@@ -120,6 +121,7 @@ export function Onboarding({ initialLink }: { initialLink: string | null }) {
 
   const working = phase.name === "working";
   return (
+    <AvoidKeyboard>
     <ScrollView contentContainerStyle={ui.screen} keyboardShouldPersistTaps="handled">
       <Text style={ui.title}>Connect to your home node</Text>
       <Text style={ui.subtitle}>
@@ -169,6 +171,7 @@ export function Onboarding({ initialLink }: { initialLink: string | null }) {
         Your phone talks to your node over Tor, or directly on your home Wi-Fi when it can. There is no account and no OpenBazaar server in between.
       </Text>
     </ScrollView>
+    </AvoidKeyboard>
   );
 }
 

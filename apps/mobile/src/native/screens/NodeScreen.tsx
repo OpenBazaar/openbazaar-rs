@@ -4,6 +4,7 @@ import { ScrollView, Text, TextInput } from "react-native";
 import { collectionValue } from "../../homeNode/replica.ts";
 import { lockWallet, passphraseError, unlockWallet } from "../../walletLock.ts";
 import { torStatus } from "../channels.ts";
+import { AvoidKeyboard } from "../keyboard.tsx";
 import { sync, useSession } from "../session.ts";
 import { ago, Button, Card, Notice, Row, ui } from "../ui.tsx";
 import { Disputes } from "./Disputes.tsx";
@@ -36,6 +37,7 @@ export function NodeScreen() {
   };
 
   return (
+    <AvoidKeyboard>
     <ScrollView contentContainerStyle={ui.screen} keyboardShouldPersistTaps="handled">
       <Text style={ui.title}>Node</Text>
       <Card title="Connection">
@@ -66,5 +68,6 @@ export function NodeScreen() {
       </Card>
       {network?.moderates === true ? <Disputes unlocked={lock?.state === "unlocked"} /> : null}
     </ScrollView>
+    </AvoidKeyboard>
   );
 }

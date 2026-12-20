@@ -26,6 +26,7 @@
     },
     "android": {
       "package": "app.openbazaar.mobile",
+      "softwareKeyboardLayoutMode": "resize",
       "permissions": ["android.permission.CAMERA", "android.permission.USE_BIOMETRIC", "android.permission.POST_NOTIFICATIONS"],
       "blockedPermissions": ["android.permission.RECORD_AUDIO"]
     },
