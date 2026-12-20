@@ -224,11 +224,10 @@ export function OnrampPanel({
       {(mode === 'checkout' || lnAvailable) && (
         <div className='ob-onramp-destination'>
           {lnAvailable && (
-            <div className='ob-onramp-receive-modes' role='tablist' aria-label='Receive method'>
+            <div className='ob-onramp-receive-modes' role='group' aria-label='Receive method'>
               <button
                 type='button'
-                role='tab'
-                aria-selected={receiveMode === 'onchain'}
+                aria-pressed={receiveMode === 'onchain'}
                 className={receiveMode === 'onchain' ? 'is-active' : ''}
                 onClick={() => setReceiveMode('onchain')}
               >
@@ -236,12 +235,11 @@ export function OnrampPanel({
               </button>
               <button
                 type='button'
-                role='tab'
-                aria-selected={receiveMode === 'lightning'}
+                aria-pressed={receiveMode === 'lightning'}
                 className={receiveMode === 'lightning' ? 'is-active' : ''}
                 onClick={() => setReceiveMode('lightning')}
               >
-                Lightning
+                Lightning invoice
               </button>
             </div>
           )}
