@@ -58,9 +58,11 @@ export function BitcoinSendButton() {
   const current = wallet.data
   const mismatch = !!current && !!network.data && current.network !== network.data.network
   const empty = !!current && current.balance.spendableSats + current.balance.heldBackSats === 0
-  const blocked = !current || mismatch || empty || !!wallet.error || !!network.error
+  const needsBackup = !!lock.data && (lock.data.state === 'setup' || !lock.data.backupConfirmed)
+  const backupBlocked = current?.network === 'mainnet' && needsBackup
+  const blocked = !current || mismatch || empty || !!wallet.error || !!network.error || backupBlocked
   return <>
-    <button type='button' className='ob-secondary' disabled={blocked} title={empty ? 'Nothing to send yet.' : undefined} onClick={() => setOpen(true)}>Send</button>
+    <button type='button' className='ob-secondary' disabled={blocked} title={backupBlocked ? 'Confirm your recovery phrase backup before sending real bitcoin.' : empty ? 'Nothing to send yet.' : undefined} onClick={() => setOpen(true)}>Send</button>
     {open && current && <SendDialog config={bitcoinRail(current.network)} lock={lock} onCancel={() => setOpen(false)} onSent={() => void wallet.refresh()}/>}
   </>
 }
