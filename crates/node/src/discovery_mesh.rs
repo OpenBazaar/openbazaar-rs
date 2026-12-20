@@ -19,8 +19,12 @@ use crate::Node;
 
 /// Outbound warm-peer connection budget (distinct from onion inbound slots).
 pub(crate) const OUTBOUND_WARM_BUDGET: usize = 8;
-/// How often the mesh pass runs.
+/// Steady-state mesh pass interval once bootstrap ramp completes.
 const MESH_PASS_SECS: u64 = 30;
+/// Fast ramp after startup so a freshly online replica converges quickly.
+const MESH_BOOTSTRAP_SECS: &[u64] = &[1, 2, 3, 5, 8, 15];
+/// Bound concurrent Tor dials during a mesh pass (PEX + journal catch-up).
+const MESH_PARALLEL: usize = 4;
 
 /// CLI / local config for Phase 3 mesh behaviour.
 #[derive(Clone, Debug)]
@@ -150,6 +154,54 @@ impl Node {
         Ok(())
     }
 
+    /// Ask warm/bootstrap peers for HEAD so Tor circuits exist before the first
+    /// INV / journal / push fan-out.
+    pub(crate) fn prewarm_discovery_peers(&self) {
+        let Ok(transport) = self.directory_transport() else {
+            return;
+        };
+        let own = self.own_onions();
+        let budget = self
+            .local
+            .discovery_mesh
+            .warm_budget()
+            .min(OUTBOUND_WARM_BUDGET);
+        let peers = {
+            let table = self
+                .discovery_peers
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            let mut peers = table.warm_candidates(budget, &own);
+            if peers.is_empty() {
+                peers = self
+                    .local
+                    .discovery_mesh
+                    .bootstraps
+                    .iter()
+                    .filter(|onion| !own.iter().any(|mine| mine == *onion))
+                    .cloned()
+                    .take(budget)
+                    .collect();
+            }
+            peers
+        };
+        if peers.is_empty() {
+            return;
+        }
+        eprintln!(
+            "ob-node: discovery mesh: pre-warming {} Tor peer connection(s)",
+            peers.len()
+        );
+        thread::scope(|scope| {
+            for onion in peers {
+                let transport = Arc::clone(&transport);
+                scope.spawn(move || {
+                    let _ = transport.ask(&onion, tormail::QUERY_HEAD, [0u8; 32]);
+                });
+            }
+        });
+    }
+
     pub(crate) fn run_discovery_mesh(&self, stop: &AtomicBool) {
         if !self.local.discovery_mesh.enabled {
             return;
@@ -157,13 +209,28 @@ impl Node {
         if let Err(err) = self.bootstrap_discovery_peers() {
             eprintln!("ob-node: discovery mesh bootstrap: {err}");
         }
+        self.prewarm_discovery_peers();
+        let mut pass: usize = 0;
         while !stop.load(Ordering::Relaxed) {
             if let Err(err) = self.discovery_mesh_pass() {
                 eprintln!("ob-node: discovery mesh: {err}");
             }
-            for _ in 0..MESH_PASS_SECS {
+            let wait = MESH_BOOTSTRAP_SECS
+                .get(pass)
+                .copied()
+                .unwrap_or(MESH_PASS_SECS);
+            pass = pass.saturating_add(1);
+            for _ in 0..wait {
                 if stop.load(Ordering::Relaxed) {
                     return;
+                }
+                // Seller publish / replica ingest sets this so we flush+sync now
+                // instead of waiting for the next periodic tick.
+                if self
+                    .discovery_nudge
+                    .swap(false, Ordering::AcqRel)
+                {
+                    break;
                 }
                 thread::sleep(Duration::from_secs(1));
             }
@@ -172,7 +239,7 @@ impl Node {
 
     pub(crate) fn discovery_mesh_pass(&self) -> Result<(), String> {
         // Mint own PoW lease so peers can keep this node's store from INV/journal.
-        if let Err(err) = self.ensure_own_publishing_lease() {
+        if let Err(err) = self.ensure_own_publishing_lease_blocking() {
             eprintln!("ob-node: publishing lease: {err}");
         }
         let transport = self.directory_transport()?;
@@ -190,6 +257,8 @@ impl Node {
             table.warm_candidates(budget, &own)
         };
         if peers.is_empty() {
+            // Still drain any seller push jobs even with no warm peers yet.
+            self.flush_discovery_push();
             return Ok(());
         }
         let advertise = {
@@ -204,33 +273,7 @@ impl Node {
             );
             table.advertise(&own)
         };
-        let mut sources = Vec::new();
-        for onion in &peers {
-            let peer = MeshPeer {
-                onion: onion.clone(),
-                transport: Arc::clone(&transport),
-            };
-            match peer.pex(&advertise) {
-                Ok(remote) => {
-                    let mut table = self
-                        .discovery_peers
-                        .lock()
-                        .unwrap_or_else(|err| err.into_inner());
-                    let _ = table.ingest_pex(onion, &remote, &own);
-                    let _ = table.mark_ok(onion);
-                }
-                Err(_) => {
-                    let mut table = self
-                        .discovery_peers
-                        .lock()
-                        .unwrap_or_else(|err| err.into_inner());
-                    let _ = table.mark_fail(onion);
-                    continue;
-                }
-            }
-            self.catch_up_from_mesh_peer(onion, &peer);
-            sources.push(peer);
-        }
+        let sources = self.sync_mesh_peers_parallel(&peers, &advertise, &transport);
         // Journal catch-up writes discovery before INV pull; merge now so a
         // later per-entry pull error cannot leave the catalog stale.
         self.refresh_market();
@@ -241,6 +284,68 @@ impl Node {
             let _ = self.pull_discovery_only(&refs);
         }
         Ok(())
+    }
+
+    /// PEX + journal catch-up for warm peers with bounded parallel Tor dials.
+    fn sync_mesh_peers_parallel(
+        &self,
+        peers: &[String],
+        advertise: &[String],
+        transport: &Arc<DirectoryTransport>,
+    ) -> Vec<MeshPeer> {
+        let mut sources = Vec::with_capacity(peers.len());
+        for chunk in peers.chunks(MESH_PARALLEL) {
+            thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(chunk.len());
+                for onion in chunk {
+                    let onion = onion.as_str();
+                    let advertise = advertise;
+                    let transport = transport;
+                    handles.push(scope.spawn(move || {
+                        self.sync_one_mesh_peer(onion, advertise, transport)
+                    }));
+                }
+                for handle in handles {
+                    if let Ok(Some(peer)) = handle.join() {
+                        sources.push(peer);
+                    }
+                }
+            });
+        }
+        sources
+    }
+
+    fn sync_one_mesh_peer(
+        &self,
+        onion: &str,
+        advertise: &[String],
+        transport: &Arc<DirectoryTransport>,
+    ) -> Option<MeshPeer> {
+        let peer = MeshPeer {
+            onion: onion.to_string(),
+            transport: Arc::clone(transport),
+        };
+        let own = self.own_onions();
+        match peer.pex(advertise) {
+            Ok(remote) => {
+                let mut table = self
+                    .discovery_peers
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner());
+                let _ = table.ingest_pex(onion, &remote, &own);
+                let _ = table.mark_ok(onion);
+            }
+            Err(_) => {
+                let mut table = self
+                    .discovery_peers
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner());
+                let _ = table.mark_fail(onion);
+                return None;
+            }
+        }
+        self.catch_up_from_mesh_peer(onion, &peer);
+        Some(peer)
     }
 
     fn catch_up_from_mesh_peer(&self, peer: &str, source: &dyn Source) {
@@ -310,5 +415,11 @@ mod tests {
         assert_eq!(table.len(), 2);
         assert!(table.peers().contains_key(&fake_onion(1)));
         assert!(table.peers().contains_key(&fake_onion(2)));
+    }
+
+    #[test]
+    fn bootstrap_ramp_is_strictly_faster_than_steady_state() {
+        assert!(MESH_BOOTSTRAP_SECS.iter().all(|secs| *secs < MESH_PASS_SECS));
+        assert!(MESH_PARALLEL >= 2);
     }
 }

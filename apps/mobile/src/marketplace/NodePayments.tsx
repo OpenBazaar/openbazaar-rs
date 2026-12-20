@@ -395,9 +395,24 @@ export function OrderPayment({
   // carried by the step it produced, never by long lived state, so a refused
   // or superseded attempt cannot leave it armed behind the user's back. The
   // consequence is stated in the dialog that asks for the passphrase.
+  // Poll faster while waiting for chain/payment confirmation; slow down once settled.
   const resource = useNodeResource(
     () => fetchOrder(id),
-    12000,
+    order => {
+      if (!order) return 3000
+      if (orderPollingDone(order)) return 30000
+      const status = order.status
+      if (
+        status === 'Awaiting payment' ||
+        status === 'Payment seen' ||
+        status === 'Awaiting funding' ||
+        status === 'Funding seen' ||
+        status === 'Awaiting vendor terms'
+      ) {
+        return 3000
+      }
+      return 8000
+    },
     true,
     orderPollingDone
   )

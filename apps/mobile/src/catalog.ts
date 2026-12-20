@@ -332,6 +332,14 @@ export async function fetchCatalog(): Promise<ShopCatalog> {
   return parseCatalog(await readJson(response));
 }
 
+/** Lightweight fingerprint so the UI can refresh only when the catalog changes. */
+export async function fetchCatalogRevision(): Promise<string> {
+  const raw = await openJson("/catalog/revision");
+  if (!raw || typeof raw !== "object") return "";
+  const revision = (raw as { revision?: unknown }).revision;
+  return typeof revision === "string" ? revision : "";
+}
+
 export async function paired(path: string, init?: RequestInit): Promise<unknown> {
   const response = await pairedResponse(path, init);
   if (init?.method === "DELETE") {
