@@ -138,7 +138,7 @@ fn selective_get_records_returns_only_requested_hashes() {
     .unwrap();
 
     let dir = TempDir::new();
-    let mut replica = Replica::open(&dir.0).unwrap();
+    let mut replica = Replica::open(&dir.0, crate::NetworkMode::Testnet4).unwrap();
     replica.accept_store(&store.encode().unwrap()).unwrap();
     replica
         .accept_catalog_index(&index.encode().unwrap())
@@ -193,7 +193,7 @@ fn add_edit_remove_propagate_incrementally_via_discovery_pull() {
     .unwrap();
 
     let intro_dir = TempDir::new();
-    let mut intro = Replica::open(&intro_dir.0).unwrap();
+    let mut intro = Replica::open(&intro_dir.0, crate::NetworkMode::Testnet4).unwrap();
     intro.accept_store(&store.encode().unwrap()).unwrap();
     intro
         .accept_catalog_index(&index1.encode().unwrap())
@@ -282,7 +282,7 @@ fn missing_hash_fetch_uses_get_records_not_full_listings() {
     .unwrap();
 
     let intro_dir = TempDir::new();
-    let mut intro = Replica::open(&intro_dir.0).unwrap();
+    let mut intro = Replica::open(&intro_dir.0, crate::NetworkMode::Testnet4).unwrap();
     intro.accept_store(&store.encode().unwrap()).unwrap();
     intro
         .accept_catalog_index(&index.encode().unwrap())
@@ -529,7 +529,7 @@ fn phase2_preserves_private_follows_and_lazy_images() {
     .unwrap();
 
     let intro_dir = TempDir::new();
-    let mut intro = Replica::open(&intro_dir.0).unwrap();
+    let mut intro = Replica::open(&intro_dir.0, crate::NetworkMode::Testnet4).unwrap();
     intro.accept_store(&store.encode().unwrap()).unwrap();
     intro
         .accept_catalog_index(&index.encode().unwrap())
@@ -573,7 +573,7 @@ fn get_index_respects_minimum_sequence() {
     )
     .unwrap();
     let dir = TempDir::new();
-    let mut replica = Replica::open(&dir.0).unwrap();
+    let mut replica = Replica::open(&dir.0, crate::NetworkMode::Testnet4).unwrap();
     replica.accept_store(&store.encode().unwrap()).unwrap();
     replica
         .accept_catalog_index(&index.encode().unwrap())

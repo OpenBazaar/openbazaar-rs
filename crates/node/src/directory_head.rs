@@ -69,6 +69,18 @@ impl Heads {
         Self { dir: dir.to_path_buf(), document, legacy, last_current, refused }
     }
 
+    /// No shipped operator key: ignore any saved head and accept none.
+    pub(crate) fn load_unkeyed(dir: &Path) -> Self {
+        let last_current = fs::read_to_string(dir.join("head-checked")).ok().and_then(|text| text.trim().parse().ok()).unwrap_or(0);
+        Self {
+            dir: dir.to_path_buf(),
+            document: None,
+            legacy: None,
+            last_current,
+            refused: None,
+        }
+    }
+
     pub(crate) fn document(&self) -> Option<&SeedDocument> {
         self.document.as_ref()
     }

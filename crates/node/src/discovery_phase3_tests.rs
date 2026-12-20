@@ -88,7 +88,7 @@ struct MeshReplica {
 impl MeshReplica {
     fn new(_label: &str, dir: &TempDir) -> Self {
         Self {
-            inner: Mutex::new(Replica::open(&dir.0).unwrap()),
+            inner: Mutex::new(Replica::open(&dir.0, crate::NetworkMode::Testnet4).unwrap()),
             ads: Mutex::new(Vec::new()),
             seed_intros_used: Mutex::new(false),
         }
@@ -302,14 +302,15 @@ fn phase3_acceptance_independent_replicas_propagate_without_seed_intros() {
 #[test]
 fn reusable_transport_arti_and_socks5_paths() {
     let dir = TempDir::new();
-    let arti = DirectoryTransport::open(&dir.0.join("tor-client"), None).expect("arti transport");
+    let arti =
+        DirectoryTransport::open(&dir.0.join("tor-client"), None, false).expect("arti transport");
     assert_eq!(arti.kind(), TransportKind::Arti);
     assert_eq!(arti.arti_opens(), 1);
     let again = Arc::clone(&arti);
     assert!(Arc::ptr_eq(&arti, &again));
 
-    let socks =
-        DirectoryTransport::open_socks5("socks5h://127.0.0.1:9050").expect("socks transport");
+    let socks = DirectoryTransport::open_socks5("socks5h://127.0.0.1:9050", false)
+        .expect("socks transport");
     assert_eq!(socks.kind(), TransportKind::Socks5);
     assert_eq!(socks.arti_opens(), 0);
 }

@@ -251,10 +251,13 @@ impl Node {
             |incoming| {
                 let discovery_in_flight = Arc::clone(&discovery_in_flight);
                 async move {
+                    let mainnet = self.network == NetworkMode::Mainnet;
                     let result = tormail::serve_request(
                         incoming,
                         &self.mailbox,
                         gate,
+                        tormail::query_magic(mainnet),
+                        tormail::submit_magic(mainnet),
                         |kind, id, body| {
                             if tormail::is_discovery_query(kind) {
                                 let current = discovery_in_flight.fetch_add(1, Ordering::Relaxed);

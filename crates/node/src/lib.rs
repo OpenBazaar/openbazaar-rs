@@ -534,7 +534,7 @@ impl Node {
         let own_store = own.id;
         catalog.stores.retain(|store| store.id != own_store);
         catalog.stores.extend(own.record);
-        let mut seed_replica = directory::Replica::open(&dir)?;
+        let mut seed_replica = directory::Replica::open(&dir, network)?;
         let discovery = discovery::Discovery::open_with_policy(&dir, local.discovery_abuse.clone())?;
         let discovery_root = dir.join("discovery");
         let discovery_curation = discovery_curation::CurationOverlay::open(&discovery_root)?;
