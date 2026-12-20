@@ -14,6 +14,7 @@
 /// instead: its own data folder and webview storage, its node's keys in a file
 /// vault rather than the OS keychain, and no hand-off to an app already open.
 mod build;
+mod deep_link;
 mod node;
 mod tray;
 mod updates;
@@ -32,8 +33,11 @@ struct NodeState(Mutex<Option<node::Sidecar>>);
 pub fn run() {
     let mut builder = tauri::Builder::default();
     if separate_profile().is_none() {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             focus_main_window(app);
+            if let Some(url) = deep_link::from_args(args) {
+                deliver_deep_link(app, &url);
+            }
         }));
     }
     let app = builder
@@ -68,6 +72,13 @@ pub fn run() {
             app.manage(updates::UpdaterState::for_app(app.handle()));
             tray::install(app.handle())?;
             updates::start_schedule(app.handle().clone());
+            if let Some(url) = deep_link::from_args(std::env::args()) {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    deliver_deep_link(&handle, &url);
+                });
+            }
             let handle = app.handle().clone();
             std::thread::spawn(move || start(handle));
             Ok(())
@@ -303,6 +314,15 @@ pub(crate) fn focus_main_window(app: &AppHandle) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+    }
+}
+
+/// Forward an `openbazaar://store/...` link into the shop webview.
+fn deliver_deep_link(app: &AppHandle, url: &str) {
+    focus_main_window(app);
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        let script = deep_link::inject_script(url);
+        let _ = window.eval(&script);
     }
 }
 
