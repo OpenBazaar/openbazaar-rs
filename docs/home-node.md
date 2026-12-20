@@ -15,7 +15,9 @@ The wire format is in [home-node-protocol.md](home-node-protocol.md). Code:
 
 ## Set it up
 
-The node runs on testnet4 only (test coins). Pick one:
+The node runs on Bitcoin mainnet by default. Test coins: pass `--network testnet4`, or for the desktop app set `OB_NETWORK=testnet4`, choose Testnet4 under Settings → Bitcoin, or write `testnet4` in a `network` file in the app data folder. Mainnet has no shipped directory bootstrap, no default Monero daemons, and no default Lightning LSP yet; add `--xmr-daemon` and Lightning flags yourself if you need those rails. Packaged home-node units start on mainnet with Bitcoin and Tor only.
+
+Pick one:
 
 **The desktop app.** Settings → Home node → **Run this computer as a home
 node**. The app restarts its own node with remote access on. It serves only
@@ -38,7 +40,7 @@ logged-in user, so the vault key lives in that user's Keychain; turn on
 automatic login if the Mac must come back after a power cut.
 
 **One command, from source.** `cargo build --release -p ob-node`, then
-`ob-node serve --remote --lan --data-dir DIR --vault passphrase`
+`ob-node serve --remote --lan --data-dir DIR --vault passphrase --network mainnet`
 (add `--web-dir apps/mobile/dist` to serve the web shop to Tor Browser).
 
 `--remote` publishes the onion service. `--lan` opens port 8790 on the home

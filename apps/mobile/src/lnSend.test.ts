@@ -16,6 +16,14 @@ test("an invoice for another network is refused before the node is asked", () =>
   assert.equal(lnInvoiceOf(` lightning:${SIGNET_INVOICE} `), SIGNET_INVOICE);
 });
 
+test("a mainnet Lightning invoice is accepted only on mainnet", () => {
+  assert.equal(lnInvoiceProblem("lnbc200u1pjexample", "bitcoin"), null);
+  assert.match(lnInvoiceProblem(SIGNET_INVOICE, "bitcoin") ?? "", /for Mutinynet/);
+  assert.match(lnInvoiceProblem("lntb200u1pjexample", "bitcoin") ?? "", /for testnet4/);
+  assert.equal(lnAddressProblem("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", "bitcoin"), null);
+  assert.match(lnAddressProblem("tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", "bitcoin") ?? "", /not on mainnet/);
+});
+
 test("a withdrawal goes to an address on the Lightning network, not the wallet's", () => {
   assert.equal(lnAddressProblem("tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", "signet"), null);
   assert.match(lnAddressProblem("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", "signet") ?? "", /not on Mutinynet/);

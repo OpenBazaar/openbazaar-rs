@@ -100,9 +100,10 @@ export function SidebarUtilities({
         <NavItem icon="grid" active={section === "store-labels"} onClick={() => onNavigate("store-labels")}>Store labels</NavItem>
         <NavItem icon="globe" active={section === "home-node"} onClick={() => onNavigate("home-node")}>Home node</NavItem>
         {!servedByHomeNode() && <NavItem icon="globe" active={section === "browsers"} onClick={() => onNavigate("browsers")}>Browsers</NavItem>}
+        <NavItem icon="wallet" active={section === "bitcoin"} onClick={() => onNavigate("bitcoin")}>Bitcoin</NavItem>
         <NavItem icon="bolt" active={section === "lightning"} onClick={() => onNavigate("lightning")}>Lightning</NavItem>
-        {testnet4 && <NavItem icon="wallet" active={section === "zcash"} onClick={() => onNavigate("zcash")}>Zcash</NavItem>}
-        {testnet4 && <NavItem icon="wallet" active={section === "monero"} onClick={() => onNavigate("monero")}>Monero</NavItem>}
+        <NavItem icon="wallet" active={section === "zcash"} onClick={() => onNavigate("zcash")}>Zcash</NavItem>
+        <NavItem icon="wallet" active={section === "monero"} onClick={() => onNavigate("monero")}>Monero</NavItem>
         <NavItem icon="shield" active={section === "tor"} onClick={() => onNavigate("tor")}>Tor</NavItem>
         {updater.available && <NavItem icon="bolt" active={section === "updates"} onClick={() => onNavigate("updates")}>App updates</NavItem>}
         <NavItem icon="globe" active={section === "follows"} onClick={() => onNavigate("follows")}>Followed stores</NavItem>

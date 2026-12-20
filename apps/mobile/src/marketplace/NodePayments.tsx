@@ -108,9 +108,10 @@ export function NetworkBadge() {
       ? 'Testnet4 · test coins, no value'
       : 'Mainnet'
     : shortLabel
+  const networkClass = info?.network === 'testnet4' ? 'is-testnet' : info?.network === 'mainnet' ? 'is-mainnet' : ''
   return (
     <details
-      className={`ob-network-pill ${network.error ? 'is-offline' : !network.data ? 'is-loading' : ''}`}
+      className={`ob-network-pill ${networkClass} ${network.error ? 'is-offline' : !network.data ? 'is-loading' : ''}`.trim()}
     >
       <summary title={info ? `${detailTitle} · ${chainHeightLabel(info)}` : shortLabel}>
         <span className='ob-status-dot' aria-hidden='true' />
@@ -250,7 +251,9 @@ export function WalletPanel({ currency, onOrders, embedded = false }: {
   const pairingPrompt = pairingWalletPrompt(pairingKind(onThisComputer()))
   const address = current && freshAddress?.network === current.network ? freshAddress.address : current?.receiveAddress
   const testCoins = current?.network !== 'mainnet'
+  const needsBackup = !!status && (status.state === 'setup' || !status.backupConfirmed)
   const receiveBlocked = !address || mismatch || !!wallet.error || !!network.error || pairing
+    || (current?.network === 'mainnet' && needsBackup)
   const dueOrders = (orders.data ?? []).filter(order =>
     order.status === ORDER_STATUS.awaitingPayment && payKind(order) === 'btc' && !order.payTxid && !order.paying && amountDue(order.totalSats, order.receivedSats) > 0)
   async function refresh() {
@@ -330,9 +333,13 @@ export function WalletPanel({ currency, onOrders, embedded = false }: {
         </div>
         {current?.syncError && <p className='ob-wallet-sync-error' role='alert'>Balance may be out of date. {current.syncError}{checkedAt ? ` Checked again at ${new Date(checkedAt).toLocaleTimeString(undefined, { timeStyle: 'short' })}.` : ''} <button type='button' className='ob-text-link' disabled={refreshing || wallet.loading} onClick={() => void refresh()}>Try again</button></p>}
       </section>
-      {status && (status.state === 'setup' || !status.backupConfirmed) && <div className='ob-wallet-alert' role='status'>
-        <p>{status.state === 'setup' ? 'Protect your wallet before making a payment.' : 'Your wallet backup has not been confirmed.'}</p>
-        <button type='button' className='ob-secondary' onClick={() => setSettings(true)}>{status.state === 'setup' ? 'Protect wallet' : 'Back up wallet'}</button>
+      {needsBackup && <div className='ob-wallet-alert' role='status'>
+        <p>{current?.network === 'mainnet'
+          ? (status?.state === 'setup'
+            ? 'Protect your wallet and confirm your recovery phrase backup before receiving real bitcoin.'
+            : 'Confirm your recovery phrase backup before receiving real bitcoin.')
+          : (status?.state === 'setup' ? 'Protect your wallet before making a payment.' : 'Your wallet backup has not been confirmed.')}</p>
+        <button type='button' className='ob-secondary' onClick={() => setSettings(true)}>{status?.state === 'setup' ? 'Protect wallet' : 'Back up wallet'}</button>
       </div>}
       {dueOrders.length > 0 && onOrders && <div className='ob-wallet-attention'>
         <div><strong>{dueOrders.length} {dueOrders.length === 1 ? 'order awaits' : 'orders await'} payment</strong><p>Review and pay each seller separately from your orders.</p></div>
@@ -343,14 +350,15 @@ export function WalletPanel({ currency, onOrders, embedded = false }: {
         <aside className='ob-wallet-receive-panel' aria-labelledby='ob-receive-title'>
           <h2 id='ob-receive-title'>Fund your wallet</h2>
           <p>{current?.network === 'testnet4' ? 'Receive testnet4 bitcoin from a faucet or another testnet4 wallet.' : 'Transfer bitcoin here from another wallet to pay for purchases.'}</p>
-          {address && !mismatch && !pairing ? <div className='ob-wallet-receive'>
+          {address && !mismatch && !pairing && !(current?.network === 'mainnet' && needsBackup) ? <div className='ob-wallet-receive'>
             <CopyPaymentValue label='Receive address' value={address} button />
             <div className='ob-wallet-receive-actions'>
               <button className='ob-secondary' type='button' disabled={receiveBlocked} onClick={() => setReceive(true)}>Show QR code</button>
               <button className='ob-text-link' type='button' disabled={busy || receiveBlocked} onClick={() => void nextAddress()}>{busy ? 'Creating address…' : 'New address'}</button>
             </div>
-          </div> : <p className='ob-wallet-note'>The receive address is unavailable until your node connects.</p>}
-          {current?.network && address && !mismatch && !pairing && (
+          </div> : <p className='ob-wallet-note'>{current?.network === 'mainnet' && needsBackup ? 'Confirm your recovery phrase backup before a receive address is shown.' : 'The receive address is unavailable until your node connects.'}</p>}
+          {current?.network === 'testnet4' && <p className='ob-wallet-faucet'>Need test coins? <a className='ob-inline-link' href='https://mempool.space/testnet4/faucet' target='_blank' rel='noreferrer'>Open testnet4 faucet ↗</a><small>Opens an external website.</small></p>}
+          {current?.network && address && !mismatch && !pairing && !(current?.network === 'mainnet' && needsBackup) && (
             <OnrampPanel
               mode='wallet'
               network={current.network}
