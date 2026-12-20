@@ -55,7 +55,9 @@ export function LightningSettings() {
       ) : !ln.enabled ? (
         <section className='ob-settings-card'>
           <h2>Lightning is off on this node</h2>
-          <p>Turn Lightning on now to run an LDK node for direct orders. On testnet4 it connects to Mutinynet signet through the public Mutinynet LSP.</p>
+          <p>{ln.network === 'bitcoin'
+            ? 'Turn Lightning on to run an LDK node for direct orders. On mainnet, name a chain source and an LSP (or open channels by hand) and run the node through Tor.'
+            : 'Turn Lightning on now to run an LDK node for direct orders. On testnet4 it connects to Mutinynet signet through the public Mutinynet LSP.'}</p>
           <FormError message={toggle.error} />
           <div className='ob-form-actions'>
             <button
