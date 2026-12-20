@@ -168,14 +168,15 @@ test('Monero settings switch your own store on, and say why orders are declined'
   await expect(page.getByRole('alert').filter({ hasText: 'Monero orders are declined for now. Monero is off on this node' })).toBeVisible()
 })
 
-test('Settings has no Zcash page on a mainnet node', async ({ page }) => {
+test('Settings keeps Bitcoin, Lightning, Zcash, and Monero on a mainnet node', async ({ page }) => {
   const network = await (await page.request.get('/network')).json()
   await page.route('**/network', route => route.fulfill({ json: { ...network, network: 'mainnet' } }))
   await page.goto('/', { waitUntil: 'networkidle' })
   await expect(page.locator('.ob-network-pill > summary')).toContainText('Mainnet')
   await settingsToggle(page).click()
   const settings = page.getByRole('navigation', { name: 'Settings', exact: true })
+  await expect(settings.getByRole('button', { name: 'Bitcoin', exact: true })).toBeVisible()
   await expect(settings.getByRole('button', { name: 'Lightning', exact: true })).toBeVisible()
-  await expect(settings.getByRole('button', { name: 'Zcash', exact: true })).toHaveCount(0)
-  await expect(settings.getByRole('button', { name: 'Monero', exact: true })).toHaveCount(0)
+  await expect(settings.getByRole('button', { name: 'Zcash', exact: true })).toBeVisible()
+  await expect(settings.getByRole('button', { name: 'Monero', exact: true })).toBeVisible()
 })
