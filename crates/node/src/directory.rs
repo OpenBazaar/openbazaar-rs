@@ -1573,7 +1573,7 @@ impl Node {
         let secret = SecretKey::from_slice(&secret_bytes)
             .map_err(|_| "the admission signing key is not a valid secret key".to_string())?;
         let Some(expected) = crate::seeds::document_key(self.network) else {
-            return Err("no mainnet directory operator".into());
+            return Err("no shipped directory operator for this network".into());
         };
         if secret.x_only_public_key(&Secp256k1::new()).0.serialize() != *expected {
             return Err(
@@ -1668,7 +1668,7 @@ impl Node {
             return Ok(None);
         };
         let Some(key) = crate::seeds::document_key(self.network) else {
-            return Err("no mainnet directory operator".into());
+            return Err("no shipped directory operator for this network".into());
         };
         self.try_issue_admission_index_with(&secret, key)
     }
@@ -1768,13 +1768,13 @@ impl Node {
                 tormail::SUBMIT_LISTING => replica.accept_listing(body),
                 tormail::SUBMIT_DOCUMENT => match crate::seeds::document_key(self.network) {
                     Some(key) => replica.accept_document_at(body, key, tip).map(|_| ()),
-                    None => Err("no mainnet directory operator".into()),
+                    None => Err("no shipped directory operator for this network".into()),
                 },
                 tormail::SUBMIT_ADMISSION => replica.accept_admission(body).map(|_| ()),
                 tormail::SUBMIT_CATALOG_INDEX => replica.accept_catalog_index(body),
                 tormail::SUBMIT_ADMISSION_INDEX => match crate::seeds::document_key(self.network) {
                     Some(key) => replica.accept_admission_index(body, key),
-                    None => Err("no mainnet directory operator".into()),
+                    None => Err("no shipped directory operator for this network".into()),
                 },
                 tormail::SUBMIT_POW_LEASE => Ok(()),
                 _ => Err("unknown directory submission".into()),
@@ -3567,7 +3567,7 @@ pub(crate) fn pull_onions(
     network: NetworkMode,
 ) -> Result<(u64, Vec<String>), String> {
     let key = crate::seeds::document_key(network).ok_or_else(|| {
-        "mainnet has no shipped directory operator yet; fetch-seed cannot verify a head".to_string()
+        "this network has no shipped directory operator; fetch-seed cannot verify a head".to_string()
     })?;
     let mut replica = Replica::open(dir, network).map_err(|err| err.to_string())?;
     let transport = DirectoryTransport::open(
@@ -3620,7 +3620,7 @@ pub(crate) fn submit_admission_index(
     network: NetworkMode,
 ) -> Result<Vec<(String, bool)>, String> {
     let key = crate::seeds::document_key(network).ok_or_else(|| {
-        "mainnet has no shipped directory operator yet; an admission snapshot cannot be verified"
+        "this network has no shipped directory operator; an admission snapshot cannot be verified"
             .to_string()
     })?;
     let index = AdmissionIndex::decode(bytes).map_err(|err| err.to_string())?;
@@ -4559,29 +4559,33 @@ mod tests {
 
     #[test]
     fn the_shipped_introductions_are_v3_onions() {
-        for onion in crate::seeds::INTRODUCTIONS {
+        for onion in crate::seeds::INTRODUCTIONS
+            .iter()
+            .chain(crate::seeds::MAINNET_INTRODUCTIONS.iter())
+        {
             tormail::OnionAddress::parse(onion).unwrap();
         }
     }
 
     #[test]
-    fn mainnet_replica_does_not_dial_testnet4_introductions() {
+    fn mainnet_replica_bootstraps_mainnet_introductions_not_testnet4() {
         let dir = TempDir::new();
         let replica = Replica::open(&dir.0, crate::NetworkMode::Mainnet).unwrap();
-        assert!(replica.introduction_hosts().is_empty());
+        let hosts = replica.introduction_hosts();
+        assert_eq!(
+            hosts,
+            crate::seeds::MAINNET_INTRODUCTIONS
+                .iter()
+                .map(|onion| (*onion).to_string())
+                .collect::<Vec<_>>()
+        );
+        for host in &hosts {
+            assert!(
+                !crate::seeds::INTRODUCTIONS.contains(&host.as_str()),
+                "mainnet must not dial testnet4 introductions: {host}"
+            );
+        }
         assert!(replica.head().is_none());
-    }
-
-    #[test]
-    fn mainnet_fetch_seed_refuses_without_a_directory_operator() {
-        let dir = TempDir::new();
-        let err = pull_onions(
-            &dir.0,
-            &["a5kon2xfzc2myexkxvvrdcw73jare5ptov4cyu3zp6alfcthge7ilmqd.onion".into()],
-            NetworkMode::Mainnet,
-        )
-        .unwrap_err();
-        assert!(err.contains("no shipped directory operator"), "{err}");
     }
 
     fn terms_for(secret: &bitcoin::secp256k1::SecretKey) -> DirectoryTerms {

@@ -16,7 +16,7 @@ use crate::slug::listing_slug;
 use crate::verify::to_hex;
 
 const MAX_HEAD: usize = 16 * 1024;
-const SECURITY: &str = "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'\r\n";
+const SECURITY: &str = "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; base-uri 'none'; form-action 'self'; frame-ancestors 'none'\r\n";
 
 /// Serve until `stop` is set (or forever when `stop` is never set).
 pub fn serve(cache: CatalogCache, stop: Option<Arc<AtomicBool>>) -> std::io::Result<()> {
@@ -100,6 +100,12 @@ fn route(method: &str, path: &str, query: &str, cache: &CatalogCache) -> Vec<u8>
             ))
         }
         "/health" | "/api/health" => json_ok(&json!({ "ok": true, "stores": cache.stores().len() })),
+        "/brand/ob-mark.svg" => bytes_response(
+            "200 OK",
+            "image/svg+xml; charset=utf-8",
+            include_bytes!("../assets/ob-mark.svg"),
+            true,
+        ),
         "/api/stores" => {
             let stores: Vec<Value> = cache
                 .stores()
@@ -342,9 +348,9 @@ mod tests {
 
         let home = String::from_utf8(route("GET", "/", "", &cache)).unwrap();
         assert!(home.contains("200 OK"));
-        assert!(home.contains("Marketplace"));
         assert!(home.contains("Search marketplace"));
         assert!(home.contains("Mainnet"));
+        assert!(home.contains("/brand/ob-mark.svg"));
         assert!(home.contains("Read-only web preview"));
 
         let search = String::from_utf8(route("GET", "/", "q=socks&category=Clothing", &cache)).unwrap();
@@ -367,6 +373,6 @@ mod tests {
 
         cache.replace(vec![]);
         let empty = String::from_utf8(route("GET", "/", "", &cache)).unwrap();
-        assert!(empty.contains("No stores have been discovered"));
+        assert!(empty.contains("No products yet"));
     }
 }

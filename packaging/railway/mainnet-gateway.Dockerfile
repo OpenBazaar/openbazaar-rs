@@ -29,10 +29,9 @@ ARG OB_BUILD_COMMIT=unknown
 ARG OB_BUILD_DIRTY=false
 ARG OB_BUILD_KIND=dev
 ENV OB_BUILD_COMMIT=$OB_BUILD_COMMIT OB_BUILD_DIRTY=$OB_BUILD_DIRTY OB_BUILD_KIND=$OB_BUILD_KIND
-RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git,sharing=locked \
-    --mount=type=cache,id=cargo-target-mainnet-gateway,target=/src/target,sharing=locked \
-    cargo build --release --locked -p ob-node -p ob-gateway \
+# No BuildKit cache mounts: Railway rejects `--mount=type=cache` without its
+# cacheKey prefix ("cache mount ... is missing the cacheKey prefix from its id").
+RUN cargo build --release --locked -p ob-node -p ob-gateway \
     && cp target/release/ob-node /ob-node \
     && cp target/release/ob-gateway /ob-gateway
 

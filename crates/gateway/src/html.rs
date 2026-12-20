@@ -65,171 +65,236 @@ fn summary(text: &str, max: usize) -> String {
 }
 
 fn site_css() -> &'static str {
+    // Tokens mirror apps/mobile/public/marketplace.css (product theme).
+    // Dark-first defaults; OS light via prefers-color-scheme.
     r#"
 :root {
-  color-scheme: dark light;
-  --ink: #e8eef2;
-  --muted: #9aadb8;
-  --paper: #0b1218;
-  --line: #24333d;
-  --blue: #5aa7c7;
-  --blue-deep: #3d7f9a;
-  --surface: #121b22;
-  --surface-2: #18232c;
-  --badge: #1d2c36;
-  --warn: #c9a227;
+  color-scheme: dark;
+  --ob-ink: #F9FAFB;
+  --ob-paper: #0B0F17;
+  --ob-line: #1F2937;
+  --ob-line-hover: #374151;
+  --ob-surface: #111827;
+  --ob-subtle: #111827;
+  --ob-secondary: #9CA3AF;
+  --ob-muted: #9CA3AF;
+  --ob-brand: #2563EB;
+  --ob-brand-hover: #3B82F6;
+  --ob-selected: #1E3A5F;
+  --ob-gutter: clamp(20px, 2.5vw, 40px);
+  --ob-content-max: 1400px;
+  --ob-mainnet-fg: #b7dccb;
+  --ob-mainnet-bg: #17241e;
+  --ob-mainnet-border: #2a4036;
+  --ob-mainnet-dot: #6fbf9a;
+  --ob-testnet-fg: #eed29a;
+  --ob-testnet-bg: #231f17;
+  --ob-testnet-border: #3a3121;
+  --ob-testnet-dot: #e0ab4c;
 }
 @media (prefers-color-scheme: light) {
   :root {
-    --ink: #203c4b;
-    --muted: #5c6b73;
-    --paper: #f4f7f8;
-    --line: #d5dde0;
-    --blue: #285b73;
-    --blue-deep: #1a3f52;
-    --surface: #ffffff;
-    --surface-2: #f7fafb;
-    --badge: #e8eef1;
-    --warn: #8a6a12;
+    color-scheme: light;
+    --ob-ink: #173b58;
+    --ob-paper: #f8fafc;
+    --ob-line: #dce4ed;
+    --ob-line-hover: #c5ced8;
+    --ob-surface: #ffffff;
+    --ob-subtle: #edf3f9;
+    --ob-secondary: #536779;
+    --ob-muted: #617588;
+    --ob-brand: #1062a9;
+    --ob-brand-hover: #025a92;
+    --ob-selected: #dcecfb;
+    --ob-mainnet-fg: #1f5c45;
+    --ob-mainnet-bg: #eef6f1;
+    --ob-mainnet-border: #cfe0d6;
+    --ob-mainnet-dot: #3d8f6e;
+    --ob-testnet-fg: #6b4a0e;
+    --ob-testnet-bg: #fbf4e2;
+    --ob-testnet-border: #efe3c4;
+    --ob-testnet-dot: #c08a2a;
   }
 }
 * { box-sizing: border-box; }
 body {
   margin: 0;
-  font-family: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
-  color: var(--ink);
-  background:
-    radial-gradient(1100px 520px at 8% -12%, rgba(90,167,199,0.16), transparent 58%),
-    radial-gradient(900px 480px at 100% 0%, rgba(32,60,75,0.22), transparent 55%),
-    linear-gradient(180deg, #0a1015 0%, var(--paper) 42%, #0d141a 100%);
   min-height: 100vh;
+  font: 14px/1.5 "Instrument Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
+  color: var(--ob-ink);
+  background: var(--ob-paper);
 }
-@media (prefers-color-scheme: light) {
-  body {
-    background:
-      radial-gradient(1200px 600px at 10% -10%, rgba(40,91,115,0.12), transparent 60%),
-      radial-gradient(900px 500px at 100% 0%, rgba(32,60,75,0.08), transparent 55%),
-      linear-gradient(180deg, #eef3f4 0%, var(--paper) 40%, #f3f1ea 100%);
-  }
-}
-a { color: var(--blue); }
+a { color: var(--ob-brand); }
 header.site {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem 1rem;
-  padding: 0.9rem 1.25rem; border-bottom: 1px solid var(--line);
-  background: color-mix(in srgb, var(--surface) 86%, transparent); backdrop-filter: blur(10px);
+  display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px;
+  min-height: 72px; padding: 12px var(--ob-gutter);
+  border-bottom: 1px solid var(--ob-line); background: var(--ob-paper);
   position: sticky; top: 0; z-index: 5;
 }
-header.site a.brand {
-  font-weight: 700; font-size: 1.15rem; letter-spacing: 0.02em;
-  color: var(--ink); text-decoration: none; flex: 0 0 auto;
+a.brand {
+  display: inline-flex; align-items: center; gap: 10px;
+  color: var(--ob-ink); text-decoration: none; flex: 0 0 auto;
+  font-size: 22px; font-weight: 500; letter-spacing: -1px;
 }
+a.brand .mark {
+  width: 42px; height: 42px; border-radius: 8px; overflow: hidden;
+  background: #071824; display: grid; place-items: center; flex-shrink: 0;
+}
+@media (prefers-color-scheme: light) {
+  a.brand .mark { background: transparent; border-radius: 0; }
+}
+a.brand .mark img { width: 42px; height: 42px; display: block; object-fit: contain; }
 header.site .search {
-  flex: 1 1 220px; display: flex; gap: 0.5rem; min-width: 0;
+  flex: 1 1 320px; max-width: min(960px, 100%); min-width: 0; margin-inline: 8px;
+  display: flex; align-items: stretch; gap: 0;
+  background: var(--ob-surface); border: 1px solid var(--ob-line); border-radius: 6px;
+  min-height: 48px; overflow: hidden;
+}
+header.site .search:focus-within {
+  border-color: var(--ob-brand);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ob-brand) 15%, transparent);
 }
 header.site .search input {
-  flex: 1; min-width: 0; min-height: 40px; padding: 0.55rem 0.8rem;
-  border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2);
-  color: var(--ink); font: inherit; font-size: 0.95rem;
+  flex: 1; min-width: 0; border: 0; background: transparent; color: var(--ob-ink);
+  padding: 0 14px; font: inherit; font-size: 16px; outline: none;
 }
-header.site .search button,
+header.site .search input::placeholder { color: var(--ob-muted); }
+header.site .search button {
+  border: 0; border-left: 1px solid var(--ob-line); background: transparent;
+  color: var(--ob-secondary); padding: 0 16px; font: inherit; font-weight: 500;
+  font-size: 14px; cursor: pointer;
+}
+header.site .search button:hover { color: var(--ob-ink); background: var(--ob-subtle); }
 .cta {
   display: inline-flex; align-items: center; justify-content: center;
-  padding: 0.7rem 1.05rem; border-radius: 8px; text-decoration: none; border: 0;
-  font-family: ui-sans-serif, system-ui, sans-serif; font-weight: 600; font-size: 0.9rem; cursor: pointer;
+  min-height: 36px; padding: 8px 14px; border-radius: 8px; text-decoration: none;
+  font: inherit; font-weight: 500; font-size: 14px; cursor: pointer; border: 1px solid transparent;
 }
-header.site .search button { background: var(--blue); color: #fff; }
-.cta-primary { background: var(--blue); color: #fff; }
-.cta-primary:hover { background: var(--blue-deep); }
-.cta-secondary { background: transparent; color: var(--ink); border: 1px solid var(--line); }
+.cta-primary { background: var(--ob-brand); color: #fff; border-color: var(--ob-brand); }
+.cta-primary:hover { background: var(--ob-brand-hover); border-color: var(--ob-brand-hover); }
+.cta-secondary { background: var(--ob-surface); color: var(--ob-ink); border-color: var(--ob-line); }
+.cta-secondary:hover { background: var(--ob-subtle); border-color: var(--ob-brand); }
 .network-badge {
-  display: inline-flex; align-items: center; gap: 0.35rem;
-  padding: 0.3rem 0.65rem; border-radius: 999px; border: 1px solid var(--line);
-  background: var(--badge); color: var(--muted);
-  font-family: ui-sans-serif, system-ui, sans-serif; font-size: 0.75rem; font-weight: 600;
+  display: inline-flex; align-items: center; gap: 8px;
+  min-height: 36px; padding: 0 12px; border-radius: 999px;
+  border: 1px solid var(--ob-mainnet-border); background: var(--ob-mainnet-bg);
+  color: var(--ob-mainnet-fg); font-size: 13px; font-weight: 500; white-space: nowrap;
 }
-.network-badge.is-testnet { color: #f0d48a; border-color: #5a4a2c; background: #231f17; }
-@media (prefers-color-scheme: light) {
-  .network-badge.is-testnet { color: #8a6a12; border-color: #e0cf9a; background: #f8f1da; }
+.network-badge .dot {
+  width: 6px; height: 6px; border-radius: 50%; background: var(--ob-mainnet-dot); flex-shrink: 0;
 }
-.header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.55rem; margin-left: auto; }
-main { max-width: 1180px; margin: 0 auto; padding: 1.75rem 1.25rem 4rem; }
-.hero { display: grid; gap: 1.5rem; }
-@media (min-width: 720px) {
-  .hero.listing { grid-template-columns: 1.1fr 1fr; align-items: start; }
+.network-badge.is-testnet {
+  color: var(--ob-testnet-fg); background: var(--ob-testnet-bg); border-color: var(--ob-testnet-border);
+}
+.network-badge.is-testnet .dot { background: var(--ob-testnet-dot); }
+.header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-left: auto; }
+main { max-width: var(--ob-content-max); margin: 0 auto; padding: 28px var(--ob-gutter) 64px; }
+.page-intro { margin: 0 0 20px; color: var(--ob-secondary); font-size: 15px; max-width: 40rem; line-height: 1.55; }
+.hero { display: grid; gap: 28px; }
+@media (min-width: 860px) {
+  .hero.listing { grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); align-items: start; }
 }
 .card-media {
-  background: var(--surface); border: 1px solid var(--line); overflow: hidden;
-  aspect-ratio: 4/3; display: flex; align-items: center; justify-content: center;
+  background: var(--ob-subtle); border: 1px solid var(--ob-line); border-radius: 8px; overflow: hidden;
+  aspect-ratio: 1; display: flex; align-items: center; justify-content: center;
 }
 .card-media img { width: 100%; height: 100%; object-fit: cover; }
-.placeholder { color: var(--muted); font-size: 0.95rem; }
-h1 { font-size: clamp(1.7rem, 3.6vw, 2.4rem); line-height: 1.15; margin: 0 0 0.5rem; }
-.tagline, .meta { color: var(--muted); margin: 0 0 1rem; }
-.price { font-size: 1.35rem; font-weight: 700; margin: 0 0 1.25rem; }
-.price-sub { display: block; font-size: 0.85rem; font-weight: 500; color: var(--muted); margin-top: 0.2rem; }
-.cta-row { display: flex; flex-wrap: wrap; gap: 0.75rem; margin: 1.25rem 0; }
+.placeholder { color: var(--ob-muted); font-size: 14px; }
+h1 {
+  font-size: 30px; font-weight: 500; line-height: 1.25; letter-spacing: -0.7px;
+  margin: 0 0 8px;
+}
+.tagline, .meta { color: var(--ob-secondary); margin: 0 0 12px; font-size: 14px; }
+.meta a { color: var(--ob-secondary); text-decoration: none; }
+.meta a:hover { color: var(--ob-brand); }
+.price { font-size: 22px; font-weight: 600; margin: 0 0 18px; font-variant-numeric: tabular-nums; }
+.price-sub { display: block; font-size: 13px; font-weight: 400; color: var(--ob-secondary); margin-top: 4px; }
+.cta-row { display: flex; flex-wrap: wrap; gap: 12px; margin: 18px 0; }
 .toolbar {
-  display: flex; flex-wrap: wrap; gap: 0.75rem 1rem; align-items: center;
-  margin: 0 0 1.25rem; justify-content: space-between;
+  display: flex; flex-wrap: wrap; gap: 12px 16px; align-items: center;
+  margin: 0 0 20px;
 }
-.tabs { display: inline-flex; gap: 0.35rem; padding: 0.25rem; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.tabs { display: inline-flex; gap: 4px; }
 .tabs a {
-  text-decoration: none; color: var(--muted); padding: 0.45rem 0.85rem; border-radius: 8px;
-  font-family: ui-sans-serif, system-ui, sans-serif; font-size: 0.88rem; font-weight: 600;
+  text-decoration: none; color: var(--ob-secondary); padding: 8px 12px; border-radius: 8px;
+  font-size: 14px; font-weight: 500; border: 1px solid transparent;
 }
-.tabs a.is-active { background: var(--blue); color: #fff; }
-.pills { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.tabs a:hover { background: var(--ob-subtle); color: var(--ob-ink); }
+.tabs a.is-active {
+  background: var(--ob-selected); color: var(--ob-ink);
+  box-shadow: inset 0 -2px 0 var(--ob-brand);
+}
+.pills { display: flex; flex-wrap: wrap; gap: 8px; }
 .pills a {
-  text-decoration: none; color: var(--muted); border: 1px solid var(--line); background: var(--surface);
-  padding: 0.35rem 0.7rem; border-radius: 999px; font-family: ui-sans-serif, system-ui, sans-serif; font-size: 0.8rem;
+  text-decoration: none; color: var(--ob-secondary); border: 1px solid var(--ob-line);
+  background: var(--ob-surface); padding: 7px 12px; border-radius: 999px; font-size: 13px; font-weight: 500;
 }
-.pills a.is-active { color: var(--ink); border-color: var(--blue); background: color-mix(in srgb, var(--blue) 18%, var(--surface)); }
+.pills a:hover { background: var(--ob-subtle); border-color: var(--ob-brand); color: var(--ob-ink); }
+.pills a.is-active { background: var(--ob-brand); border-color: var(--ob-brand); color: #fff; }
 .grid {
-  display: grid; gap: 1rem;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-  margin-top: 0.5rem;
-}
-@media (min-width: 720px) {
-  .grid { grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); }
-}
-@media (min-width: 1100px) {
-  .grid { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
+  display: grid; gap: 28px 20px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));
 }
 .tile {
-  background: var(--surface); border: 1px solid var(--line); text-decoration: none; color: inherit;
-  display: flex; flex-direction: column; overflow: hidden; border-radius: 12px;
-  transition: transform 160ms ease, box-shadow 160ms ease, border-color 160ms ease;
+  text-decoration: none; color: inherit; display: flex; flex-direction: column; gap: 10px;
+  background: transparent; border: 0; border-radius: 0;
 }
-.tile:hover { transform: translateY(-2px); border-color: color-mix(in srgb, var(--blue) 45%, var(--line)); box-shadow: 0 10px 28px rgba(0,0,0,0.18); }
-.tile .thumb { aspect-ratio: 1; background: var(--surface-2); }
-.tile .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.tile .body { padding: 0.85rem 0.9rem 1rem; display: grid; gap: 0.35rem; }
-.tile h2 { font-size: 1rem; margin: 0; line-height: 1.3; }
-.tile .store { margin: 0; font-size: 0.82rem; color: var(--muted); }
-.tile .price { font-size: 0.95rem; margin: 0; }
+.tile .thumb {
+  aspect-ratio: 1; background: var(--ob-subtle); border: 1px solid var(--ob-line);
+  border-radius: 8px; overflow: hidden;
+}
+.tile:hover .thumb { border-color: var(--ob-line-hover); }
+.tile .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform 180ms ease; }
+.tile:hover .thumb img { transform: scale(1.045); }
+.tile .body { display: grid; gap: 4px; padding: 0 2px; }
+.tile h2 {
+  font-size: 16px; font-weight: 500; margin: 0; line-height: 1.35;
+  min-height: 2.7em; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.tile .store { margin: 0; font-size: 13px; color: var(--ob-secondary); }
+.tile .price { font-size: 16px; font-weight: 600; margin: 0; }
 .cat-badge {
-  display: inline-flex; width: fit-content; padding: 0.15rem 0.45rem; border-radius: 999px;
-  background: var(--badge); color: var(--muted); font-family: ui-sans-serif, system-ui, sans-serif; font-size: 0.72rem;
+  display: inline-flex; width: fit-content; padding: 2px 8px; border-radius: 999px;
+  background: var(--ob-subtle); border: 1px solid var(--ob-line);
+  color: var(--ob-secondary); font-size: 12px; font-weight: 500;
 }
-.about { white-space: pre-wrap; line-height: 1.55; }
-.banner-note, .empty {
-  margin: 0 0 1.25rem; padding: 0.9rem 1rem; border: 1px solid var(--line); border-left: 3px solid var(--blue);
-  border-radius: 10px; background: var(--surface); color: var(--muted);
-  font-family: ui-sans-serif, system-ui, sans-serif; font-size: 0.9rem; line-height: 1.5;
+.about { white-space: pre-wrap; line-height: 1.65; color: var(--ob-secondary); font-size: 15px; }
+.banner-note {
+  margin: 0 0 20px; color: var(--ob-muted); font-size: 13px; line-height: 1.5;
 }
-footer {
-  margin-top: 3rem; padding-top: 1.5rem; border-top: 1px solid var(--line);
-  color: var(--muted); font-family: ui-sans-serif, system-ui, sans-serif; font-size: 0.85rem; line-height: 1.55;
+.empty {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  text-align: center; gap: 10px; min-height: 280px; padding: 48px 20px;
+  color: var(--ob-secondary); font-size: 15px; line-height: 1.65; max-width: 28rem; margin: 0 auto;
+}
+.empty strong { color: var(--ob-ink); font-size: 22px; font-weight: 500; letter-spacing: -0.4px; }
+footer.site-foot {
+  margin-top: 48px; padding-top: 20px; border-top: 1px solid var(--ob-line);
+  color: var(--ob-muted); font-size: 13px; line-height: 1.55;
 }
 .banner {
-  width: 100%; max-height: 220px; object-fit: cover; border: 1px solid var(--line); margin-bottom: 1.25rem; border-radius: 12px;
+  width: 100%; max-height: 180px; object-fit: cover; border: 1px solid var(--ob-line);
+  margin-bottom: 20px; border-radius: 10px; background: var(--ob-subtle);
 }
-.store-head { display: flex; gap: 1rem; align-items: center; margin-bottom: 1rem; }
+.store-head { display: flex; gap: 16px; align-items: center; margin-bottom: 12px; }
 .avatar {
-  width: 72px; height: 72px; border-radius: 50%; object-fit: cover; border: 1px solid var(--line); background: var(--surface-2);
-  display: flex; align-items: center; justify-content: center; font-size: 1.6rem; font-weight: 700;
+  width: 64px; height: 64px; border-radius: 12px; object-fit: cover;
+  border: 3px solid var(--ob-surface); background: var(--ob-selected);
+  display: flex; align-items: center; justify-content: center; font-size: 1.4rem; font-weight: 600;
 }
-.store-tile .thumb { aspect-ratio: 1.4; display: grid; place-items: center; }
+.store-tile {
+  border: 1px solid var(--ob-line); border-radius: 10px; background: var(--ob-surface);
+  overflow: hidden; gap: 0;
+}
+.store-tile:hover { border-color: var(--ob-line-hover); }
+.store-tile .thumb {
+  aspect-ratio: auto; height: 76px; border: 0; border-radius: 0;
+  background: color-mix(in srgb, var(--ob-selected) 55%, var(--ob-surface));
+  display: grid; place-items: center;
+}
+.store-tile .thumb .avatar { margin-top: 24px; width: 48px; height: 48px; }
+.store-tile .body { padding: 28px 16px 16px; gap: 6px; }
+.store-tile h2 { min-height: 0; font-weight: 600; }
 "#
 }
 
@@ -268,6 +333,9 @@ fn layout(
 <meta name="twitter:description" content="{description}"/>
 {image_tags}
 {extra_meta}
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet"/>
 <style>
 {css}
 </style>
@@ -297,29 +365,35 @@ fn layout(
     )
 }
 
+fn brand_mark() -> &'static str {
+    r#"<span class="mark" aria-hidden="true"><img src="/brand/ob-mark.svg" width="42" height="42" alt=""/></span>"#
+}
+
+fn network_pill(network: &str) -> String {
+    let (class, label) = if network == "testnet4" {
+        ("network-badge is-testnet", "Testnet4")
+    } else {
+        ("network-badge", "Mainnet")
+    };
+    format!(
+        r#"<span class="{class}" role="status"><span class="dot" aria-hidden="true"></span>{label}</span>"#
+    )
+}
+
 fn simple_header() -> String {
     format!(
-        r#"<a class="brand" href="/">OpenBazaar</a>
+        r#"<a class="brand" href="/">{mark}<span>OpenBazaar</span></a>
 <div class="header-actions">
-  <a class="cta cta-secondary" href="{install}">Download OpenBazaar</a>
+  <a class="cta cta-secondary" href="{install}">Get OpenBazaar</a>
 </div>"#,
+        mark = brand_mark(),
         install = INSTALL_URL,
     )
 }
 
 fn marketplace_header(_origin: &str, query: &HomeQuery, network: &str) -> String {
-    let badge_class = if network == "testnet4" {
-        "network-badge is-testnet"
-    } else {
-        "network-badge"
-    };
-    let badge_label = if network == "testnet4" {
-        "Testnet4"
-    } else {
-        "Mainnet"
-    };
     format!(
-        r#"<a class="brand" href="/">OpenBazaar</a>
+        r#"<a class="brand" href="/">{mark}<span>OpenBazaar</span></a>
 <form class="search" method="get" action="/" role="search">
   <input type="search" name="q" value="{q}" placeholder="Search marketplace" aria-label="Search marketplace" maxlength="200"/>
   {category_hidden}
@@ -327,9 +401,10 @@ fn marketplace_header(_origin: &str, query: &HomeQuery, network: &str) -> String
   <button type="submit">Search</button>
 </form>
 <div class="header-actions">
-  <span class="{badge_class}">{badge_label}</span>
-  <a class="cta cta-primary" href="{install}">Download OpenBazaar</a>
+  {badge}
+  <a class="cta cta-secondary" href="{install}">Get OpenBazaar</a>
 </div>"#,
+        mark = brand_mark(),
         q = esc(&query.q),
         category_hidden = if query.category.is_empty() {
             String::new()
@@ -344,8 +419,7 @@ fn marketplace_header(_origin: &str, query: &HomeQuery, network: &str) -> String
         } else {
             String::new()
         },
-        badge_class = badge_class,
-        badge_label = badge_label,
+        badge = network_pill(network),
         install = INSTALL_URL,
     )
 }
@@ -435,8 +509,8 @@ pub fn render_home(origin: &str, stores: &[VerifiedStore], query: &HomeQuery, ne
 
     let content = if empty_catalog {
         r#"<div class="empty" role="status">
-  No stores have been discovered on this gateway yet. A fresh mainnet seed node fills in as peers and directories replicate signed catalogs.
-  Check back soon, or download OpenBazaar to browse over Tor and place orders.
+  <strong>No products yet</strong>
+  <span>This seed is still discovering stores on the network. Check back soon, or open OpenBazaar to browse over Tor.</span>
 </div>"#
             .to_string()
     } else if products_active {
@@ -484,7 +558,7 @@ pub fn render_home(origin: &str, stores: &[VerifiedStore], query: &HomeQuery, ne
         }
         if cards.is_empty() {
             format!(
-                r#"<div class="empty" role="status">No products match{}.</div>"#,
+                r#"<div class="empty" role="status"><strong>No matches</strong><span>No products match{}.</span></div>"#,
                 if query.is_empty_filter() {
                     String::new()
                 } else {
@@ -539,22 +613,20 @@ pub fn render_home(origin: &str, stores: &[VerifiedStore], query: &HomeQuery, ne
             ));
         }
         if cards.is_empty() {
-            r#"<div class="empty" role="status">No stores match this search.</div>"#.into()
+            r#"<div class="empty" role="status"><strong>No matches</strong><span>No stores match this search.</span></div>"#.into()
         } else {
             format!(r#"<div class="grid" role="list">{cards}</div>"#)
         }
     };
 
     let body = format!(
-        r#"<h1>Marketplace</h1>
-<p class="tagline">Browse verified OpenBazaar products and stores on the clearnet. Orders stay in the OpenBazaar app.</p>
-<p class="banner-note" role="note">Read-only web preview — download OpenBazaar to buy with Bitcoin, Lightning, or Monero.</p>
-<div class="toolbar">
+        r#"<div class="toolbar">
   {tabs}
   <div class="pills" aria-label="Categories">{pills}</div>
 </div>
 {content}
-<footer>Records on this page are cryptographically verified before they are shown. This gateway never holds funds or takes orders.</footer>"#,
+<p class="banner-note" role="note">Read-only web preview — open OpenBazaar to buy with Bitcoin, Lightning, or Monero.</p>
+<footer class="site-foot">Listings are cryptographically verified before they are shown. This gateway never holds funds or takes orders.</footer>"#,
         tabs = tabs,
         pills = pills,
         content = content,
@@ -626,12 +698,12 @@ pub fn render_store(origin: &str, store: &VerifiedStore) -> String {
         r#"{banner}
 <div class="store-head">{avatar}<div><h1>{name}</h1><p class="tagline">{tagline}</p></div></div>
 <div class="cta-row">
-  <a class="cta cta-primary" href="{deep}">Buy in OpenBazaar</a>
-  <a class="cta cta-secondary" href="{install}">Download OpenBazaar</a>
+  <a class="cta cta-primary" href="{deep}">Open in OpenBazaar</a>
+  <a class="cta cta-secondary" href="{install}">Get OpenBazaar</a>
 </div>
 {about_block}
 <div class="grid">{tiles}</div>
-<footer>Store record verified. Share this page: {url}</footer>"#,
+<footer class="site-foot">Store record verified. Share this page: {url}</footer>"#,
         banner = banner,
         avatar = avatar,
         name = esc(&store.store.name),
@@ -692,13 +764,13 @@ pub fn render_listing(origin: &str, store: &VerifiedStore, entry: &VerifiedListi
   <h1>{title}</h1>
   <p class="price">{price}</p>
   <div class="cta-row">
-    <a class="cta cta-primary" href="{deep}">Buy in OpenBazaar</a>
-    <a class="cta cta-secondary" href="{install}">Download OpenBazaar</a>
+    <a class="cta cta-primary" href="{deep}">Open in OpenBazaar</a>
+    <a class="cta cta-secondary" href="{install}">Get OpenBazaar</a>
   </div>
   <p class="about">{description}</p>
 </div>
 </div>
-<footer>Listing and store signatures verified. Deep link: {deep}</footer>"#,
+<footer class="site-foot">Listing and store signatures verified.</footer>"#,
         img_block = img_block,
         store_url = esc(&format!("{}/store/{id}", origin.trim_end_matches('/'))),
         store_name = esc(&store.store.name),
@@ -809,7 +881,7 @@ mod tests {
         assert!(html.contains(r#"property="og:title""#));
         assert!(html.contains("twitter:card"));
         assert!(html.contains("openbazaar://store/"));
-        assert!(html.contains("Buy in OpenBazaar"));
+        assert!(html.contains("Open in OpenBazaar"));
         assert!(html.contains(&listing.title));
         assert!(html.contains(&verified.store.name));
     }
@@ -824,6 +896,8 @@ mod tests {
         assert!(html.contains("Mainnet"));
         assert!(html.contains("Products"));
         assert!(html.contains("Stores"));
+        assert!(html.contains("/brand/ob-mark.svg"));
+        assert!(html.contains("Instrument Sans"));
         assert!(html.contains("&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;"));
         assert!(!html.contains(r#""><script>alert(1)</script>"#));
         assert!(html.contains("og:title"));
@@ -850,7 +924,7 @@ mod tests {
             &HomeQuery::default(),
             "mainnet",
         );
-        assert!(empty.contains("No stores have been discovered"));
+        assert!(empty.contains("No products yet"));
         assert!(empty.contains("Read-only web preview"));
 
         let stores = fixture_stores();
