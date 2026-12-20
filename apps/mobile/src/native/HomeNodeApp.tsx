@@ -47,7 +47,7 @@ function usePairingLink(): string | null {
 /** Deliver `openbazaar://store/...` links into the embedded shop once it mounts. */
 function useStoreDeepLink() {
   useEffect(() => {
-    const deliver = (url: string | null) => {
+    const deliver = (url: string | null | undefined) => {
       if (!url || !/^openbazaar:\/\/store\//i.test(url)) return;
       const w = globalThis as typeof globalThis & { __obDeepLink?: (u: string) => void };
       if (typeof w.__obDeepLink === "function") w.__obDeepLink(url);
