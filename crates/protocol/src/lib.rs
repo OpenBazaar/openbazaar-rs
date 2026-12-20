@@ -38,6 +38,7 @@ mod reputation;
 mod review;
 mod admission;
 mod catalog_index;
+mod pow_lease;
 mod classified;
 mod seed;
 mod terms;
@@ -92,6 +93,10 @@ pub use classified::{
     DEFAULT_LIFE_DAYS, MAX_BODY, MAX_LIFE_DAYS, MAX_TITLE,
 };
 pub use payment::DirectPay;
+pub use pow_lease::{
+    epoch_at, leading_zero_bits, PublishingLease, PRODUCTION_DIFFICULTY, PRODUCTION_EPOCH_SECS,
+    TEST_DIFFICULTY, TEST_EPOCH_SECS,
+};
 pub use seed::{SeedDocument, MAX_INTRODUCTIONS};
 pub use terms::{
     notice_blocks, DirectoryTerms, HeadView, Refusal, TermsEntry, TermsSchedule, EPOCH_BLOCKS, FEE_CONFS, FEE_SATS, MAX_EPOCH_BLOCKS,

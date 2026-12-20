@@ -39,6 +39,7 @@ pub const SUBMIT_DOCUMENT: u8 = 3;
 pub const SUBMIT_ADMISSION: u8 = 4;
 pub const SUBMIT_CATALOG_INDEX: u8 = 5;
 pub const SUBMIT_ADMISSION_INDEX: u8 = 6;
+pub const SUBMIT_POW_LEASE: u8 = 7;
 /// Sent by the vendor on the same stream, after `Mailbox::accept`.
 pub(crate) const STORED_ACK: u8 = 1;
 
@@ -469,6 +470,7 @@ mod tests {
     use super::{
         is_discovery_query, query_kind_has_body, QUERY_DISCOVERY_INV, QUERY_GET_INDEX,
         QUERY_GET_RECORDS, QUERY_JOURNAL_SINCE, QUERY_PEX, QUERY_SEED, QUERY_STORE,
+        SUBMIT_POW_LEASE,
     };
 
     #[test]
@@ -507,6 +509,7 @@ mod tests {
         assert!(is_discovery_query(QUERY_DISCOVERY_INV));
         assert!(is_discovery_query(QUERY_PEX));
         assert!(!is_discovery_query(QUERY_SEED));
+        assert_eq!(SUBMIT_POW_LEASE, 7);
     }
 }
 

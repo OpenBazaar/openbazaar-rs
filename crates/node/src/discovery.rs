@@ -12,8 +12,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use bitcoin::hashes::{sha256, Hash};
-use openbazaar_protocol::{Catalog, CatalogIndex, Listing, Store, StoreId};
+use openbazaar_protocol::{Catalog, CatalogIndex, Listing, PublishingLease, Store, StoreId};
 
+use crate::discovery_quota::{
+    pick_eviction_victim, unix_now, AbusePolicy, QuotaTable, StoreQuotaState,
+};
 use crate::Error;
 
 /// Hard cap on discovered stores (Phase 4 adds PoW leases; this is a local bound).
@@ -27,6 +30,7 @@ pub(crate) struct DiscoveredStore {
     pub store: Store,
     pub index: Option<CatalogIndex>,
     pub listings: BTreeMap<[u8; 32], Listing>,
+    pub lease: Option<PublishingLease>,
 }
 
 #[derive(Clone, Debug)]
@@ -40,20 +44,41 @@ pub(crate) struct InvEntry {
 pub(crate) struct Discovery {
     dir: PathBuf,
     stores: BTreeMap<[u8; 32], DiscoveredStore>,
+    policy: AbusePolicy,
+    quotas: QuotaTable,
 }
 
 impl Discovery {
     pub(crate) fn open(dir: &Path) -> Result<Self, Error> {
+        Self::open_with_policy(dir, AbusePolicy::permissive())
+    }
+
+    pub(crate) fn open_with_policy(dir: &Path, policy: AbusePolicy) -> Result<Self, Error> {
         let dir = dir.join("discovery");
         fs::create_dir_all(dir.join("stores")).map_err(|err| Error::Detail(err.to_string()))?;
         fs::create_dir_all(dir.join("indexes")).map_err(|err| Error::Detail(err.to_string()))?;
         fs::create_dir_all(dir.join("listings")).map_err(|err| Error::Detail(err.to_string()))?;
+        fs::create_dir_all(dir.join("leases")).map_err(|err| Error::Detail(err.to_string()))?;
         let mut discovery = Self {
             dir,
             stores: BTreeMap::new(),
+            policy,
+            quotas: QuotaTable::default(),
         };
         discovery.load().map_err(Error::Detail)?;
         Ok(discovery)
+    }
+
+    pub(crate) fn policy(&self) -> &AbusePolicy {
+        &self.policy
+    }
+
+    pub(crate) fn set_policy(&mut self, policy: AbusePolicy) {
+        self.policy = policy;
+    }
+
+    pub(crate) fn quotas(&self) -> &QuotaTable {
+        &self.quotas
     }
 
     pub(crate) fn stores(&self) -> &BTreeMap<[u8; 32], DiscoveredStore> {
@@ -79,24 +104,102 @@ impl Discovery {
         }
     }
 
-    /// Keep a verified store record. Evicts the lowest-sequence entry when full.
+    pub(crate) fn keep_lease(&mut self, lease: PublishingLease) -> Result<(), String> {
+        let id = lease.store_id;
+        let now = unix_now();
+        lease
+            .verify_for(&id, self.policy.min_difficulty, now)
+            .map_err(|err| err.to_string())?;
+        let bytes = lease.encode().map_err(|err| err.to_string())?;
+        atomic(&self.lease_path(&id), &bytes)?;
+        self.quotas.note_lease(id, &lease);
+        if let Some(have) = self.stores.get_mut(&id) {
+            have.lease = Some(lease);
+            self.recompute_store_bytes(&id)?;
+        }
+        Ok(())
+    }
+
+    /// Keep a verified store record, optionally binding a publishing lease.
     pub(crate) fn keep_store(&mut self, store: Store) -> Result<(), String> {
+        self.keep_store_with_lease(store, None)
+    }
+
+    pub(crate) fn keep_store_with_lease(
+        &mut self,
+        store: Store,
+        lease: Option<PublishingLease>,
+    ) -> Result<(), String> {
         store.verify().map_err(|err| err.to_string())?;
         let id = *store.id.as_bytes();
-        if !self.stores.contains_key(&id) && self.stores.len() >= MAX_DISCOVERED_STORES {
-            self.evict_one();
+        let new_store = !self.stores.contains_key(&id);
+        let effective_lease = self.resolve_lease(id, lease)?;
+        if new_store && self.policy.require_pow && effective_lease.is_none() {
+            return Err("a valid publishing lease is required for new stores".into());
+        }
+        if new_store {
+            self.ensure_capacity_for_new()?;
         }
         let bytes = store.encode().map_err(|err| err.to_string())?;
         atomic(&self.store_path(&id), &bytes)?;
+        if let Some(ref lease) = effective_lease {
+            let lease_bytes = lease.encode().map_err(|err| err.to_string())?;
+            atomic(&self.lease_path(&id), &lease_bytes)?;
+            self.quotas.note_lease(id, lease);
+        }
         self.stores
             .entry(id)
-            .and_modify(|have| have.store = store.clone())
+            .and_modify(|have| {
+                have.store = store.clone();
+                if effective_lease.is_some() {
+                    have.lease = effective_lease.clone();
+                }
+            })
             .or_insert(DiscoveredStore {
                 store,
                 index: None,
                 listings: BTreeMap::new(),
+                lease: effective_lease,
             });
+        self.recompute_store_bytes(&id)?;
+        self.enforce_global_byte_cap()?;
         Ok(())
+    }
+
+    fn resolve_lease(
+        &self,
+        id: [u8; 32],
+        lease: Option<PublishingLease>,
+    ) -> Result<Option<PublishingLease>, String> {
+        if let Some(lease) = lease {
+            let now = unix_now();
+            lease
+                .verify_for(&id, self.policy.min_difficulty, now)
+                .map_err(|err| err.to_string())?;
+            return Ok(Some(lease));
+        }
+        if let Some(have) = self.stores.get(&id).and_then(|have| have.lease.clone()) {
+            let now = unix_now();
+            if have
+                .verify_for(&id, self.policy.min_difficulty, now)
+                .is_ok()
+            {
+                return Ok(Some(have));
+            }
+        }
+        if let Ok(bytes) = fs::read(self.lease_path(&id)) {
+            let Ok(lease) = PublishingLease::decode(&bytes) else {
+                return Ok(None);
+            };
+            let now = unix_now();
+            if lease
+                .verify_for(&id, self.policy.min_difficulty, now)
+                .is_ok()
+            {
+                return Ok(Some(lease));
+            }
+        }
+        Ok(None)
     }
 
     pub(crate) fn keep_index(&mut self, index: CatalogIndex) -> Result<(), String> {
@@ -113,12 +216,19 @@ impl Discovery {
         {
             return Ok(());
         }
+        self.quotas
+            .try_record_update(id, unix_now(), &self.policy)?;
+        self.quotas.note_sequence(id, index.sequence);
+        self.quotas
+            .set_listing_count(id, index.listings.len(), &self.policy)?;
         self.retract_absent(&index);
         let bytes = index.encode().map_err(|err| err.to_string())?;
         atomic(&self.index_path(&id), &bytes)?;
         if let Some(have) = self.stores.get_mut(&id) {
             have.index = Some(index);
         }
+        self.recompute_store_bytes(&id)?;
+        self.enforce_global_byte_cap()?;
         Ok(())
     }
 
@@ -150,6 +260,15 @@ impl Discovery {
             .ok_or_else(|| "that listing has no discovered store record".to_string())?
             .listings
             .insert(hash, listing);
+        let listing_count = self
+            .stores
+            .get(&id)
+            .map(|have| have.listings.len())
+            .unwrap_or(0);
+        self.quotas
+            .set_listing_count(id, listing_count, &self.policy)?;
+        self.recompute_store_bytes(&id)?;
+        self.enforce_global_byte_cap()?;
         Ok(())
     }
 
@@ -252,20 +371,76 @@ impl Discovery {
         }
     }
 
-    fn evict_one(&mut self) {
-        let victim = self
-            .stores
-            .iter()
-            .min_by_key(|(_, have)| have.index.as_ref().map(|index| index.sequence).unwrap_or(0))
-            .map(|(id, _)| *id);
-        let Some(id) = victim else { return };
-        if let Some(have) = self.stores.remove(&id) {
-            let _ = fs::remove_file(self.store_path(&id));
-            let _ = fs::remove_file(self.index_path(&id));
+    fn ensure_capacity_for_new(&mut self) -> Result<(), String> {
+        while self.stores.len() >= self.policy.max_stores {
+            if !self.evict_one() {
+                return Err("discovery store cap exceeded".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn enforce_global_byte_cap(&mut self) -> Result<(), String> {
+        while self.quotas.global_bytes() > self.policy.max_global_bytes {
+            if !self.evict_one() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn evict_one(&mut self) -> bool {
+        let now = unix_now();
+        let mut candidates = BTreeMap::<[u8; 32], StoreQuotaState>::new();
+        for id in self.stores.keys() {
+            let state = self.quotas.get(id).cloned().unwrap_or_default();
+            candidates.insert(*id, state);
+        }
+        let Some(victim) = pick_eviction_victim(&candidates, now) else {
+            return false;
+        };
+        self.drop_store(&victim);
+        true
+    }
+
+    fn drop_store(&mut self, id: &[u8; 32]) {
+        if let Some(have) = self.stores.remove(id) {
+            let _ = fs::remove_file(self.store_path(id));
+            let _ = fs::remove_file(self.index_path(id));
+            let _ = fs::remove_file(self.lease_path(id));
             for hash in have.listings.keys() {
                 let _ = fs::remove_file(self.listing_path(hash));
             }
         }
+        self.quotas.remove(id);
+    }
+
+    fn recompute_store_bytes(&mut self, id: &[u8; 32]) -> Result<(), String> {
+        let Some(have) = self.stores.get(id) else {
+            self.quotas.remove(id);
+            return Ok(());
+        };
+        let mut total = have.store.encode().map_err(|err| err.to_string())?.len() as u64;
+        if let Some(index) = &have.index {
+            total += index.encode().map_err(|err| err.to_string())?.len() as u64;
+        }
+        for listing in have.listings.values() {
+            total += listing.encode().map_err(|err| err.to_string())?.len() as u64;
+        }
+        if let Some(lease) = &have.lease {
+            total += lease.encode().map_err(|err| err.to_string())?.len() as u64;
+        }
+        self.quotas.adjust_bytes(id, total);
+        Ok(())
+    }
+
+    fn load_lease(&mut self, id: &[u8; 32]) -> Option<PublishingLease> {
+        let bytes = fs::read(self.lease_path(id)).ok()?;
+        let lease = PublishingLease::decode(&bytes).ok()?;
+        if lease.verify().is_err() {
+            return None;
+        }
+        Some(lease)
     }
 
     fn load(&mut self) -> Result<(), String> {
@@ -287,8 +462,27 @@ impl Discovery {
                         store,
                         index: None,
                         listings: BTreeMap::new(),
+                        lease: None,
                     },
                 );
+            }
+        }
+        if let Ok(entries) = fs::read_dir(self.dir.join("leases")) {
+            for entry in entries.flatten() {
+                let Ok(bytes) = fs::read(entry.path()) else {
+                    continue;
+                };
+                let Ok(lease) = PublishingLease::decode(&bytes) else {
+                    continue;
+                };
+                if lease.verify().is_err() {
+                    continue;
+                }
+                let id = lease.store_id;
+                if let Some(have) = self.stores.get_mut(&id) {
+                    have.lease = Some(lease.clone());
+                }
+                self.quotas.note_lease(id, &lease);
             }
         }
         if let Ok(entries) = fs::read_dir(self.dir.join("indexes")) {
@@ -342,7 +536,29 @@ impl Discovery {
         for index in indexes {
             self.retract_absent(&index);
         }
+        self.quotas = QuotaTable::default();
+        for id in self.stores.keys().copied().collect::<Vec<_>>() {
+            if self.stores.get(&id).and_then(|have| have.lease.as_ref()).is_none() {
+                if let Some(lease) = self.load_lease(&id) {
+                    if let Some(have) = self.stores.get_mut(&id) {
+                        have.lease = Some(lease.clone());
+                    }
+                    self.quotas.note_lease(id, &lease);
+                }
+            }
+            if let Some(have) = self.stores.get(&id) {
+                if let Some(index) = &have.index {
+                    self.quotas.note_sequence(id, index.sequence);
+                    let _ = self.quotas.set_listing_count(id, have.listings.len(), &self.policy);
+                }
+            }
+            self.recompute_store_bytes(&id)?;
+        }
         Ok(())
+    }
+
+    fn lease_path(&self, id: &[u8; 32]) -> PathBuf {
+        self.dir.join("leases").join(hex(id))
     }
 
     fn store_path(&self, id: &[u8; 32]) -> PathBuf {
@@ -400,6 +616,7 @@ pub(crate) fn encode_inv_after<'a>(
 pub(crate) const RECORD_LISTING: u8 = 1;
 pub(crate) const RECORD_STORE: u8 = 2;
 pub(crate) const RECORD_INDEX: u8 = 3;
+pub(crate) const RECORD_LEASE: u8 = 4;
 
 /// Encode length-prefixed tagged records for a selective fetch reply.
 pub(crate) fn encode_records(records: &[(u8, Vec<u8>)]) -> Vec<u8> {

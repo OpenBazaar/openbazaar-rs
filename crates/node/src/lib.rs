@@ -36,7 +36,10 @@ mod coupons;
 mod directory;
 mod directory_head;
 mod discovery;
+mod discovery_curation;
 mod discovery_journal;
+mod discovery_quota;
+mod discovery_rank;
 mod discovery_mesh;
 mod discovery_peers;
 mod discovery_push;
@@ -139,6 +142,8 @@ mod checkout_tests;
 #[cfg(test)]
 mod classifieds_tests;
 #[cfg(test)]
+mod discovery_phase4_tests;
+#[cfg(test)]
 mod discovery_phase2_tests;
 #[cfg(test)]
 mod discovery_phase3_tests;
@@ -227,6 +232,7 @@ pub use chain::{AddressTx, ChainSource, ChainStatus, EsploraChain, OfflineChain,
 pub use chain_backend::ChainPlan;
 pub use chain_filters::{ChainStore, FilterChain, FilterConfig};
 pub use discovery_mesh::MeshConfig;
+pub use discovery_quota::AbusePolicy;
 pub use egress::Egress;
 pub use escrow_fixture::MODERATOR_FEE_SATS;
 pub use head_plan::{
@@ -319,6 +325,8 @@ pub struct LocalConfig {
     /// `--local-shop`: the web export a browser on this machine loads.
     /// Remote browsers keep using `--web-dir` on the onion gateway.
     pub local_shop: Option<PathBuf>,
+    /// PoW lease, update budgets, and retention for free discovery.
+    pub discovery_abuse: discovery_quota::AbusePolicy,
 }
 
 impl LocalConfig {
@@ -333,6 +341,7 @@ impl LocalConfig {
             introductions: true,
             discovery_mesh: discovery_mesh::MeshConfig::default(),
             local_shop: None,
+            discovery_abuse: discovery_quota::AbusePolicy::permissive(),
         }
     }
 }
@@ -418,6 +427,8 @@ pub struct Node {
     pub(crate) seed_replica: Mutex<directory::Replica>,
     /// Free-discovery metadata (unpaid stores/listings). Not follows, not admissions.
     discovery: Mutex<discovery::Discovery>,
+    /// Opt-in multi-directory curation badges (never a visibility gate).
+    pub(crate) discovery_curation: Mutex<discovery_curation::CurationOverlay>,
     /// Local catalog change journal for incremental catch-up (Phase 2).
     discovery_journal: Mutex<discovery_journal::ChangeJournal>,
     /// Persisted retry queue for immediate publish pushes (Phase 2).
@@ -518,8 +529,9 @@ impl Node {
         catalog.stores.retain(|store| store.id != own_store);
         catalog.stores.extend(own.record);
         let mut seed_replica = directory::Replica::open(&dir)?;
-        let discovery = discovery::Discovery::open(&dir)?;
+        let discovery = discovery::Discovery::open_with_policy(&dir, local.discovery_abuse.clone())?;
         let discovery_root = dir.join("discovery");
+        let discovery_curation = discovery_curation::CurationOverlay::open(&discovery_root)?;
         let discovery_journal = discovery_journal::ChangeJournal::open(&discovery_root)?;
         let discovery_push = discovery_push::PushQueue::open(&discovery_root)?;
         let discovery_cursors = discovery_journal::PeerCursors::open(&discovery_root)?;
@@ -636,6 +648,7 @@ impl Node {
             advertised_onion: Mutex::new(None),
             seed_replica: Mutex::new(seed_replica),
             discovery: Mutex::new(discovery),
+            discovery_curation: Mutex::new(discovery_curation),
             discovery_journal: Mutex::new(discovery_journal),
             discovery_push: Mutex::new(discovery_push),
             discovery_cursors: Mutex::new(discovery_cursors),
