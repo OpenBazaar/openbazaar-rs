@@ -25,8 +25,8 @@ use std::time::Duration;
 
 use bitcoin::secp256k1::{Secp256k1, SecretKey};
 use openbazaar_protocol::{
-    Admission, AdmissionIndex, Catalog, CatalogIndex, Listing, SeedDocument, Store, StoreId,
-    ADMISSION_LEN,
+    Admission, AdmissionIndex, Catalog, CatalogIndex, Listing, PublishingLease, SeedDocument, Store,
+    StoreId, ADMISSION_LEN,
 };
 use serde_json::{json, Value};
 
@@ -1752,6 +1752,7 @@ impl Node {
                 tormail::SUBMIT_ADMISSION_INDEX => {
                     replica.accept_admission_index(body, &DOCUMENT_KEY)
                 }
+                tormail::SUBMIT_POW_LEASE => Ok(()),
                 _ => Err("unknown directory submission".into()),
             }
         };
@@ -1793,6 +1794,10 @@ impl Node {
                 let listing = Listing::decode(body).map_err(|err| err.to_string())?;
                 discovery.keep_listing(listing)
             }
+            tormail::SUBMIT_POW_LEASE => {
+                let lease = PublishingLease::decode(body).map_err(|err| err.to_string())?;
+                discovery.keep_lease(lease)
+            }
             _ => Ok(()),
         }
     }
@@ -1829,35 +1834,56 @@ impl Node {
             let replicas = self.replicas();
             (replicas.served_copies(), replicas.served_admitted_copies())
         };
-        let replica = self
-            .seed_replica
-            .lock()
-            .unwrap_or_else(|err| err.into_inner());
-        let discovery = self.discovery.lock().unwrap_or_else(|err| err.into_inner());
-        let own = self.own_store;
-        let mut catalog = self.catalog.write().unwrap_or_else(|err| err.into_inner());
-        replica.apply(
-            &mut catalog,
-            own,
-            |store| store.id == own || crate::demo_secret(store).is_some(),
-            |admission| replica.is_live(admission),
-        );
-        discovery.apply(&mut catalog, own, |store| {
-            store.id == own || crate::demo_secret(store).is_some()
-        });
-        for copy in &admitted_by_url {
-            if copy.store.id == own || crate::demo_secret(&copy.store).is_some() {
-                continue;
+        let listed_for_curation;
+        {
+            let replica = self
+                .seed_replica
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            let discovery = self.discovery.lock().unwrap_or_else(|err| err.into_inner());
+            let own = self.own_store;
+            let mut catalog = self.catalog.write().unwrap_or_else(|err| err.into_inner());
+            replica.apply(
+                &mut catalog,
+                own,
+                |store| store.id == own || crate::demo_secret(store).is_some(),
+                |admission| replica.is_live(admission),
+            );
+            discovery.apply(&mut catalog, own, |store| {
+                store.id == own || crate::demo_secret(store).is_some()
+            });
+            let live = |admission: &Admission| replica.is_live(admission);
+            listed_for_curation = replica
+                .stores
+                .keys()
+                .filter(|id| replica.show_store(id, &live))
+                .copied()
+                .collect::<Vec<_>>();
+            for copy in &admitted_by_url {
+                if copy.store.id == own || crate::demo_secret(&copy.store).is_some() {
+                    continue;
+                }
+                if catalog.stores.iter().any(|store| store.id == copy.store.id) {
+                    crate::replicas::serve_replica(&mut catalog, copy);
+                }
             }
-            if catalog.stores.iter().any(|store| store.id == copy.store.id) {
+            for copy in &followed_by_url {
+                if copy.store.id == own || crate::demo_secret(&copy.store).is_some() {
+                    continue;
+                }
                 crate::replicas::serve_replica(&mut catalog, copy);
             }
         }
-        for copy in &followed_by_url {
-            if copy.store.id == own || crate::demo_secret(&copy.store).is_some() {
-                continue;
-            }
-            crate::replicas::serve_replica(&mut catalog, copy);
+        let mut curation = self
+            .discovery_curation
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if curation
+            .directories()
+            .iter()
+            .any(|dir| dir.key == DOCUMENT_KEY)
+        {
+            curation.set_listed(DOCUMENT_KEY, listed_for_curation);
         }
     }
 
@@ -2045,15 +2071,19 @@ impl Node {
         if let Err(err) = self.queue_catalog_index() {
             eprintln!("ob-node: free catalog: {err}");
         }
+        if let Err(err) = self.ensure_own_publishing_lease() {
+            eprintln!("ob-node: publishing lease: {err}");
+        }
         if let Err(err) = self.publish_admission() {
             eprintln!("ob-node: directory fee: {err}");
         }
-        let (store, admission, catalog_index, listings) = {
+        let (pow_lease, store, admission, catalog_index, listings) = {
             let replica = self
                 .seed_replica
                 .lock()
                 .unwrap_or_else(|err| err.into_inner());
             (
+                replica.read_outbox("pow-lease"),
                 replica.read_outbox("store"),
                 replica.read_outbox("admission"),
                 replica.read_outbox("catalog-index"),
@@ -2061,6 +2091,16 @@ impl Node {
             )
         };
         for source in sources {
+            if let Some(bytes) = &pow_lease {
+                if let Err(err) = submit_record(
+                    &source.transport,
+                    &source.onion,
+                    tormail::SUBMIT_POW_LEASE,
+                    bytes,
+                ) {
+                    eprintln!("ob-node: submit publishing lease to {}: {err}", source.onion);
+                }
+            }
             if let Some(bytes) = &store {
                 if let Err(err) = submit_record(
                     &source.transport,
@@ -2287,6 +2327,30 @@ impl Node {
             .needs(entry);
         if !needed {
             return self.pull_missing_listings(sources, &entry.store_id);
+        }
+        let require_pow = self
+            .discovery
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .policy()
+            .require_pow;
+        if require_pow {
+            for source in sources {
+                let Ok(Some(bytes)) = source.get_records_bytes(&[entry.store_id]) else {
+                    continue;
+                };
+                let Ok(records) = crate::discovery::parse_records(&bytes) else {
+                    continue;
+                };
+                let mut discovery = self.discovery.lock().unwrap_or_else(|err| err.into_inner());
+                for (tag, payload) in records {
+                    if tag == crate::discovery::RECORD_LEASE {
+                        if let Ok(lease) = PublishingLease::decode(&payload) {
+                            let _ = discovery.keep_lease(lease);
+                        }
+                    }
+                }
+            }
         }
         let mut got_store = false;
         for source in sources {
@@ -2680,16 +2744,78 @@ impl Node {
         let discovery = self.discovery.lock().unwrap_or_else(|err| err.into_inner());
         let mut records = Vec::new();
         for hash in hashes {
-            for have in discovery.stores().values() {
+            let mut matched = false;
+            for (store_id, have) in discovery.stores() {
+                if store_id == hash {
+                    if let Some(lease) = &have.lease {
+                        if let Ok(bytes) = lease.encode() {
+                            records.push((crate::discovery::RECORD_LEASE, bytes));
+                        }
+                    }
+                    matched = true;
+                    break;
+                }
                 if let Some(listing) = have.listings.get(hash) {
                     if let Ok(bytes) = listing.encode() {
                         records.push((crate::discovery::RECORD_LISTING, bytes));
                     }
+                    matched = true;
                     break;
                 }
             }
+            if !matched {
+                let _ = hash;
+            }
         }
         Some(crate::discovery::encode_records(&records))
+    }
+
+    /// Mint or refresh the own store's publishing lease when policy requires PoW.
+    pub(crate) fn ensure_own_publishing_lease(&self) -> Result<(), String> {
+        let policy = self
+            .discovery
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .policy()
+            .clone();
+        if !policy.require_pow {
+            return Ok(());
+        }
+        let Some(secret) = self.own_signing_key() else {
+            return Ok(());
+        };
+        let own_id = *self.own_store.as_bytes();
+        let now = crate::discovery_quota::unix_now();
+        {
+            let discovery = self.discovery.lock().unwrap_or_else(|err| err.into_inner());
+            if let Some(have) = discovery.get(&own_id) {
+                if let Some(lease) = &have.lease {
+                    if lease
+                        .verify_for(&own_id, policy.min_difficulty, now)
+                        .is_ok()
+                    {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        let lease = PublishingLease::mint(
+            &secret,
+            policy.min_difficulty,
+            policy.epoch_secs,
+            now,
+        )
+        .map_err(|err| err.to_string())?;
+        let bytes = lease.encode().map_err(|err| err.to_string())?;
+        self.discovery
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .keep_lease(lease)?;
+        self.seed_replica
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .write_outbox("pow-lease", &bytes)?;
+        Ok(())
     }
 
     /// Follow a store. A record this node already holds goes back in the shop

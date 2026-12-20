@@ -248,6 +248,7 @@ fn serve(args: &[String]) -> ExitCode {
             warm_peers: options.discovery_warm,
         },
         local_shop: options.local_shop.clone(),
+        discovery_abuse: ob_node::AbusePolicy::production(),
     };
     let node = match ob_node::Node::open_local(options.data_dir(), catalog, config, local) {
         Ok(node) => node,

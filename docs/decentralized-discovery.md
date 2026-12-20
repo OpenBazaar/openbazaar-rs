@@ -1,6 +1,6 @@
 # Decentralized Catalog Replication Network
 
-Status: **Phases 1–3 implemented** (free discovery + market merge; incremental INV/GET replication, journal cursors, immediate publish push; reusable Tor transport, warm replica mesh, bounded PEX). Phase 4 (PoW leases / abuse resistance) remains specified here for rollout.
+Status: **Phases 1–4 implemented** (free discovery + market merge; incremental INV/GET replication, journal cursors, immediate publish push; reusable Tor transport, warm replica mesh, bounded PEX; PoW publishing leases, quotas, curation overlay, ranking hooks).
 
 This document is the technical specification for permissionless store and listing discovery in `openbazaar-rs`. Paths, structs, and behaviors are grounded in the current `main` tree unless marked as Phase 3+.
 
@@ -34,9 +34,9 @@ Directory fees and curated multi-directory support ([`docs/directories.md`](dire
 
 | Concern | What it answers | Current code |
 |---|---|---|
-| **Discovery** | Which stores exist, and which listing hashes belong to their current catalog? | Phases 1–2: `discovery.rs` + INV/GET_* + journal/push |
-| **Curation / directories** | Which operator-backed lists does the user trust for ranking / “listed by”? | `directory.rs`, `admission.rs`, `seeds.rs`, OBAX; multi-dir design in `docs/directories.md` |
-| **Reputation / bonds** | How should the UI rank or warn? | `reputation.rs` — ranking only |
+| **Discovery** | Which stores exist, and which listing hashes belong to their current catalog? | Phases 1–3: `discovery.rs` + INV/GET_* + journal/push/mesh; Phase 4: PoW leases + quotas in `discovery_quota.rs` |
+| **Curation / directories** | Which operator-backed lists does the user trust for ranking / “listed by”? | `directory.rs`, `admission.rs`, `seeds.rs`, OBAX; optional overlay in `discovery_curation.rs` (+ multi-dir design in `docs/directories.md`) |
+| **Reputation / bonds** | How should the UI rank or warn? | `discovery_rank.rs` + `reputation.rs` — ranking only |
 
 These must not share a single gate. In particular, `Replica::show_store` (`crates/node/src/directory.rs`) feeds `Node::admitted_replica_urls`, which drives `replicas::replicate_once` → `GET /public/store` + `GET /public/media/{hash}`. **Free discovery must not widen `show_store`.**
 
@@ -162,6 +162,20 @@ Any node may opt in as a persistent replica with `--discovery-replica` (no opera
 
 Follow lists remain local and sealed; mesh messages never carry follow edges.
 
+### Phase 4: abuse resistance and curation overlay (implemented)
+
+Permissionless INV replication needs a Sybil cost that is **not** a directory fee and **not** per-record Hashcash. Each store mints a renewable **publishing lease** (`OBPW` in `crates/protocol/src/pow_lease.rs`): BIP-340 identity + epoch + proof-of-work + signature. Wire submit kind: `tormail::SUBMIT_POW_LEASE` (7). Selective fetch returns leases as `RECORD_LEASE` (4) when the requested hash equals the store id.
+
+Local policy (`discovery_quota::AbusePolicy`, configured via `LocalConfig::discovery_abuse`; production in `ob-node serve`):
+
+- `require_pow` — refuse new discovered stores without a live lease (permissive default for tests / headless tools).
+- Per-store update budgets, listing caps, byte quotas, global byte budget.
+- Deterministic eviction: expired / weak leases first (`pick_eviction_victim`).
+
+`discovery_curation::CurationOverlay` is an **opt-in** multi-directory badge layer: subscribed directory keys annotate “listed by” labels via `discovery_rank` boosts. It never hides free-discovered stores. When the shipped document key (`DOCUMENT_KEY`) is subscribed, `refresh_market` mirrors `show_store` admissions into the overlay.
+
+Sellers with `require_pow` queue `ensure_own_publishing_lease` before `flush_outbox` submits store bytes.
+
 ---
 
 ## Phase 1 — Free Discovery
@@ -178,7 +192,8 @@ Discovery {
 DiscoveredStore {
   store: Store,                    // verified
   index: Option<CatalogIndex>,     // highest sequence
-  listings: BTreeMap<hash, Listing>
+  listings: BTreeMap<hash, Listing>,
+  lease: Option<PublishingLease>   // Phase 4: on-disk under leases/
 }
 ```
 
@@ -187,7 +202,7 @@ Invariants:
 - Every kept store / listing / index verifies under the store key.
 - Listings absent from a matching-digest `OBCX` are dropped (same retraction rule as the directory replica).
 - **Never** writes `replicas.obv`, `followed`, or admissions.
-- Bound: `MAX_DISCOVERED_STORES` (2048) — oldest-by-sequence eviction when exceeded (Phase 4 tightens this with PoW leases).
+- Bound: `AbusePolicy::max_stores` (2048 production) with PoW-aware eviction when exceeded.
 
 ### Pull path
 
@@ -274,7 +289,15 @@ Phase 1: if a catalog index is held for the store, pull again when any index has
 | **1 — Free discovery** | Spec; `discovery` module; INV query; market merge; publish decoupling; listing reconciliation; tests |
 | **2 — Incremental replication** (this PR) | Paginated INV; `GET_INDEX` / `GET_RECORDS`; journal + opaque cursors; immediate publish push + retry queue; tests |
 | **3 — Warm replica mesh** (this PR) | Persistent warm Arti/SOCKS transport; peer set / PEX; mesh INV + cursor catch-up; push to ~3 peers |
-| **4 — Abuse resistance** | PoW leases, budgets, quotas, retention; bonds for ranking only |
+| **4 — Abuse resistance** (implemented) | `pow_lease`, `discovery_quota`, PoW submit + `RECORD_LEASE`; curation overlay + ranking hooks; tests in `discovery_phase4_tests.rs` |
+
+---
+
+## Test plan (Phase 4)
+
+1. `cargo test -p openbazaar-protocol --lib pow_lease` — mint/verify/renew, leading-zero PoW, cross-store binding.
+2. `cargo test -p ob-node --lib discovery_ -- --test-threads=8` — Phase 1–4 regressions including lease submit, quotas, eviction, curation overlay.
+3. `cargo test -p tormail --lib` — `SUBMIT_POW_LEASE` constant and discovery framing.
 
 ---
 
@@ -316,7 +339,13 @@ Phase 1: if a catalog index is held for the store, pull again when any index has
 | `crates/node/src/discovery_transport.rs` | Reusable Arti / SOCKS5 directory dialer |
 | `crates/node/src/discovery_peers.rs` | Bounded peer table, PEX codec, eclipse bounds |
 | `crates/node/src/discovery_mesh.rs` | Warm mesh worker + bootstrap seeding |
+| `crates/protocol/src/pow_lease.rs` | `OBPW` publishing lease mint/verify |
+| `crates/node/src/discovery_quota.rs` | Abuse policy, quotas, eviction order |
+| `crates/node/src/discovery_curation.rs` | Opt-in directory curation overlay |
+| `crates/node/src/discovery_rank.rs` | Local ranking boosts (never visibility) |
+| `crates/node/src/discovery_phase4_tests.rs` | Phase 4 integration tests |
 | `crates/node/src/directory.rs` | INV/GET answers; selective pull; submit → discovery; push hooks |
+| `crates/tormail/src/transport.rs` | `SUBMIT_POW_LEASE` |
 | `crates/node/src/admission.rs` | Fee path remains optional curation |
 | `crates/node/src/replicas.rs` | Untouched privacy boundary for follows |
 | `crates/protocol/src/catalog_index.rs` | `OBCX` / `OBAX` (unchanged format) |
