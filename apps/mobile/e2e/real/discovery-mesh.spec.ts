@@ -15,7 +15,17 @@ const ARTIFACTS = '/opt/cursor/artifacts'
 const STORE = 'Cedar Mesh Shop'
 const LISTING = 'Cedar spoon'
 const PRICE_SATS = 15000
-const MESH_ARGS = ['--onion', '--discovery-replica', '--discovery-warm', '4', '--no-public-fallback'] as const
+// `--onion` publishes the discovery/tormail + shop onion (bound into the store
+// record). `--remote` attaches Arti to PeerLink so HTTP order mail to that
+// onion can be dialed (without it, checkout stays on "Awaiting seller").
+const MESH_ARGS = [
+  '--onion',
+  '--remote',
+  '--discovery-replica',
+  '--discovery-warm',
+  '4',
+  '--no-public-fallback'
+] as const
 
 async function waitOnion(node: TestNode, timeoutMs = 480_000): Promise<string> {
   const path = join(node.data, 'testnet4', 'onion.address')
@@ -35,7 +45,8 @@ async function waitTorBootstrapped(node: TestNode, timeoutMs = 480_000) {
   while (Date.now() < until) {
     try {
       const log = await readFile(node.logFile, 'utf8')
-      if (/tor bootstrapped/i.test(log)) {
+      // `--onion` logs "tor bootstrapped"; `--remote` logs store/remote onions.
+      if (/tor bootstrapped|store at http:\/\/[a-z2-7]{56}\.onion/i.test(log)) {
         // Onion descriptor / intro points often need time after the bootstrap
         // line before peer dials succeed (see market_flow Tor test).
         await new Promise(r => setTimeout(r, 60_000))
@@ -67,7 +78,7 @@ test('4-node mesh discovers an unpaid store and completes a real BTC purchase', 
 
   const report: Record<string, unknown> = {
     network: 'testnet4 (simulated Esplora via e2e/chain.mjs)',
-    transport: 'Tor (embedded Arti --onion)',
+    transport: 'Tor (embedded Arti --onion + --remote for PeerLink order mail)',
     seedIntroductions: 'disabled (--no-introductions)',
     topology: 'Seller -> Replica A <-> Replica B -> Buyer',
     flags: MESH_ARGS
