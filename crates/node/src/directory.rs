@@ -27,7 +27,8 @@ use std::time::Duration;
 
 use bitcoin::secp256k1::{Secp256k1, SecretKey};
 use openbazaar_protocol::{
-    Admission, AdmissionIndex, Catalog, CatalogIndex, Listing, SeedDocument, Store, StoreId, ADMISSION_LEN,
+    Admission, AdmissionIndex, Catalog, CatalogIndex, Listing, SeedDocument, Store, StoreId,
+    ADMISSION_LEN,
 };
 use serde_json::{json, Value};
 
@@ -51,52 +52,158 @@ struct Introduction {
 
 impl Source for Introduction {
     fn seed_bytes(&self) -> Result<Vec<u8>, String> {
-        ask(&self.state_dir, &self.onion, self.proxy.as_deref(), tormail::QUERY_SEED, [0u8; 32])?
-            .ok_or_else(|| "introduction has no document".into())
+        ask(
+            &self.state_dir,
+            &self.onion,
+            self.proxy.as_deref(),
+            tormail::QUERY_SEED,
+            [0u8; 32],
+        )?
+        .ok_or_else(|| "introduction has no document".into())
     }
 
     fn head_bytes(&self) -> Result<Option<Vec<u8>>, String> {
-        ask(&self.state_dir, &self.onion, self.proxy.as_deref(), tormail::QUERY_HEAD, [0u8; 32])
+        ask(
+            &self.state_dir,
+            &self.onion,
+            self.proxy.as_deref(),
+            tormail::QUERY_HEAD,
+            [0u8; 32],
+        )
     }
 
     fn store_bytes(&self, id: &[u8; 32]) -> Result<Option<Vec<u8>>, String> {
-        ask(&self.state_dir, &self.onion, self.proxy.as_deref(), tormail::QUERY_STORE, *id)
+        ask(
+            &self.state_dir,
+            &self.onion,
+            self.proxy.as_deref(),
+            tormail::QUERY_STORE,
+            *id,
+        )
     }
 
     fn listing_bytes(&self, id: &[u8; 32]) -> Result<Vec<Vec<u8>>, String> {
-        match ask(&self.state_dir, &self.onion, self.proxy.as_deref(), tormail::QUERY_LISTINGS, *id)? {
+        match ask(
+            &self.state_dir,
+            &self.onion,
+            self.proxy.as_deref(),
+            tormail::QUERY_LISTINGS,
+            *id,
+        )? {
             Some(blob) => split_listings(&blob),
             None => Ok(Vec::new()),
         }
     }
 
     fn admission_bytes(&self, cursor: &[u8; 32]) -> Result<Option<Vec<u8>>, String> {
-        ask(&self.state_dir, &self.onion, self.proxy.as_deref(), tormail::QUERY_ADMISSIONS, *cursor)
+        ask(
+            &self.state_dir,
+            &self.onion,
+            self.proxy.as_deref(),
+            tormail::QUERY_ADMISSIONS,
+            *cursor,
+        )
     }
 
     fn catalog_index_bytes(&self, id: &[u8; 32]) -> Result<Option<Vec<u8>>, String> {
-        ask(&self.state_dir, &self.onion, self.proxy.as_deref(), tormail::QUERY_CATALOG_INDEX, *id)
+        ask(
+            &self.state_dir,
+            &self.onion,
+            self.proxy.as_deref(),
+            tormail::QUERY_CATALOG_INDEX,
+            *id,
+        )
     }
 
     fn admission_index_bytes(&self) -> Result<Option<Vec<u8>>, String> {
-        ask(&self.state_dir, &self.onion, self.proxy.as_deref(), tormail::QUERY_ADMISSION_INDEX, [0u8; 32])
+        ask(
+            &self.state_dir,
+            &self.onion,
+            self.proxy.as_deref(),
+            tormail::QUERY_ADMISSION_INDEX,
+            [0u8; 32],
+        )
     }
 
     fn discovery_inv_bytes(&self) -> Result<Option<Vec<u8>>, String> {
-        ask(&self.state_dir, &self.onion, self.proxy.as_deref(), tormail::QUERY_DISCOVERY_INV, [0u8; 32])
+        self.discovery_inv_page(&[0u8; 32])
+    }
+
+    fn discovery_inv_page(&self, cursor: &[u8; 32]) -> Result<Option<Vec<u8>>, String> {
+        ask(
+            &self.state_dir,
+            &self.onion,
+            self.proxy.as_deref(),
+            tormail::QUERY_DISCOVERY_INV,
+            *cursor,
+        )
+    }
+
+    fn get_index_bytes(
+        &self,
+        id: &[u8; 32],
+        sequence: Option<u64>,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let body = sequence
+            .map(crate::discovery::encode_get_index_body)
+            .unwrap_or([0u8; 8]);
+        ask_with_body(
+            &self.state_dir,
+            &self.onion,
+            self.proxy.as_deref(),
+            tormail::QUERY_GET_INDEX,
+            *id,
+            &body,
+        )
+    }
+
+    fn get_records_bytes(&self, hashes: &[[u8; 32]]) -> Result<Option<Vec<u8>>, String> {
+        let body: Vec<u8> = hashes.iter().flat_map(|hash| hash.iter().copied()).collect();
+        ask_with_body(
+            &self.state_dir,
+            &self.onion,
+            self.proxy.as_deref(),
+            tormail::QUERY_GET_RECORDS,
+            [0u8; 32],
+            &body,
+        )
+    }
+
+    fn journal_since_bytes(&self, cursor: &[u8]) -> Result<Option<Vec<u8>>, String> {
+        ask_with_body(
+            &self.state_dir,
+            &self.onion,
+            self.proxy.as_deref(),
+            tormail::QUERY_JOURNAL_SINCE,
+            [0u8; 32],
+            cursor,
+        )
     }
 }
 
-fn socks5_connect(proxy: &str, host: &str, port: u16, timeout: Duration) -> Result<TcpStream, String> {
+fn socks5_connect(
+    proxy: &str,
+    host: &str,
+    port: u16,
+    timeout: Duration,
+) -> Result<TcpStream, String> {
     let addr = crate::egress::proxy_addr(proxy)?;
     let mut stream = TcpStream::connect_timeout(&addr, timeout).map_err(|err| err.to_string())?;
-    stream.set_read_timeout(Some(timeout)).map_err(|err| err.to_string())?;
-    stream.set_write_timeout(Some(timeout)).map_err(|err| err.to_string())?;
+    stream
+        .set_read_timeout(Some(timeout))
+        .map_err(|err| err.to_string())?;
+    stream
+        .set_write_timeout(Some(timeout))
+        .map_err(|err| err.to_string())?;
 
     // Offer no-auth (0) and username/password (2) so Tor's IsolateSOCKSAuth gives a fresh circuit.
-    stream.write_all(&[5, 2, 0, 2]).map_err(|err| err.to_string())?;
+    stream
+        .write_all(&[5, 2, 0, 2])
+        .map_err(|err| err.to_string())?;
     let mut method = [0u8; 2];
-    stream.read_exact(&mut method).map_err(|err| err.to_string())?;
+    stream
+        .read_exact(&mut method)
+        .map_err(|err| err.to_string())?;
     if method[0] != 5 {
         return Err("not a SOCKS5 proxy".into());
     }
@@ -112,12 +219,17 @@ fn socks5_connect(proxy: &str, host: &str, port: u16, timeout: Duration) -> Resu
         auth.extend_from_slice(pass);
         stream.write_all(&auth).map_err(|err| err.to_string())?;
         let mut reply = [0u8; 2];
-        stream.read_exact(&mut reply).map_err(|err| err.to_string())?;
+        stream
+            .read_exact(&mut reply)
+            .map_err(|err| err.to_string())?;
         if reply[1] != 0 {
             return Err("SOCKS5 auth rejected".into());
         }
     } else if method[1] != 0 {
-        return Err(format!("SOCKS5 proxy chose unsupported auth method {}", method[1]));
+        return Err(format!(
+            "SOCKS5 proxy chose unsupported auth method {}",
+            method[1]
+        ));
     }
 
     let host_bytes = host.as_bytes();
@@ -137,36 +249,61 @@ fn socks5_connect(proxy: &str, host: &str, port: u16, timeout: Duration) -> Resu
     match hdr[3] {
         1 => {
             let mut skip = [0u8; 6];
-            stream.read_exact(&mut skip).map_err(|err| err.to_string())?;
+            stream
+                .read_exact(&mut skip)
+                .map_err(|err| err.to_string())?;
         }
         3 => {
             let mut len = [0u8; 1];
             stream.read_exact(&mut len).map_err(|err| err.to_string())?;
             let mut skip = vec![0u8; len[0] as usize + 2];
-            stream.read_exact(&mut skip).map_err(|err| err.to_string())?;
+            stream
+                .read_exact(&mut skip)
+                .map_err(|err| err.to_string())?;
         }
         4 => {
             let mut skip = [0u8; 18];
-            stream.read_exact(&mut skip).map_err(|err| err.to_string())?;
+            stream
+                .read_exact(&mut skip)
+                .map_err(|err| err.to_string())?;
         }
         other => return Err(format!("SOCKS5 unknown address type {other}")),
     }
     Ok(stream)
 }
 
-fn submit_via_socks5(proxy: &str, onion: &tormail::OnionAddress, kind: u8, body: &[u8]) -> Result<bool, String> {
+fn submit_via_socks5(
+    proxy: &str,
+    onion: &tormail::OnionAddress,
+    kind: u8,
+    body: &[u8],
+) -> Result<bool, String> {
     if body.len() > tormail::MAX_QUERY_LEN {
         return Err("directory submission too large".into());
     }
-    let len = u32::try_from(body.len()).map_err(|_| "directory submission too large".to_string())?;
-    let mut stream = socks5_connect(proxy, onion.as_str(), tormail::ORDER_PORT, DIRECTORY_TIMEOUT)?;
-    stream.write_all(tormail::SUBMIT_MAGIC).map_err(|err| err.to_string())?;
-    stream.write_all(&[FRAME_VERSION, kind]).map_err(|err| err.to_string())?;
-    stream.write_all(&len.to_le_bytes()).map_err(|err| err.to_string())?;
+    let len =
+        u32::try_from(body.len()).map_err(|_| "directory submission too large".to_string())?;
+    let mut stream = socks5_connect(
+        proxy,
+        onion.as_str(),
+        tormail::ORDER_PORT,
+        DIRECTORY_TIMEOUT,
+    )?;
+    stream
+        .write_all(tormail::SUBMIT_MAGIC)
+        .map_err(|err| err.to_string())?;
+    stream
+        .write_all(&[FRAME_VERSION, kind])
+        .map_err(|err| err.to_string())?;
+    stream
+        .write_all(&len.to_le_bytes())
+        .map_err(|err| err.to_string())?;
     stream.write_all(body).map_err(|err| err.to_string())?;
     stream.flush().map_err(|err| err.to_string())?;
     let mut status = [0u8; 1];
-    stream.read_exact(&mut status).map_err(|err| err.to_string())?;
+    stream
+        .read_exact(&mut status)
+        .map_err(|err| err.to_string())?;
     match status[0] {
         0 => Ok(true),
         1 => Ok(false),
@@ -174,23 +311,62 @@ fn submit_via_socks5(proxy: &str, onion: &tormail::OnionAddress, kind: u8, body:
     }
 }
 
-fn ask_via_socks5(proxy: &str, onion: &tormail::OnionAddress, kind: u8, id: [u8; 32]) -> Result<Option<Vec<u8>>, String> {
-    let mut stream = socks5_connect(proxy, onion.as_str(), tormail::ORDER_PORT, DIRECTORY_TIMEOUT)?;
-    stream.write_all(tormail::QUERY_MAGIC).map_err(|err| err.to_string())?;
-    stream.write_all(&[FRAME_VERSION, kind]).map_err(|err| err.to_string())?;
+fn ask_via_socks5(
+    proxy: &str,
+    onion: &tormail::OnionAddress,
+    kind: u8,
+    id: [u8; 32],
+    request_body: &[u8],
+) -> Result<Option<Vec<u8>>, String> {
+    if !request_body.is_empty() && !tormail::query_kind_has_body(kind) {
+        return Err("unexpected directory query body".into());
+    }
+    if request_body.len() > tormail::MAX_QUERY_LEN {
+        return Err("directory query body too large".into());
+    }
+    let mut stream = socks5_connect(
+        proxy,
+        onion.as_str(),
+        tormail::ORDER_PORT,
+        DIRECTORY_TIMEOUT,
+    )?;
+    stream
+        .write_all(tormail::QUERY_MAGIC)
+        .map_err(|err| err.to_string())?;
+    stream
+        .write_all(&[FRAME_VERSION, kind])
+        .map_err(|err| err.to_string())?;
     stream.write_all(&id).map_err(|err| err.to_string())?;
+    if tormail::query_kind_has_body(kind) {
+        let len =
+            u32::try_from(request_body.len()).map_err(|_| "directory query body too large".to_string())?;
+        stream
+            .write_all(&len.to_le_bytes())
+            .map_err(|err| err.to_string())?;
+        if !request_body.is_empty() {
+            stream
+                .write_all(request_body)
+                .map_err(|err| err.to_string())?;
+        }
+    }
     stream.flush().map_err(|err| err.to_string())?;
     let mut status = [0u8; 1];
-    stream.read_exact(&mut status).map_err(|err| err.to_string())?;
+    stream
+        .read_exact(&mut status)
+        .map_err(|err| err.to_string())?;
     let mut len_bytes = [0u8; 4];
-    stream.read_exact(&mut len_bytes).map_err(|err| err.to_string())?;
+    stream
+        .read_exact(&mut len_bytes)
+        .map_err(|err| err.to_string())?;
     let len = u32::from_le_bytes(len_bytes) as usize;
     if len > tormail::MAX_QUERY_LEN {
         return Err("directory reply too large".into());
     }
     let mut body = vec![0u8; len];
     if len > 0 {
-        stream.read_exact(&mut body).map_err(|err| err.to_string())?;
+        stream
+            .read_exact(&mut body)
+            .map_err(|err| err.to_string())?;
     }
     match status[0] {
         0 => Ok(Some(body)),
@@ -199,7 +375,13 @@ fn ask_via_socks5(proxy: &str, onion: &tormail::OnionAddress, kind: u8, id: [u8;
     }
 }
 
-fn submit_record(state_dir: &Path, onion: &str, proxy: Option<&str>, kind: u8, body: &[u8]) -> Result<bool, String> {
+fn submit_record(
+    state_dir: &Path,
+    onion: &str,
+    proxy: Option<&str>,
+    kind: u8,
+    body: &[u8],
+) -> Result<bool, String> {
     let onion = tormail::OnionAddress::parse(onion).map_err(|err| err.to_string())?;
     if let Some(proxy) = proxy {
         return submit_via_socks5(proxy, &onion, kind, body);
@@ -221,10 +403,27 @@ fn submit_record(state_dir: &Path, onion: &str, proxy: Option<&str>, kind: u8, b
         .map_err(|err| err.to_string())
 }
 
-fn ask(state_dir: &Path, onion: &str, proxy: Option<&str>, kind: u8, id: [u8; 32]) -> Result<Option<Vec<u8>>, String> {
+fn ask(
+    state_dir: &Path,
+    onion: &str,
+    proxy: Option<&str>,
+    kind: u8,
+    id: [u8; 32],
+) -> Result<Option<Vec<u8>>, String> {
+    ask_with_body(state_dir, onion, proxy, kind, id, &[])
+}
+
+fn ask_with_body(
+    state_dir: &Path,
+    onion: &str,
+    proxy: Option<&str>,
+    kind: u8,
+    id: [u8; 32],
+    body: &[u8],
+) -> Result<Option<Vec<u8>>, String> {
     let onion = tormail::OnionAddress::parse(onion).map_err(|err| err.to_string())?;
     if let Some(proxy) = proxy {
-        return ask_via_socks5(proxy, &onion, kind, id);
+        return ask_via_socks5(proxy, &onion, kind, id, body);
     }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -233,9 +432,12 @@ fn ask(state_dir: &Path, onion: &str, proxy: Option<&str>, kind: u8, id: [u8; 32
     runtime
         .block_on(async {
             let client = tormail::open_client(state_dir)?;
-            tokio::time::timeout(DIRECTORY_TIMEOUT, tormail::ask_directory(&client, &onion, kind, id))
-                .await
-                .map_err(|_| tormail::Error::Transport("introduction timed out"))?
+            tokio::time::timeout(
+                DIRECTORY_TIMEOUT,
+                tormail::ask_directory_with_body(&client, &onion, kind, id, body),
+            )
+            .await
+            .map_err(|_| tormail::Error::Transport("introduction timed out"))?
         })
         .map_err(|err| err.to_string())
 }
@@ -288,6 +490,34 @@ pub(crate) trait Source {
 
     /// Compact free-discovery INV. `Ok(None)` means this source does not serve one.
     fn discovery_inv_bytes(&self) -> Result<Option<Vec<u8>>, String> {
+        self.discovery_inv_page(&[0u8; 32])
+    }
+
+    /// One page of INV with store ids strictly after `cursor`.
+    fn discovery_inv_page(&self, cursor: &[u8; 32]) -> Result<Option<Vec<u8>>, String> {
+        let _ = cursor;
+        Ok(None)
+    }
+
+    /// Catalog index at or above `sequence` when set.
+    fn get_index_bytes(
+        &self,
+        id: &[u8; 32],
+        sequence: Option<u64>,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let _ = sequence;
+        self.catalog_index_bytes(id)
+    }
+
+    /// Selective listing bodies by content hash.
+    fn get_records_bytes(&self, hashes: &[[u8; 32]]) -> Result<Option<Vec<u8>>, String> {
+        let _ = hashes;
+        Ok(None)
+    }
+
+    /// Incremental catch-up from an opaque journal cursor.
+    fn journal_since_bytes(&self, cursor: &[u8]) -> Result<Option<Vec<u8>>, String> {
+        let _ = cursor;
         Ok(None)
     }
 }
@@ -379,10 +609,16 @@ impl Replica {
     /// are only the bootstrap for an empty `document.obsd`.
     pub(crate) fn introduction_hosts(&self) -> Vec<String> {
         match self.heads.document() {
-            Some(document) if !document.introductions.is_empty() => {
-                document.introductions.iter().take(openbazaar_protocol::MAX_INTRODUCTIONS).cloned().collect()
-            }
-            _ => crate::seeds::INTRODUCTIONS.iter().map(|onion| (*onion).to_string()).collect(),
+            Some(document) if !document.introductions.is_empty() => document
+                .introductions
+                .iter()
+                .take(openbazaar_protocol::MAX_INTRODUCTIONS)
+                .cloned()
+                .collect(),
+            _ => crate::seeds::INTRODUCTIONS
+                .iter()
+                .map(|onion| (*onion).to_string())
+                .collect(),
         }
     }
 
@@ -392,12 +628,23 @@ impl Replica {
     /// its record is kept. Listings are fetched only for the own store,
     /// follows, and recently opened stores, and only when this node does not
     /// already hold one.
-    pub(crate) fn pull(&mut self, sources: &[&dyn Source], key: &[u8; 32], own: [u8; 32]) -> Result<(), String> {
+    pub(crate) fn pull(
+        &mut self,
+        sources: &[&dyn Source],
+        key: &[u8; 32],
+        own: [u8; 32],
+    ) -> Result<(), String> {
         self.pull_at(sources, key, own, None)
     }
 
     /// [`Replica::pull`] with the chain tip, which a head that drops fee terms needs.
-    pub(crate) fn pull_at(&mut self, sources: &[&dyn Source], key: &[u8; 32], own: [u8; 32], tip: Option<u32>) -> Result<(), String> {
+    pub(crate) fn pull_at(
+        &mut self,
+        sources: &[&dyn Source],
+        key: &[u8; 32],
+        own: [u8; 32],
+        tip: Option<u32>,
+    ) -> Result<(), String> {
         pull_into(&RefCell::new(self), sources, key, own, tip)
     }
 
@@ -432,7 +679,12 @@ impl Replica {
     /// Every admitted, followed, or snapshot-named id with no store file.
     /// A missing record stays wanted on the next pass.
     fn wanted_stores(&self) -> BTreeSet<[u8; 32]> {
-        let mut ids: BTreeSet<[u8; 32]> = self.admissions.keys().chain(self.followed.iter()).copied().collect();
+        let mut ids: BTreeSet<[u8; 32]> = self
+            .admissions
+            .keys()
+            .chain(self.followed.iter())
+            .copied()
+            .collect();
         if let Some(index) = self.current_snapshot() {
             ids.extend(index.stores.iter().copied());
         }
@@ -469,11 +721,14 @@ impl Replica {
     /// The admission snapshot that accompanies the head this node holds.
     fn current_snapshot(&self) -> Option<&AdmissionIndex> {
         let head = self.heads.document()?;
-        self.admission_index.as_ref().filter(|index| index.signer == head.signer && index.head_sequence == head.sequence)
+        self.admission_index
+            .as_ref()
+            .filter(|index| index.signer == head.signer && index.head_sequence == head.sequence)
     }
 
     fn snapshot_names(&self, id: &[u8; 32]) -> bool {
-        self.current_snapshot().is_some_and(|index| index.stores.binary_search(id).is_ok())
+        self.current_snapshot()
+            .is_some_and(|index| index.stores.binary_search(id).is_ok())
     }
 
     pub(crate) fn admissions(&self) -> Vec<Admission> {
@@ -481,13 +736,16 @@ impl Replica {
     }
 
     pub(crate) fn admission_index_sequence(&self) -> u64 {
-        self.admission_index.as_ref().map_or(0, |index| index.sequence)
+        self.admission_index
+            .as_ref()
+            .map_or(0, |index| index.sequence)
     }
 
     pub(crate) fn admission_state(&self) -> Result<(u64, u64, Vec<[u8; 32]>), String> {
-        let head = self
-            .head()
-            .ok_or_else(|| "no directory head in data dir; run fetch-seed first or pass --head-sequence".to_string())?;
+        let head = self.head().ok_or_else(|| {
+            "no directory head in data dir; run fetch-seed first or pass --head-sequence"
+                .to_string()
+        })?;
         let next = self.admission_index_sequence().saturating_add(1);
         let mut stores: Vec<[u8; 32]> = self.admissions().into_iter().map(|a| a.store_id).collect();
         stores.sort();
@@ -505,7 +763,9 @@ impl Replica {
     }
 
     fn holds_listing(&self, id: &[u8; 32]) -> bool {
-        self.listings.values().any(|listing| listing.store_id.as_bytes() == id)
+        self.listings
+            .values()
+            .any(|listing| listing.store_id.as_bytes() == id)
     }
 
     /// Listing hashes named by the held catalog index that are not on disk yet.
@@ -531,7 +791,41 @@ impl Replica {
 
     /// Compact INV over every verified store this replica holds (paid or free).
     pub(crate) fn discovery_inv(&self) -> Vec<u8> {
-        crate::discovery::encode_inv(self.stores.keys().map(|id| (id, self.catalog_indexes.get(id))))
+        self.discovery_inv_after(&[0u8; 32])
+    }
+
+    /// INV page with store ids strictly after `after`.
+    pub(crate) fn discovery_inv_after(&self, after: &[u8; 32]) -> Vec<u8> {
+        crate::discovery::encode_inv_after(
+            self.stores
+                .keys()
+                .map(|id| (id, self.catalog_indexes.get(id))),
+            after,
+        )
+    }
+
+    /// Held catalog index when it meets `min_sequence`.
+    pub(crate) fn get_index(&self, store_id: &[u8; 32], min_sequence: Option<u64>) -> Option<CatalogIndex> {
+        let index = self.catalog_indexes.get(store_id)?;
+        if let Some(min) = min_sequence {
+            if index.sequence < min {
+                return None;
+            }
+        }
+        Some(index.clone())
+    }
+
+    /// Encode selective listing bodies for the requested content hashes.
+    pub(crate) fn get_records(&self, hashes: &[[u8; 32]]) -> Vec<u8> {
+        let mut records = Vec::new();
+        for hash in hashes {
+            if let Some(listing) = self.listings.get(hash) {
+                if let Ok(bytes) = listing.encode() {
+                    records.push((crate::discovery::RECORD_LISTING, bytes));
+                }
+            }
+        }
+        crate::discovery::encode_records(&records)
     }
 
     fn listing_ids(&self, own: [u8; 32]) -> Vec<[u8; 32]> {
@@ -569,8 +863,14 @@ impl Replica {
             tormail::QUERY_SEED => self.heads.seed_bytes(),
             tormail::QUERY_HEAD => self.heads.head_bytes(),
             tormail::QUERY_STORE => self.stores.get(id)?.encode().ok(),
-            tormail::QUERY_CATALOG_INDEX => self.catalog_indexes.get(id).and_then(|index| index.encode().ok()),
-            tormail::QUERY_ADMISSION_INDEX => self.admission_index.as_ref().and_then(|index| index.encode().ok()),
+            tormail::QUERY_CATALOG_INDEX => self
+                .catalog_indexes
+                .get(id)
+                .and_then(|index| index.encode().ok()),
+            tormail::QUERY_ADMISSION_INDEX => self
+                .admission_index
+                .as_ref()
+                .and_then(|index| index.encode().ok()),
             tormail::QUERY_ADMISSIONS => Some(self.admission_page(id)),
             tormail::QUERY_INBOX => {
                 let mut out = Vec::new();
@@ -592,14 +892,33 @@ impl Replica {
                 }
                 Some(out)
             }
-            tormail::QUERY_DISCOVERY_INV => Some(self.discovery_inv()),
+            tormail::QUERY_DISCOVERY_INV => Some(self.discovery_inv_after(id)),
             _ => None,
+        }
+    }
+
+    pub(crate) fn answer_with_body(&self, kind: u8, id: &[u8; 32], body: &[u8]) -> Option<Vec<u8>> {
+        match kind {
+            tormail::QUERY_GET_INDEX => {
+                let min = crate::discovery::parse_get_index_body(body);
+                self.get_index(id, min).and_then(|index| index.encode().ok())
+            }
+            tormail::QUERY_GET_RECORDS => {
+                let hashes = crate::discovery::parse_record_hashes(body).ok()?;
+                Some(self.get_records(&hashes))
+            }
+            _ => self.answer(kind, id),
         }
     }
 
     fn admission_page(&self, cursor: &[u8; 32]) -> Vec<u8> {
         let mut out = Vec::new();
-        for admission in self.admissions.values().filter(|admission| admission.store_id > *cursor).take(page_cap()) {
+        for admission in self
+            .admissions
+            .values()
+            .filter(|admission| admission.store_id > *cursor)
+            .take(page_cap())
+        {
             if let Ok(bytes) = admission.encode() {
                 out.extend_from_slice(&bytes);
             }
@@ -674,11 +993,15 @@ impl Replica {
     /// Keep listings that verify. A listing that does not verify is skipped.
     pub(crate) fn keep_listings(&mut self, id: &[u8; 32], lists: &[Vec<u8>]) -> Result<(), String> {
         for bytes in lists {
-            let Ok(listing) = Listing::decode(bytes) else { continue };
+            let Ok(listing) = Listing::decode(bytes) else {
+                continue;
+            };
             if listing.verify().is_err() || listing.store_id.as_bytes() != id {
                 continue;
             }
-            let Ok(hash) = listing.content_hash() else { continue };
+            let Ok(hash) = listing.content_hash() else {
+                continue;
+            };
             if !self.index_allows(id, hash.as_bytes()) {
                 continue;
             }
@@ -696,7 +1019,11 @@ impl Replica {
     }
 
     fn keep_catalog_index(&mut self, index: CatalogIndex) -> Result<(), String> {
-        if self.catalog_indexes.get(&index.store_id).is_some_and(|held| index.sequence <= held.sequence) {
+        if self
+            .catalog_indexes
+            .get(&index.store_id)
+            .is_some_and(|held| index.sequence <= held.sequence)
+        {
             return Ok(());
         }
         self.retract_absent(&index);
@@ -707,14 +1034,22 @@ impl Replica {
     }
 
     /// Keep an admission snapshot signed by `key`. A lower sequence stays.
-    pub(crate) fn accept_admission_index(&mut self, bytes: &[u8], key: &[u8; 32]) -> Result<(), String> {
+    pub(crate) fn accept_admission_index(
+        &mut self,
+        bytes: &[u8],
+        key: &[u8; 32],
+    ) -> Result<(), String> {
         let index = AdmissionIndex::decode(bytes).map_err(|err| err.to_string())?;
         index.verify_signer(key).map_err(|err| err.to_string())?;
         self.keep_admission_index(index)
     }
 
     fn keep_admission_index(&mut self, index: AdmissionIndex) -> Result<(), String> {
-        if self.admission_index.as_ref().is_some_and(|held| index.sequence <= held.sequence) {
+        if self
+            .admission_index
+            .as_ref()
+            .is_some_and(|held| index.sequence <= held.sequence)
+        {
             return Ok(());
         }
         let bytes = index.encode().map_err(|err| err.to_string())?;
@@ -750,15 +1085,22 @@ impl Replica {
     }
 
     fn retract_absent(&mut self, index: &CatalogIndex) {
-        let Some(store) = self.stores.get(&index.store_id) else { return };
-        let Ok(digest) = store.record_digest() else { return };
+        let Some(store) = self.stores.get(&index.store_id) else {
+            return;
+        };
+        let Ok(digest) = store.record_digest() else {
+            return;
+        };
         if digest != index.record_digest {
             return;
         }
         let stale: Vec<[u8; 32]> = self
             .listings
             .iter()
-            .filter(|(hash, listing)| listing.store_id.as_bytes() == &index.store_id && index.listings.binary_search(hash).is_err())
+            .filter(|(hash, listing)| {
+                listing.store_id.as_bytes() == &index.store_id
+                    && index.listings.binary_search(hash).is_err()
+            })
             .map(|(hash, _)| *hash)
             .collect();
         for hash in stale {
@@ -773,7 +1115,12 @@ impl Replica {
     }
 
     /// Keep a higher sequence signed by `key` whose fee terms extend the held ones.
-    pub(crate) fn accept_document_at(&mut self, bytes: &[u8], key: &[u8; 32], tip: Option<u32>) -> Result<u64, String> {
+    pub(crate) fn accept_document_at(
+        &mut self,
+        bytes: &[u8],
+        key: &[u8; 32],
+        tip: Option<u32>,
+    ) -> Result<u64, String> {
         let document = SeedDocument::decode(bytes).map_err(|err| err.to_string())?;
         document.verify_signer(key).map_err(|err| err.to_string())?;
         self.heads.accept(document, tip)
@@ -799,13 +1146,23 @@ impl Replica {
     pub(crate) fn listing_wanted(&self, id: &[u8; 32], own: &[u8; 32]) -> bool {
         id == own
             || self.followed.contains(id)
-            || self.opened.iter().rev().take(OPENED_CAP).any(|open| open == id)
+            || self
+                .opened
+                .iter()
+                .rev()
+                .take(OPENED_CAP)
+                .any(|open| open == id)
             || self.admissions.contains_key(id)
             || self.snapshot_names(id)
     }
 
     /// Names whose store record matches, then titles whose listing is held.
-    pub(crate) fn search(&self, query: &str, own: &[u8; 32], live: &dyn Fn(&Admission) -> bool) -> (Vec<String>, Vec<String>) {
+    pub(crate) fn search(
+        &self,
+        query: &str,
+        own: &[u8; 32],
+        live: &dyn Fn(&Admission) -> bool,
+    ) -> (Vec<String>, Vec<String>) {
         let needle = query.trim().to_lowercase();
         let mut names = Vec::new();
         let mut titles = Vec::new();
@@ -818,8 +1175,13 @@ impl Replica {
             }
             let profile = store.details.as_ref().map(|details| &details.profile);
             let about = profile.map(|profile| profile.about.as_str()).unwrap_or("");
-            let tagline = profile.map(|profile| profile.tagline.as_str()).unwrap_or("");
-            if [store.name.as_str(), store.region.as_str(), tagline, about].iter().any(|field| field.to_lowercase().contains(&needle)) {
+            let tagline = profile
+                .map(|profile| profile.tagline.as_str())
+                .unwrap_or("");
+            if [store.name.as_str(), store.region.as_str(), tagline, about]
+                .iter()
+                .any(|field| field.to_lowercase().contains(&needle))
+            {
                 names.push(store.name.clone());
             }
         }
@@ -828,7 +1190,9 @@ impl Replica {
             if !self.show_store(id, live) || !self.listing_wanted(id, own) {
                 continue;
             }
-            if listing.title.to_lowercase().contains(&needle) || listing.category.to_lowercase().contains(&needle) {
+            if listing.title.to_lowercase().contains(&needle)
+                || listing.category.to_lowercase().contains(&needle)
+            {
                 titles.push(listing.title.clone());
             }
         }
@@ -843,9 +1207,16 @@ impl Replica {
         keep: impl Fn(&Store) -> bool,
         live: impl Fn(&Admission) -> bool,
     ) {
-        let local: BTreeSet<_> = catalog.stores.iter().filter(|store| keep(store)).map(|store| store.id).collect();
+        let local: BTreeSet<_> = catalog
+            .stores
+            .iter()
+            .filter(|store| keep(store))
+            .map(|store| store.id)
+            .collect();
         let show = |id: &[u8; 32]| self.show_store(id, &live);
-        catalog.stores.retain(|store| local.contains(&store.id) || show(store.id.as_bytes()));
+        catalog
+            .stores
+            .retain(|store| local.contains(&store.id) || show(store.id.as_bytes()));
         catalog.listings.retain(|listing| {
             local.contains(&listing.store_id)
                 || (show(listing.store_id.as_bytes())
@@ -862,11 +1233,17 @@ impl Replica {
             }
         }
         for listing in self.listings.values() {
-            if !show(listing.store_id.as_bytes()) || !self.listing_wanted(listing.store_id.as_bytes(), own.as_bytes()) || !self.index_keeps(listing) {
+            if !show(listing.store_id.as_bytes())
+                || !self.listing_wanted(listing.store_id.as_bytes(), own.as_bytes())
+                || !self.index_keeps(listing)
+            {
                 continue;
             }
             let hash = listing.content_hash().ok();
-            let present = catalog.listings.iter().any(|have| have.content_hash().ok() == hash);
+            let present = catalog
+                .listings
+                .iter()
+                .any(|have| have.content_hash().ok() == hash);
             if !present {
                 catalog.listings.push(listing.clone());
             }
@@ -904,15 +1281,23 @@ impl Replica {
         }
         if let Ok(entries) = fs::read_dir(self.dir.join("admissions")) {
             for entry in entries.flatten() {
-                let Ok(bytes) = fs::read(entry.path()) else { continue };
-                let Ok(admission) = Admission::decode(&bytes) else { continue };
+                let Ok(bytes) = fs::read(entry.path()) else {
+                    continue;
+                };
+                let Ok(admission) = Admission::decode(&bytes) else {
+                    continue;
+                };
                 self.admissions.insert(admission.store_id, admission);
             }
         }
         if let Ok(entries) = fs::read_dir(self.dir.join("stores")) {
             for entry in entries.flatten() {
-                let Ok(bytes) = fs::read(entry.path()) else { continue };
-                let Ok(store) = Store::decode(&bytes) else { continue };
+                let Ok(bytes) = fs::read(entry.path()) else {
+                    continue;
+                };
+                let Ok(store) = Store::decode(&bytes) else {
+                    continue;
+                };
                 if store.verify().is_err() {
                     continue;
                 }
@@ -921,12 +1306,18 @@ impl Replica {
         }
         if let Ok(entries) = fs::read_dir(self.dir.join("listings")) {
             for entry in entries.flatten() {
-                let Ok(bytes) = fs::read(entry.path()) else { continue };
-                let Ok(listing) = Listing::decode(&bytes) else { continue };
+                let Ok(bytes) = fs::read(entry.path()) else {
+                    continue;
+                };
+                let Ok(listing) = Listing::decode(&bytes) else {
+                    continue;
+                };
                 if listing.verify().is_err() {
                     continue;
                 }
-                let Ok(hash) = listing.content_hash() else { continue };
+                let Ok(hash) = listing.content_hash() else {
+                    continue;
+                };
                 self.listings.insert(*hash.as_bytes(), listing);
             }
         }
@@ -939,12 +1330,20 @@ impl Replica {
         }
         if let Ok(entries) = fs::read_dir(self.dir.join("indexes")) {
             for entry in entries.flatten() {
-                let Ok(bytes) = fs::read(entry.path()) else { continue };
-                let Ok(index) = CatalogIndex::decode(&bytes) else { continue };
+                let Ok(bytes) = fs::read(entry.path()) else {
+                    continue;
+                };
+                let Ok(index) = CatalogIndex::decode(&bytes) else {
+                    continue;
+                };
                 if index.verify().is_err() {
                     continue;
                 }
-                if self.catalog_indexes.get(&index.store_id).is_some_and(|held| index.sequence <= held.sequence) {
+                if self
+                    .catalog_indexes
+                    .get(&index.store_id)
+                    .is_some_and(|held| index.sequence <= held.sequence)
+                {
                     continue;
                 }
                 self.catalog_indexes.insert(index.store_id, index);
@@ -985,7 +1384,9 @@ impl Replica {
     }
 
     fn save_admission_file(&self, id: [u8; 32]) -> Result<(), String> {
-        let Some(admission) = self.admissions.get(&id) else { return Ok(()) };
+        let Some(admission) = self.admissions.get(&id) else {
+            return Ok(());
+        };
         let bytes = admission.encode().map_err(|err| err.to_string())?;
         atomic(&self.dir.join("admissions").join(hex(&id)), &bytes)
     }
@@ -1029,7 +1430,10 @@ impl Replica {
     fn queue_outbox(&self, store: &Store, listing: &Listing) -> Result<(), String> {
         let hash = listing.content_hash().map_err(|err| err.to_string())?;
         self.queue_store(store)?;
-        self.write_outbox(&format!("listing-{}", hex(hash.as_bytes())), &listing.encode().map_err(|err| err.to_string())?)
+        self.write_outbox(
+            &format!("listing-{}", hex(hash.as_bytes())),
+            &listing.encode().map_err(|err| err.to_string())?,
+        )
     }
 
     fn store_path(&self, id: &[u8; 32]) -> PathBuf {
@@ -1045,7 +1449,9 @@ impl Replica {
     }
 
     pub(crate) fn outbox_listings(&self) -> Vec<(String, Vec<u8>)> {
-        let Ok(entries) = fs::read_dir(self.dir.join("outbox")) else { return Vec::new() };
+        let Ok(entries) = fs::read_dir(self.dir.join("outbox")) else {
+            return Vec::new();
+        };
         entries
             .flatten()
             .filter_map(|entry| {
@@ -1060,7 +1466,10 @@ impl Replica {
     }
 
     pub(crate) fn listing_was_sent(&self, name: &str) -> bool {
-        self.dir.join("outbox").join(format!("{name}.sent")).exists()
+        self.dir
+            .join("outbox")
+            .join(format!("{name}.sent"))
+            .exists()
     }
 
     pub(crate) fn mark_listing_sent(&self, name: &str) -> Result<(), String> {
@@ -1070,7 +1479,9 @@ impl Replica {
 
 impl Source for Replica {
     fn seed_bytes(&self) -> Result<Vec<u8>, String> {
-        self.heads.seed_bytes().ok_or_else(|| "no seed document".to_string())
+        self.heads
+            .seed_bytes()
+            .ok_or_else(|| "no seed document".to_string())
     }
 
     fn head_bytes(&self) -> Result<Option<Vec<u8>>, String> {
@@ -1111,7 +1522,26 @@ impl Source for Replica {
     }
 
     fn discovery_inv_bytes(&self) -> Result<Option<Vec<u8>>, String> {
-        Ok(Some(self.discovery_inv()))
+        self.discovery_inv_page(&[0u8; 32])
+    }
+
+    fn discovery_inv_page(&self, cursor: &[u8; 32]) -> Result<Option<Vec<u8>>, String> {
+        Ok(Some(self.discovery_inv_after(cursor)))
+    }
+
+    fn get_index_bytes(
+        &self,
+        id: &[u8; 32],
+        sequence: Option<u64>,
+    ) -> Result<Option<Vec<u8>>, String> {
+        match self.get_index(id, sequence) {
+            Some(index) => Ok(Some(index.encode().map_err(|err| err.to_string())?)),
+            None => Ok(None),
+        }
+    }
+
+    fn get_records_bytes(&self, hashes: &[[u8; 32]]) -> Result<Option<Vec<u8>>, String> {
+        Ok(Some(self.get_records(hashes)))
     }
 }
 
@@ -1134,7 +1564,13 @@ fn unhex32(text: &str) -> Option<[u8; 32]> {
 
 /// `http://` plus a v3 onion host. Anything else is not a sale destination.
 /// One pull into `held`. Every fetch runs with the replica free.
-fn pull_into(held: &impl Held, sources: &[&dyn Source], key: &[u8; 32], own: [u8; 32], tip: Option<u32>) -> Result<(), String> {
+fn pull_into(
+    held: &impl Held,
+    sources: &[&dyn Source],
+    key: &[u8; 32],
+    own: [u8; 32],
+    tip: Option<u32>,
+) -> Result<(), String> {
     let sources = &sources[..sources.len().min(PASS_ATTEMPTS)];
     pull_head(held, sources, key, tip)?;
     pull_admissions(held, sources)?;
@@ -1145,7 +1581,12 @@ fn pull_into(held: &impl Held, sources: &[&dyn Source], key: &[u8; 32], own: [u8
 }
 
 /// Ask each source for its version 3 head, or its version 2 head when it serves none.
-fn pull_head(held: &impl Held, sources: &[&dyn Source], key: &[u8; 32], tip: Option<u32>) -> Result<(), String> {
+fn pull_head(
+    held: &impl Held,
+    sources: &[&dyn Source],
+    key: &[u8; 32],
+    tip: Option<u32>,
+) -> Result<(), String> {
     let fetched = sources
         .iter()
         .filter_map(|source| match source.head_bytes() {
@@ -1160,10 +1601,16 @@ fn pull_head(held: &impl Held, sources: &[&dyn Source], key: &[u8; 32], tip: Opt
 }
 
 fn pull_admissions(held: &impl Held, sources: &[&dyn Source]) -> Result<(), String> {
-    let pages = if held.with(|replica| replica.synced) { 1 } else { 8 };
+    let pages = if held.with(|replica| replica.synced) {
+        1
+    } else {
+        8
+    };
     for _ in 0..pages {
         let cursor = held.with(|replica| replica.cursor);
-        let page = sources.iter().find_map(|source| source.admission_bytes(&cursor).ok().flatten());
+        let page = sources
+            .iter()
+            .find_map(|source| source.admission_bytes(&cursor).ok().flatten());
         let Some(blob) = page else { break };
         if !held.with(|replica| replica.keep_admission_page(&blob))? {
             break;
@@ -1172,15 +1619,26 @@ fn pull_admissions(held: &impl Held, sources: &[&dyn Source]) -> Result<(), Stri
     Ok(())
 }
 
-fn pull_admission_index(held: &impl Held, sources: &[&dyn Source], key: &[u8; 32]) -> Result<(), String> {
+fn pull_admission_index(
+    held: &impl Held,
+    sources: &[&dyn Source],
+    key: &[u8; 32],
+) -> Result<(), String> {
     let mut best: Option<AdmissionIndex> = None;
     for source in sources {
-        let Ok(Some(bytes)) = source.admission_index_bytes() else { continue };
-        let Ok(index) = AdmissionIndex::decode(&bytes) else { continue };
+        let Ok(Some(bytes)) = source.admission_index_bytes() else {
+            continue;
+        };
+        let Ok(index) = AdmissionIndex::decode(&bytes) else {
+            continue;
+        };
         if index.verify_signer(key).is_err() {
             continue;
         }
-        if best.as_ref().is_none_or(|held_index| index.sequence > held_index.sequence) {
+        if best
+            .as_ref()
+            .is_none_or(|held_index| index.sequence > held_index.sequence)
+        {
             best = Some(index);
         }
     }
@@ -1190,17 +1648,28 @@ fn pull_admission_index(held: &impl Held, sources: &[&dyn Source], key: &[u8; 32
     Ok(())
 }
 
-fn pull_catalog_indexes(held: &impl Held, sources: &[&dyn Source], own: [u8; 32]) -> Result<(), String> {
+fn pull_catalog_indexes(
+    held: &impl Held,
+    sources: &[&dyn Source],
+    own: [u8; 32],
+) -> Result<(), String> {
     let ids = held.with(|replica| replica.listing_ids(own));
     for id in ids {
         let mut best: Option<CatalogIndex> = None;
         for source in sources {
-            let Ok(Some(bytes)) = source.catalog_index_bytes(&id) else { continue };
-            let Ok(index) = CatalogIndex::decode(&bytes) else { continue };
+            let Ok(Some(bytes)) = source.catalog_index_bytes(&id) else {
+                continue;
+            };
+            let Ok(index) = CatalogIndex::decode(&bytes) else {
+                continue;
+            };
             if index.store_id != id || index.verify().is_err() {
                 continue;
             }
-            if best.as_ref().is_none_or(|held_index| index.sequence > held_index.sequence) {
+            if best
+                .as_ref()
+                .is_none_or(|held_index| index.sequence > held_index.sequence)
+            {
                 best = Some(index);
             }
         }
@@ -1214,7 +1683,9 @@ fn pull_catalog_indexes(held: &impl Held, sources: &[&dyn Source], own: [u8; 32]
 fn pull_stores(held: &impl Held, sources: &[&dyn Source]) -> Result<(), String> {
     for id in held.with(|replica| replica.wanted_stores()) {
         for source in sources {
-            let Ok(Some(bytes)) = source.store_bytes(&id) else { continue };
+            let Ok(Some(bytes)) = source.store_bytes(&id) else {
+                continue;
+            };
             if let Ok(store) = Store::decode(&bytes) {
                 if store.verify().is_ok() && store.id.as_bytes() == &id {
                     held.with(|replica| replica.save_store(&store))?;
@@ -1226,13 +1697,19 @@ fn pull_stores(held: &impl Held, sources: &[&dyn Source]) -> Result<(), String> 
     Ok(())
 }
 
-fn pull_wanted_listings(held: &impl Held, sources: &[&dyn Source], own: [u8; 32]) -> Result<(), String> {
+fn pull_wanted_listings(
+    held: &impl Held,
+    sources: &[&dyn Source],
+    own: [u8; 32],
+) -> Result<(), String> {
     for id in held.with(|replica| replica.listing_ids(own)) {
         if !held.with(|replica| replica.listing_pull_needed(&id)) {
             continue;
         }
         for source in sources {
-            let Ok(lists) = source.listing_bytes(&id) else { continue };
+            let Ok(lists) = source.listing_bytes(&id) else {
+                continue;
+            };
             let done = held.with(|replica| {
                 replica.keep_listings(&id, &lists)?;
                 Ok::<bool, String>(!replica.listing_pull_needed(&id))
@@ -1251,7 +1728,10 @@ pub(crate) fn sale_url(onion: &str) -> Option<String> {
 }
 
 /// Listings from the store onion, or from the fallback when that dial fails.
-pub(crate) fn listings_after_dial(primary: Result<Vec<Vec<u8>>, String>, fallback: Result<Vec<Vec<u8>>, String>) -> Vec<Vec<u8>> {
+pub(crate) fn listings_after_dial(
+    primary: Result<Vec<Vec<u8>>, String>,
+    fallback: Result<Vec<Vec<u8>>, String>,
+) -> Vec<Vec<u8>> {
     match primary {
         Ok(lists) => lists,
         Err(_) => fallback.unwrap_or_default(),
@@ -1261,8 +1741,15 @@ pub(crate) fn listings_after_dial(primary: Result<Vec<Vec<u8>>, String>, fallbac
 fn names_destination(value: &Value) -> bool {
     match value {
         Value::Object(map) => map.iter().any(|(key, child)| {
-            let folded: String = key.chars().filter(|ch| ch.is_ascii_alphanumeric()).flat_map(|ch| ch.to_lowercase()).collect();
-            matches!(folded.as_str(), "onion" | "url" | "uri" | "destination" | "peer") || names_destination(child)
+            let folded: String = key
+                .chars()
+                .filter(|ch| ch.is_ascii_alphanumeric())
+                .flat_map(|ch| ch.to_lowercase())
+                .collect();
+            matches!(
+                folded.as_str(),
+                "onion" | "url" | "uri" | "destination" | "peer"
+            ) || names_destination(child)
         }),
         Value::Array(items) => items.iter().any(names_destination),
         Value::String(text) => {
@@ -1275,7 +1762,17 @@ fn names_destination(value: &Value) -> bool {
 
 impl Node {
     /// Ask each compiled introduction. One that does not answer is skipped.
-    pub(crate) fn directory_reply(&self, kind: u8, id: &[u8; 32]) -> Option<Vec<u8>> {
+    pub(crate) fn directory_reply(&self, kind: u8, id: &[u8; 32], body: &[u8]) -> Option<Vec<u8>> {
+        if kind == tormail::QUERY_JOURNAL_SINCE {
+            return self.discovery_journal_reply(body);
+        }
+        if tormail::query_kind_has_body(kind) {
+            return self
+                .seed_replica
+                .lock()
+                .ok()?
+                .answer_with_body(kind, id, body);
+        }
         let from_replica = self.seed_replica.lock().ok()?.answer(kind, id);
         match kind {
             tormail::QUERY_SEED | tormail::QUERY_HEAD => from_replica,
@@ -1283,7 +1780,12 @@ impl Node {
                 if from_replica.is_some() {
                     return from_replica;
                 }
-                self.catalog().stores.iter().find(|store| store.id.as_bytes() == id)?.encode().ok()
+                self.catalog()
+                    .stores
+                    .iter()
+                    .find(|store| store.id.as_bytes() == id)?
+                    .encode()
+                    .ok()
             }
             tormail::QUERY_LISTINGS => {
                 if from_replica.as_ref().is_some_and(|bytes| !bytes.is_empty()) {
@@ -1300,9 +1802,16 @@ impl Node {
                     out.extend_from_slice(&len.to_le_bytes());
                     out.extend_from_slice(&bytes);
                 }
-                if out.is_empty() { None } else { Some(out) }
+                if out.is_empty() {
+                    None
+                } else {
+                    Some(out)
+                }
             }
-            tormail::QUERY_ADMISSIONS | tormail::QUERY_INBOX | tormail::QUERY_CATALOG_INDEX | tormail::QUERY_ADMISSION_INDEX => from_replica,
+            tormail::QUERY_ADMISSIONS
+            | tormail::QUERY_INBOX
+            | tormail::QUERY_CATALOG_INDEX
+            | tormail::QUERY_ADMISSION_INDEX => from_replica,
             tormail::QUERY_DISCOVERY_INV => {
                 if from_replica.as_ref().is_some_and(|bytes| !bytes.is_empty()) {
                     return from_replica;
@@ -1319,14 +1828,23 @@ impl Node {
         let secret = SecretKey::from_slice(&secret_bytes)
             .map_err(|_| "the admission signing key is not a valid secret key".to_string())?;
         if secret.x_only_public_key(&Secp256k1::new()).0.serialize() != DOCUMENT_KEY {
-            return Err("the admission signing key does not match the directory key shipped in this binary".into());
+            return Err(
+                "the admission signing key does not match the directory key shipped in this binary"
+                    .into(),
+            );
         }
-        *self.admission_signer.lock().unwrap_or_else(|err| err.into_inner()) = Some(secret);
+        *self
+            .admission_signer
+            .lock()
+            .unwrap_or_else(|err| err.into_inner()) = Some(secret);
         Ok(())
     }
 
     pub(crate) fn has_admission_signer(&self) -> bool {
-        self.admission_signer.lock().unwrap_or_else(|err| err.into_inner()).is_some()
+        self.admission_signer
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .is_some()
     }
 
     /// SOCKS5 proxy for outbound directory queries and submissions, when the
@@ -1357,7 +1875,11 @@ impl Node {
         if own.is_empty() {
             return false;
         }
-        let hosts = self.seed_replica.lock().unwrap_or_else(|err| err.into_inner()).introduction_hosts();
+        let hosts = self
+            .seed_replica
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .introduction_hosts();
         hosts.iter().any(|host| own.iter().any(|mine| mine == host))
     }
 
@@ -1367,7 +1889,10 @@ impl Node {
     /// sequence number. Returns `Ok(Some((sequence, encoded_bytes)))` when a
     /// new snapshot was issued.
     pub(crate) fn try_issue_admission_index(&self) -> Result<Option<(u64, Vec<u8>)>, String> {
-        let secret = *self.admission_signer.lock().unwrap_or_else(|err| err.into_inner());
+        let secret = *self
+            .admission_signer
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         let Some(secret) = secret else {
             return Ok(None);
         };
@@ -1383,7 +1908,10 @@ impl Node {
             return Err("admission signer does not match expected directory key".into());
         }
         let (head, admissions, existing_snapshot_stores) = {
-            let replica = self.seed_replica.lock().unwrap_or_else(|err| err.into_inner());
+            let replica = self
+                .seed_replica
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
             let head = replica.head();
             let admissions = replica.admissions();
             let existing = replica.current_snapshot().map(|snap| snap.stores.clone());
@@ -1412,10 +1940,16 @@ impl Node {
         // If no existing snapshot and no live stores yet, wait until at least
         // one valid admission is confirmed before issuing seq 1.
         if existing_snapshot_stores.is_none() && live_stores.is_empty() {
-            self.seed_replica.lock().unwrap_or_else(|err| err.into_inner()).set_live(live_set);
+            self.seed_replica
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .set_live(live_set);
             return Ok(None);
         }
-        let mut replica = self.seed_replica.lock().unwrap_or_else(|err| err.into_inner());
+        let mut replica = self
+            .seed_replica
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         replica.set_live(live_set);
         let Some(current_head) = replica.head() else {
             return Ok(None);
@@ -1423,7 +1957,10 @@ impl Node {
         if current_head.sequence != head.sequence || current_head.signer != *expected_key {
             return Ok(None);
         }
-        if replica.current_snapshot().is_some_and(|snap| snap.stores == live_stores) {
+        if replica
+            .current_snapshot()
+            .is_some_and(|snap| snap.stores == live_stores)
+        {
             return Ok(None);
         }
         let next_seq = replica.admission_index_sequence().saturating_add(1);
@@ -1442,16 +1979,27 @@ impl Node {
 
     /// Keep a signed store, listing, admission, or a higher head.
     pub(crate) fn directory_submit(&self, kind: u8, body: &[u8]) -> bool {
-        let tip = if kind == tormail::SUBMIT_DOCUMENT { self.chain.tip_height().ok() } else { None };
+        let tip = if kind == tormail::SUBMIT_DOCUMENT {
+            self.chain.tip_height().ok()
+        } else {
+            None
+        };
         let accepted = {
-            let mut replica = self.seed_replica.lock().unwrap_or_else(|err| err.into_inner());
+            let mut replica = self
+                .seed_replica
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
             match kind {
                 tormail::SUBMIT_STORE => replica.accept_store(body).map(|_| ()),
                 tormail::SUBMIT_LISTING => replica.accept_listing(body),
-                tormail::SUBMIT_DOCUMENT => replica.accept_document_at(body, &DOCUMENT_KEY, tip).map(|_| ()),
+                tormail::SUBMIT_DOCUMENT => replica
+                    .accept_document_at(body, &DOCUMENT_KEY, tip)
+                    .map(|_| ()),
                 tormail::SUBMIT_ADMISSION => replica.accept_admission(body).map(|_| ()),
                 tormail::SUBMIT_CATALOG_INDEX => replica.accept_catalog_index(body),
-                tormail::SUBMIT_ADMISSION_INDEX => replica.accept_admission_index(body, &DOCUMENT_KEY),
+                tormail::SUBMIT_ADMISSION_INDEX => {
+                    replica.accept_admission_index(body, &DOCUMENT_KEY)
+                }
                 _ => Err("unknown directory submission".into()),
             }
         };
@@ -1502,11 +2050,22 @@ impl Node {
     /// call this: it reads the answer kept here.
     fn recheck_admissions(&self) {
         let (head, admissions) = {
-            let replica = self.seed_replica.lock().unwrap_or_else(|err| err.into_inner());
+            let replica = self
+                .seed_replica
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
             (replica.head(), replica.admissions())
         };
-        let live = crate::admission::live_admissions(self.chain.as_ref(), self.network, head.as_ref(), &admissions);
-        self.seed_replica.lock().unwrap_or_else(|err| err.into_inner()).set_live(live);
+        let live = crate::admission::live_admissions(
+            self.chain.as_ref(),
+            self.network,
+            head.as_ref(),
+            &admissions,
+        );
+        self.seed_replica
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .set_live(live);
     }
 
     pub(crate) fn refresh_market(&self) {
@@ -1518,7 +2077,10 @@ impl Node {
             let replicas = self.replicas();
             (replicas.served_copies(), replicas.served_admitted_copies())
         };
-        let replica = self.seed_replica.lock().unwrap_or_else(|err| err.into_inner());
+        let replica = self
+            .seed_replica
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         let discovery = self.discovery.lock().unwrap_or_else(|err| err.into_inner());
         let own = self.own_store;
         let mut catalog = self.catalog.write().unwrap_or_else(|err| err.into_inner());
@@ -1528,7 +2090,9 @@ impl Node {
             |store| store.id == own || crate::demo_secret(store).is_some(),
             |admission| replica.is_live(admission),
         );
-        discovery.apply(&mut catalog, own, |store| store.id == own || crate::demo_secret(store).is_some());
+        discovery.apply(&mut catalog, own, |store| {
+            store.id == own || crate::demo_secret(store).is_some()
+        });
         for copy in &admitted_by_url {
             if copy.store.id == own || crate::demo_secret(&copy.store).is_some() {
                 continue;
@@ -1548,7 +2112,10 @@ impl Node {
     /// Sale URLs (`http://<v3>.onion`) of directory-admitted or followed stores
     /// that this node should replicate over HTTP for fresh listings and media.
     pub(crate) fn admitted_replica_urls(&self) -> Vec<String> {
-        let replica = self.seed_replica.lock().unwrap_or_else(|err| err.into_inner());
+        let replica = self
+            .seed_replica
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         let live = |admission: &Admission| replica.is_live(admission);
         let own_url = self.own_url().map(str::to_string);
         let reply_url = self.sale_reply_url();
@@ -1563,9 +2130,15 @@ impl Node {
             if !replica.show_store(store.id.as_bytes(), &live) {
                 continue;
             }
-            let onion = store.details.as_ref().map(|details| details.onion.as_str()).unwrap_or("");
+            let onion = store
+                .details
+                .as_ref()
+                .map(|details| details.onion.as_str())
+                .unwrap_or("");
             let Some(url) = sale_url(onion) else { continue };
-            if own_url.as_deref() == Some(url.as_str()) || reply_url.as_deref() == Some(url.as_str()) {
+            if own_url.as_deref() == Some(url.as_str())
+                || reply_url.as_deref() == Some(url.as_str())
+            {
                 continue;
             }
             if !urls.contains(&url) {
@@ -1579,7 +2152,10 @@ impl Node {
     /// current record. `None` when there is no index, or the index names a
     /// different record: those listings are not a retraction.
     pub(crate) fn catalog_index_hashes(&self, store: &Store) -> Option<Vec<String>> {
-        let replica = self.seed_replica.lock().unwrap_or_else(|err| err.into_inner());
+        let replica = self
+            .seed_replica
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         let index = replica.catalog_indexes.get(store.id.as_bytes())?;
         let digest = store.record_digest().ok()?;
         if index.record_digest != digest {
@@ -1591,7 +2167,10 @@ impl Node {
     /// The own store's signed catalog index, when it names the record served now.
     pub(crate) fn own_catalog_index_record(&self) -> Option<Vec<u8>> {
         let store = self.own_record()?;
-        let replica = self.seed_replica.lock().unwrap_or_else(|err| err.into_inner());
+        let replica = self
+            .seed_replica
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         let index = replica.catalog_indexes.get(store.id.as_bytes())?;
         if index.record_digest != store.record_digest().ok()? {
             return None;
@@ -1601,18 +2180,27 @@ impl Node {
 
     /// The signed admission snapshot, or nothing when this node is not holding one for its head.
     pub(crate) fn public_admission_record(&self) -> Option<Vec<u8>> {
-        self.seed_replica.lock().unwrap_or_else(|err| err.into_inner()).admission_record()
+        self.seed_replica
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .admission_record()
     }
 
     /// Admitted stores as key and address only.
     pub(crate) fn public_admission_addresses(&self) -> Vec<(String, String)> {
-        self.seed_replica.lock().unwrap_or_else(|err| err.into_inner()).admission_addresses()
+        self.seed_replica
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .admission_addresses()
     }
 
     /// Stores this node shows, by key and name. No onion and no URL.
     /// A followed id with no verified record is not shown as a shop.
     pub(crate) fn directory_value(&self) -> Value {
-        let replica = self.seed_replica.lock().unwrap_or_else(|err| err.into_inner());
+        let replica = self
+            .seed_replica
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         let live = |admission: &Admission| replica.is_live(admission);
         let mut stores = Vec::new();
         for store in replica.stores.values() {
@@ -1620,7 +2208,14 @@ impl Node {
             if !own && !replica.show_store(store.id.as_bytes(), &live) {
                 continue;
             }
-            let listings = replica.listings.values().filter(|listing| listing.store_id == store.id && replica.listing_wanted(store.id.as_bytes(), self.own_store.as_bytes())).count();
+            let listings = replica
+                .listings
+                .values()
+                .filter(|listing| {
+                    listing.store_id == store.id
+                        && replica.listing_wanted(store.id.as_bytes(), self.own_store.as_bytes())
+                })
+                .count();
             stores.push(json!({
                 "storeId": hex(store.id.as_bytes()),
                 "name": store.name,
@@ -1633,7 +2228,10 @@ impl Node {
     }
 
     pub(crate) fn unfollow_store(&self, id: [u8; 32]) -> Result<(), String> {
-        self.seed_replica.lock().unwrap_or_else(|err| err.into_inner()).unfollow(id)?;
+        self.seed_replica
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .unfollow(id)?;
         self.refresh_market();
         Ok(())
     }
@@ -1648,7 +2246,11 @@ impl Node {
         if crate::demo_secret(store).is_some() || self.store_wallets.contains_key(&store.name) {
             return None;
         }
-        let onion = store.details.as_ref().map(|details| details.onion.as_str()).unwrap_or("");
+        let onion = store
+            .details
+            .as_ref()
+            .map(|details| details.onion.as_str())
+            .unwrap_or("");
         sale_url(onion)
     }
 
@@ -1657,8 +2259,13 @@ impl Node {
         while !stop.load(Ordering::Relaxed) {
             let sources = self.pass_introductions(origin);
             origin = origin.saturating_add(PASS_ATTEMPTS);
+            self.flush_discovery_push();
+            for intro in &sources {
+                self.catch_up_from_source(&intro.onion, intro);
+            }
             self.flush_outbox(&sources);
-            let refs: Vec<&dyn Source> = sources.iter().map(|source| source as &dyn Source).collect();
+            let refs: Vec<&dyn Source> =
+                sources.iter().map(|source| source as &dyn Source).collect();
             if let Err(err) = self.pull_directory(&refs) {
                 eprintln!("ob-node: introduction: {err}");
             }
@@ -1690,40 +2297,82 @@ impl Node {
             eprintln!("ob-node: directory fee: {err}");
         }
         let (store, admission, catalog_index, listings) = {
-            let replica = self.seed_replica.lock().unwrap_or_else(|err| err.into_inner());
-            (replica.read_outbox("store"), replica.read_outbox("admission"), replica.read_outbox("catalog-index"), replica.outbox_listings())
+            let replica = self
+                .seed_replica
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            (
+                replica.read_outbox("store"),
+                replica.read_outbox("admission"),
+                replica.read_outbox("catalog-index"),
+                replica.outbox_listings(),
+            )
         };
         for source in sources {
             if let Some(bytes) = &store {
-                if let Err(err) = submit_record(&source.state_dir, &source.onion, source.proxy.as_deref(), tormail::SUBMIT_STORE, bytes) {
+                if let Err(err) = submit_record(
+                    &source.state_dir,
+                    &source.onion,
+                    source.proxy.as_deref(),
+                    tormail::SUBMIT_STORE,
+                    bytes,
+                ) {
                     eprintln!("ob-node: submit store to {}: {err}", source.onion);
                 }
             }
             if let Some(bytes) = &admission {
-                if let Err(err) = submit_record(&source.state_dir, &source.onion, source.proxy.as_deref(), tormail::SUBMIT_ADMISSION, bytes) {
+                if let Err(err) = submit_record(
+                    &source.state_dir,
+                    &source.onion,
+                    source.proxy.as_deref(),
+                    tormail::SUBMIT_ADMISSION,
+                    bytes,
+                ) {
                     eprintln!("ob-node: submit admission to {}: {err}", source.onion);
                 }
             }
             if let Some(bytes) = &catalog_index {
-                if let Err(err) = submit_record(&source.state_dir, &source.onion, source.proxy.as_deref(), tormail::SUBMIT_CATALOG_INDEX, bytes) {
+                if let Err(err) = submit_record(
+                    &source.state_dir,
+                    &source.onion,
+                    source.proxy.as_deref(),
+                    tormail::SUBMIT_CATALOG_INDEX,
+                    bytes,
+                ) {
                     eprintln!("ob-node: submit catalog index to {}: {err}", source.onion);
                 }
             }
         }
         for (name, bytes) in &listings {
-            let already = self.seed_replica.lock().unwrap_or_else(|err| err.into_inner()).listing_was_sent(name);
+            let already = self
+                .seed_replica
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .listing_was_sent(name);
             if already {
                 continue;
             }
             let mut kept = false;
             for source in sources {
-                if submit_record(&source.state_dir, &source.onion, source.proxy.as_deref(), tormail::SUBMIT_LISTING, bytes).ok() == Some(true) {
+                if submit_record(
+                    &source.state_dir,
+                    &source.onion,
+                    source.proxy.as_deref(),
+                    tormail::SUBMIT_LISTING,
+                    bytes,
+                )
+                .ok()
+                    == Some(true)
+                {
                     kept = true;
                     break;
                 }
             }
             if kept {
-                let replica = self.seed_replica.lock().unwrap_or_else(|err| err.into_inner());
+                let replica = self
+                    .seed_replica
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner());
                 let _ = replica.mark_listing_sent(name);
             }
         }
@@ -1737,10 +2386,13 @@ impl Node {
             return;
         }
         let snapshot = {
-            let replica = self.seed_replica.lock().unwrap_or_else(|err| err.into_inner());
-            replica.current_snapshot().and_then(|snap| {
-                snap.encode().ok().map(|bytes| (snap.sequence, bytes))
-            })
+            let replica = self
+                .seed_replica
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            replica
+                .current_snapshot()
+                .and_then(|snap| snap.encode().ok().map(|bytes| (snap.sequence, bytes)))
         };
         let Some((seq, bytes)) = snapshot else {
             return;
@@ -1774,7 +2426,10 @@ impl Node {
                     eprintln!("ob-node: {} rejected OBAX seq {seq}", source.onion);
                 }
                 Err(err) => {
-                    eprintln!("ob-node: propagate OBAX seq {seq} to {}: {err}", source.onion);
+                    eprintln!(
+                        "ob-node: propagate OBAX seq {seq} to {}: {err}",
+                        source.onion
+                    );
                 }
             }
         }
@@ -1803,7 +2458,13 @@ impl Node {
         let proxy = self.directory_proxy();
         thread::spawn(move || {
             for onion in peers {
-                match submit_record(&state_dir, &onion, proxy.as_deref(), tormail::SUBMIT_ADMISSION_INDEX, &bytes) {
+                match submit_record(
+                    &state_dir,
+                    &onion,
+                    proxy.as_deref(),
+                    tormail::SUBMIT_ADMISSION_INDEX,
+                    &bytes,
+                ) {
                     Ok(true) => eprintln!("ob-node: propagated OBAX seq {seq} to {onion}"),
                     Ok(false) => eprintln!("ob-node: {onion} rejected OBAX seq {seq}"),
                     Err(err) => eprintln!("ob-node: propagate OBAX seq {seq} to {onion}: {err}"),
@@ -1827,79 +2488,382 @@ impl Node {
     fn pull_discovery(&self, sources: &[&dyn Source]) -> Result<(), String> {
         let mut best: BTreeMap<[u8; 32], crate::discovery::InvEntry> = BTreeMap::new();
         for source in sources {
-            let Ok(Some(bytes)) = source.discovery_inv_bytes() else { continue };
-            for entry in crate::discovery::parse_inv(&bytes) {
-                match best.get(&entry.store_id) {
-                    Some(have) if have.sequence >= entry.sequence => {}
-                    _ => {
-                        best.insert(entry.store_id, entry);
-                    }
-                }
-            }
-        }
-        let own = *self.own_store.as_bytes();
-        for entry in best.values() {
-            if entry.store_id == own {
-                continue;
-            }
-            let needed = self.discovery.lock().unwrap_or_else(|err| err.into_inner()).needs(entry);
-            if !needed {
-                let missing = self
-                    .discovery
-                    .lock()
-                    .unwrap_or_else(|err| err.into_inner())
-                    .missing_listing_hashes(&entry.store_id);
-                if missing.is_empty() {
-                    continue;
-                }
-                for source in sources {
-                    let Ok(lists) = source.listing_bytes(&entry.store_id) else { continue };
-                    let mut discovery = self.discovery.lock().unwrap_or_else(|err| err.into_inner());
-                    discovery.keep_listings(&entry.store_id, &lists)?;
-                    if discovery.missing_listing_hashes(&entry.store_id).is_empty() {
-                        break;
-                    }
-                }
-                continue;
-            }
-            let mut got_store = false;
-            for source in sources {
-                let Ok(Some(bytes)) = source.store_bytes(&entry.store_id) else { continue };
-                let Ok(store) = Store::decode(&bytes) else { continue };
-                if store.verify().is_err() || store.id.as_bytes() != &entry.store_id {
-                    continue;
-                }
-                self.discovery.lock().unwrap_or_else(|err| err.into_inner()).keep_store(store)?;
-                got_store = true;
-                break;
-            }
-            if !got_store {
-                continue;
-            }
-            for source in sources {
-                let Ok(Some(bytes)) = source.catalog_index_bytes(&entry.store_id) else { continue };
-                let Ok(index) = CatalogIndex::decode(&bytes) else { continue };
-                if index.store_id != entry.store_id || index.verify().is_err() {
-                    continue;
-                }
-                if index.sequence < entry.sequence {
-                    continue;
-                }
-                let _ = self.discovery.lock().unwrap_or_else(|err| err.into_inner()).keep_index(index);
-                break;
-            }
-            for source in sources {
-                let Ok(lists) = source.listing_bytes(&entry.store_id) else { continue };
-                let mut discovery = self.discovery.lock().unwrap_or_else(|err| err.into_inner());
-                discovery.keep_listings(&entry.store_id, &lists)?;
-                if discovery.missing_listing_hashes(&entry.store_id).is_empty()
-                    || discovery.get(&entry.store_id).is_some_and(|have| !have.listings.is_empty() && have.index.is_none())
-                {
+            let mut cursor = [0u8; 32];
+            loop {
+                let Ok(Some(bytes)) = source.discovery_inv_page(&cursor) else {
+                    break;
+                };
+                let page = crate::discovery::parse_inv(&bytes);
+                if page.is_empty() {
                     break;
                 }
+                let last_id = page.last().expect("non-empty page").store_id;
+                for entry in page {
+                    match best.get(&entry.store_id) {
+                        Some(have) if have.sequence >= entry.sequence => {}
+                        _ => {
+                            best.insert(entry.store_id, entry);
+                        }
+                    }
+                }
+                if bytes.len() + crate::discovery::INV_ENTRY_LEN > tormail::MAX_QUERY_LEN {
+                    cursor = last_id;
+                    continue;
+                }
+                break;
             }
         }
+        for entry in best.values() {
+            self.pull_discovery_entry(sources, entry)?;
+        }
         Ok(())
+    }
+
+    fn pull_discovery_entry(
+        &self,
+        sources: &[&dyn Source],
+        entry: &crate::discovery::InvEntry,
+    ) -> Result<(), String> {
+        if entry.store_id == *self.own_store.as_bytes() {
+            return Ok(());
+        }
+        let needed = self
+            .discovery
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .needs(entry);
+        if !needed {
+            return self.pull_missing_listings(sources, &entry.store_id);
+        }
+        let mut got_store = false;
+        for source in sources {
+            let Ok(Some(bytes)) = source.store_bytes(&entry.store_id) else {
+                continue;
+            };
+            let Ok(store) = Store::decode(&bytes) else {
+                continue;
+            };
+            if store.verify().is_err() || store.id.as_bytes() != &entry.store_id {
+                continue;
+            }
+            self.discovery
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .keep_store(store)?;
+            got_store = true;
+            break;
+        }
+        if !got_store {
+            return Ok(());
+        }
+        for source in sources {
+            let Ok(Some(bytes)) = source.get_index_bytes(&entry.store_id, Some(entry.sequence))
+            else {
+                continue;
+            };
+            let Ok(index) = CatalogIndex::decode(&bytes) else {
+                continue;
+            };
+            if index.store_id != entry.store_id || index.verify().is_err() {
+                continue;
+            }
+            if index.sequence < entry.sequence {
+                continue;
+            }
+            let _ = self
+                .discovery
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .keep_index(index);
+            break;
+        }
+        for source in sources {
+            let Ok(Some(bytes)) = source.catalog_index_bytes(&entry.store_id) else {
+                continue;
+            };
+            let Ok(index) = CatalogIndex::decode(&bytes) else {
+                continue;
+            };
+            if index.store_id != entry.store_id || index.verify().is_err() {
+                continue;
+            }
+            if index.sequence < entry.sequence {
+                continue;
+            }
+            let _ = self
+                .discovery
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .keep_index(index);
+            break;
+        }
+        self.pull_missing_listings(sources, &entry.store_id)
+    }
+
+    fn pull_missing_listings(
+        &self,
+        sources: &[&dyn Source],
+        store_id: &[u8; 32],
+    ) -> Result<(), String> {
+        loop {
+            let missing = self
+                .discovery
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .missing_listing_hashes(store_id);
+            if missing.is_empty() {
+                return Ok(());
+            }
+            let mut used_records = false;
+            for source in sources {
+                let Ok(Some(bytes)) = source.get_records_bytes(&missing) else {
+                    continue;
+                };
+                if bytes.is_empty() {
+                    continue;
+                }
+                let records = crate::discovery::parse_records(&bytes)?;
+                let mut discovery = self.discovery.lock().unwrap_or_else(|err| err.into_inner());
+                for (tag, payload) in records {
+                    if tag == crate::discovery::RECORD_LISTING {
+                        if let Ok(listing) = Listing::decode(&payload) {
+                            let _ = discovery.keep_listing(listing);
+                        }
+                    }
+                }
+                used_records = true;
+                if discovery.missing_listing_hashes(store_id).is_empty() {
+                    return Ok(());
+                }
+            }
+            if used_records {
+                continue;
+            }
+            for source in sources {
+                let Ok(lists) = source.listing_bytes(store_id) else {
+                    continue;
+                };
+                let mut discovery = self.discovery.lock().unwrap_or_else(|err| err.into_inner());
+                discovery.keep_listings(store_id, &lists)?;
+                if discovery.missing_listing_hashes(store_id).is_empty()
+                    || discovery
+                        .get(store_id)
+                        .is_some_and(|have| !have.listings.is_empty() && have.index.is_none())
+                {
+                    return Ok(());
+                }
+            }
+            return Ok(());
+        }
+    }
+
+    fn discovery_push_peers(&self) -> Vec<String> {
+        let own = self.own_onions();
+        self.seed_replica
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .introduction_hosts()
+            .into_iter()
+            .filter(|onion| !own.iter().any(|mine| mine == onion))
+            .collect()
+    }
+
+    pub(crate) fn notify_catalog_replicas(
+        &self,
+        store: &Store,
+        index: &CatalogIndex,
+        changed_listings: &[Listing],
+        retracted: &[[u8; 32]],
+        store_changed: bool,
+    ) -> Result<(), String> {
+        let index_hash = crate::discovery::index_hash(index)?;
+        let changed_hashes: Vec<[u8; 32]> = changed_listings
+            .iter()
+            .filter_map(|listing| {
+                listing
+                    .content_hash()
+                    .ok()
+                    .map(|hash| *hash.as_bytes())
+            })
+            .collect();
+        {
+            let mut journal = self
+                .discovery_journal
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            let _ = journal.append(
+                *store.id.as_bytes(),
+                index.sequence,
+                index_hash,
+                store_changed,
+                changed_hashes,
+                retracted.to_vec(),
+            )?;
+        }
+        let store_bytes = if store_changed {
+            Some(store.encode().map_err(|err| err.to_string())?)
+        } else {
+            None
+        };
+        let index_bytes = index.encode().map_err(|err| err.to_string())?;
+        let listing_bytes: Vec<Vec<u8>> = changed_listings
+            .iter()
+            .filter_map(|listing| listing.encode().ok())
+            .collect();
+        let peers = self.discovery_push_peers();
+        let push = self.discovery_push.lock().unwrap_or_else(|err| err.into_inner());
+        for onion in peers {
+            push.enqueue(
+                &onion,
+                store_bytes.clone(),
+                Some(index_bytes.clone()),
+                listing_bytes.clone(),
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn flush_discovery_push(&self) {
+        let state_dir = self.data_dir.join("tor-client");
+        let proxy = self.directory_proxy();
+        let due = self
+            .discovery_push
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .list_due();
+        for job in due {
+            let id = job.id.clone();
+            let onion = job.onion.clone();
+            let mut ok = true;
+            if let Some(bytes) = &job.store {
+                ok &= submit_record(
+                    &state_dir,
+                    &onion,
+                    proxy.as_deref(),
+                    tormail::SUBMIT_STORE,
+                    bytes,
+                )
+                .ok()
+                    == Some(true);
+            }
+            if let Some(bytes) = &job.index {
+                ok &= submit_record(
+                    &state_dir,
+                    &onion,
+                    proxy.as_deref(),
+                    tormail::SUBMIT_CATALOG_INDEX,
+                    bytes,
+                )
+                .ok()
+                    == Some(true);
+            }
+            for bytes in &job.listings {
+                ok &= submit_record(
+                    &state_dir,
+                    &onion,
+                    proxy.as_deref(),
+                    tormail::SUBMIT_LISTING,
+                    bytes,
+                )
+                .ok()
+                    == Some(true);
+            }
+            let queue = self
+                .discovery_push
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            if ok {
+                let _ = queue.mark_done(&id);
+            } else {
+                let _ = queue.mark_retry(&id);
+            }
+        }
+    }
+
+    fn catch_up_from_source(&self, peer: &str, source: &dyn Source) {
+        let cursor = self
+            .discovery_cursors
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .get(peer)
+            .map(|c| c.encode())
+            .unwrap_or_default();
+        let Ok(Some(reply)) = source.journal_since_bytes(&cursor) else {
+            return;
+        };
+        let Ok(catch_up) = crate::discovery_journal::ChangeJournal::parse_catch_up_reply(&reply)
+        else {
+            return;
+        };
+        match catch_up {
+            crate::discovery_journal::CatchUp::Expired { .. } => {}
+            crate::discovery_journal::CatchUp::Changes { cursor, entries } => {
+                for entry in entries {
+                    self.apply_discovery_journal_entry(source, &entry);
+                }
+                let _ = self
+                    .discovery_cursors
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .set(peer, &cursor);
+            }
+        }
+    }
+
+    fn apply_discovery_journal_entry(
+        &self,
+        source: &dyn Source,
+        entry: &crate::discovery_journal::JournalEntry,
+    ) {
+        if entry.store_changed {
+            if let Ok(Some(bytes)) = source.store_bytes(&entry.store_id) {
+                if let Ok(store) = Store::decode(&bytes) {
+                    if store.verify().is_ok() {
+                        let _ = self
+                            .discovery
+                            .lock()
+                            .unwrap_or_else(|err| err.into_inner())
+                            .keep_store(store);
+                    }
+                }
+            }
+        }
+        if let Ok(Some(bytes)) =
+            source.get_index_bytes(&entry.store_id, Some(entry.catalog_sequence))
+        {
+            if let Ok(index) = CatalogIndex::decode(&bytes) {
+                if index.verify().is_ok() {
+                    let _ = self
+                        .discovery
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner())
+                        .keep_index(index);
+                }
+            }
+        }
+        if !entry.changed_listings.is_empty() {
+            if let Ok(Some(bytes)) = source.get_records_bytes(&entry.changed_listings) {
+                if let Ok(records) = crate::discovery::parse_records(&bytes) {
+                    let mut discovery =
+                        self.discovery.lock().unwrap_or_else(|err| err.into_inner());
+                    for (tag, payload) in records {
+                        if tag == crate::discovery::RECORD_LISTING {
+                            if let Ok(listing) = Listing::decode(&payload) {
+                                let _ = discovery.keep_listing(listing);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn discovery_journal_reply(&self, body: &[u8]) -> Option<Vec<u8>> {
+        let journal = self.discovery_journal.lock().ok()?;
+        let catch = journal.since(body).ok()?;
+        Some(crate::discovery_journal::ChangeJournal::encode_catch_up_reply(
+            &catch,
+        ))
     }
 
     /// INV over discovery + the own store's catalog index, for nodes that are
@@ -1930,7 +2894,10 @@ impl Node {
     /// Follow a store. A record this node already holds goes back in the shop
     /// now, so a store unfollowed and followed again opens without a 404.
     pub(crate) fn follow_store(&self, id: [u8; 32]) -> Result<(), String> {
-        self.seed_replica.lock().unwrap_or_else(|err| err.into_inner()).follow(id)?;
+        self.seed_replica
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .follow(id)?;
         self.refresh_market();
         Ok(())
     }
@@ -1939,7 +2906,10 @@ impl Node {
     /// its record. A timeout falls back to one listing query on an introduction.
     pub(crate) fn open_store_listings(&self, id: [u8; 32]) -> Result<(), String> {
         {
-            let mut replica = self.seed_replica.lock().unwrap_or_else(|err| err.into_inner());
+            let mut replica = self
+                .seed_replica
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
             replica.note_opened(id)?;
         }
         if self.directory_sale_url(&StoreId::from_bytes(id)).is_none() {
@@ -1947,13 +2917,26 @@ impl Node {
             return Ok(());
         }
         let onion = {
-            let replica = self.seed_replica.lock().unwrap_or_else(|err| err.into_inner());
-            replica.stores.get(&id).and_then(|store| store.details.as_ref()).map(|details| details.onion.clone())
+            let replica = self
+                .seed_replica
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            replica
+                .stores
+                .get(&id)
+                .and_then(|store| store.details.as_ref())
+                .map(|details| details.onion.clone())
         };
         let state_dir = self.data_dir.join("tor-client");
         let proxy = self.directory_proxy();
         let primary = match onion.as_deref() {
-            Some(onion) if !onion.is_empty() => match ask(&state_dir, onion, proxy.as_deref(), tormail::QUERY_LISTINGS, id) {
+            Some(onion) if !onion.is_empty() => match ask(
+                &state_dir,
+                onion,
+                proxy.as_deref(),
+                tormail::QUERY_LISTINGS,
+                id,
+            ) {
                 Ok(Some(blob)) => split_listings(&blob),
                 Ok(None) => Ok(Vec::new()),
                 Err(err) => Err(err),
@@ -1963,7 +2946,10 @@ impl Node {
         let fallback = self.introduction_listings(id);
         let lists = listings_after_dial(primary, fallback);
         self.keep_opened_index(id, onion.as_deref());
-        self.seed_replica.lock().unwrap_or_else(|err| err.into_inner()).keep_listings(&id, &lists)?;
+        self.seed_replica
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .keep_listings(&id, &lists)?;
         self.refresh_market();
         Ok(())
     }
@@ -1975,28 +2961,56 @@ impl Node {
         let from_store = match onion {
             Some(onion) if !onion.is_empty() => {
                 let state_dir = self.data_dir.join("tor-client");
-                ask(&state_dir, onion, proxy.as_deref(), tormail::QUERY_CATALOG_INDEX, id).ok().flatten()
+                ask(
+                    &state_dir,
+                    onion,
+                    proxy.as_deref(),
+                    tormail::QUERY_CATALOG_INDEX,
+                    id,
+                )
+                .ok()
+                .flatten()
             }
             _ => None,
         };
         if from_store.as_ref().is_some_and(|bytes| {
-            self.seed_replica.lock().unwrap_or_else(|err| err.into_inner()).accept_catalog_index(bytes).is_ok()
+            self.seed_replica
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .accept_catalog_index(bytes)
+                .is_ok()
         }) {
             return;
         }
-        let Some(bytes) = self.introduction_index(id) else { return };
-        let _ = self.seed_replica.lock().unwrap_or_else(|err| err.into_inner()).accept_catalog_index(&bytes);
+        let Some(bytes) = self.introduction_index(id) else {
+            return;
+        };
+        let _ = self
+            .seed_replica
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .accept_catalog_index(&bytes);
     }
 
     fn introduction_index(&self, id: [u8; 32]) -> Option<Vec<u8>> {
         if !self.local.introductions {
             return None;
         }
-        let hosts = self.seed_replica.lock().unwrap_or_else(|err| err.into_inner()).introduction_hosts();
+        let hosts = self
+            .seed_replica
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .introduction_hosts();
         let state_dir = self.data_dir.join("tor-client");
         let proxy = self.directory_proxy();
         for onion in hosts.iter().take(PASS_ATTEMPTS) {
-            if let Ok(Some(bytes)) = ask(&state_dir, onion, proxy.as_deref(), tormail::QUERY_CATALOG_INDEX, id) {
+            if let Ok(Some(bytes)) = ask(
+                &state_dir,
+                onion,
+                proxy.as_deref(),
+                tormail::QUERY_CATALOG_INDEX,
+                id,
+            ) {
                 return Some(bytes);
             }
         }
@@ -2007,12 +3021,22 @@ impl Node {
         if !self.local.introductions {
             return Err("introductions are off".into());
         }
-        let hosts = self.seed_replica.lock().unwrap_or_else(|err| err.into_inner()).introduction_hosts();
+        let hosts = self
+            .seed_replica
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .introduction_hosts();
         let state_dir = self.data_dir.join("tor-client");
         let proxy = self.directory_proxy();
         let mut last = String::from("no introduction answered");
         for onion in hosts.iter().take(PASS_ATTEMPTS) {
-            match ask(&state_dir, onion, proxy.as_deref(), tormail::QUERY_LISTINGS, id) {
+            match ask(
+                &state_dir,
+                onion,
+                proxy.as_deref(),
+                tormail::QUERY_LISTINGS,
+                id,
+            ) {
                 Ok(Some(blob)) => return split_listings(&blob),
                 Ok(None) => return Ok(Vec::new()),
                 Err(err) => last = err,
@@ -2035,7 +3059,11 @@ impl Node {
             .collect();
         crate::seeds::pass_hosts(&hosts, origin)
             .into_iter()
-            .map(|onion| Introduction { onion, state_dir: state_dir.clone(), proxy: proxy.clone() })
+            .map(|onion| Introduction {
+                onion,
+                state_dir: state_dir.clone(),
+                proxy: proxy.clone(),
+            })
             .collect()
     }
 
@@ -2043,8 +3071,13 @@ impl Node {
     /// The record is whatever this node has signed, including its onion.
     /// Writing again refreshes those files. Flush leaves them and retries.
     pub(crate) fn queue_outbox(&self, listing: &Listing) -> Result<(), String> {
-        let store = self.own_record().ok_or_else(|| "the own store has no signed record yet".to_string())?;
-        let replica = self.seed_replica.lock().unwrap_or_else(|err| err.into_inner());
+        let store = self
+            .own_record()
+            .ok_or_else(|| "the own store has no signed record yet".to_string())?;
+        let replica = self
+            .seed_replica
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         replica.queue_outbox(&store, listing)
     }
 
@@ -2052,28 +3085,73 @@ impl Node {
     /// The catalog lock is not held across the replica lock. An unchanged
     /// catalog keeps its sequence.
     pub(crate) fn queue_catalog_index(&self) -> Result<(), String> {
-        let Some(secret) = self.own_signing_key() else { return Ok(()) };
+        let Some(secret) = self.own_signing_key() else {
+            return Ok(());
+        };
         let (store, listings) = {
             let catalog = self.catalog();
-            let Some(store) = catalog.store(&self.own_store).cloned() else { return Ok(()) };
-            let listings = catalog.listings.iter().filter(|listing| listing.store_id == store.id).cloned().collect::<Vec<_>>();
+            let Some(store) = catalog.store(&self.own_store).cloned() else {
+                return Ok(());
+            };
+            let listings = catalog
+                .listings
+                .iter()
+                .filter(|listing| listing.store_id == store.id)
+                .cloned()
+                .collect::<Vec<_>>();
             (store, listings)
         };
         let digest = store.record_digest().map_err(|err| err.to_string())?;
         let mut hashes = Vec::with_capacity(listings.len());
         for listing in &listings {
-            hashes.push(*listing.content_hash().map_err(|err| err.to_string())?.as_bytes());
+            hashes.push(
+                *listing
+                    .content_hash()
+                    .map_err(|err| err.to_string())?
+                    .as_bytes(),
+            );
         }
         let mut sorted = hashes.clone();
         sorted.sort();
-        let mut replica = self.seed_replica.lock().unwrap_or_else(|err| err.into_inner());
-        if replica.catalog_indexes.get(store.id.as_bytes()).is_some_and(|index| index.record_digest == digest && index.listings == sorted) {
+        let mut replica = self
+            .seed_replica
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let previous = replica.catalog_indexes.get(store.id.as_bytes()).cloned();
+        if previous
+            .as_ref()
+            .is_some_and(|index| index.record_digest == digest && index.listings == sorted)
+        {
             return Ok(());
         }
-        let sequence = replica.catalog_indexes.get(store.id.as_bytes()).map(|index| index.sequence.saturating_add(1)).unwrap_or(1);
-        let index = CatalogIndex::sign(sequence, crate::own_store::today_yyyymmdd(), digest, hashes, &secret).map_err(|err| err.to_string())?;
+        let retracted: Vec<[u8; 32]> = previous
+            .as_ref()
+            .map(|prev| {
+                prev.listings
+                    .iter()
+                    .filter(|hash| !sorted.contains(hash))
+                    .copied()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let sequence = replica
+            .catalog_indexes
+            .get(store.id.as_bytes())
+            .map(|index| index.sequence.saturating_add(1))
+            .unwrap_or(1);
+        let index = CatalogIndex::sign(
+            sequence,
+            crate::own_store::today_yyyymmdd(),
+            digest,
+            hashes,
+            &secret,
+        )
+        .map_err(|err| err.to_string())?;
         for listing in &listings {
-            let hash = *listing.content_hash().map_err(|err| err.to_string())?.as_bytes();
+            let hash = *listing
+                .content_hash()
+                .map_err(|err| err.to_string())?
+                .as_bytes();
             replica.save_listing(hash, listing)?;
             let name = format!("listing-{}", hex(&hash));
             if replica.read_outbox(&name).is_none() {
@@ -2084,7 +3162,12 @@ impl Node {
         replica.queue_store(&store)?;
         let bytes = index.encode().map_err(|err| err.to_string())?;
         replica.write_outbox("catalog-index", &bytes)?;
-        replica.keep_catalog_index(index)
+        replica
+            .keep_catalog_index(index.clone())
+            .map_err(|err| err.to_string())?;
+        drop(replica);
+        self.notify_catalog_replicas(&store, &index, &listings, &retracted, true)?;
+        Ok(())
     }
 
     /// Sign a listing for this node's store and keep it in the catalog and
@@ -2092,7 +3175,9 @@ impl Node {
     /// is gone from the network.
     pub(crate) fn publish_listing(&self, body: &Value) -> Result<Value, OrderError> {
         let secret = self.own_signing_key().ok_or(OrderError::Locked("locked"))?;
-        let store = self.own_record().ok_or(OrderError::Invalid("This node has no store record yet."))?;
+        let store = self
+            .own_record()
+            .ok_or(OrderError::Invalid("This node has no store record yet."))?;
         let title = text_field(body, "title", 80)?;
         let category = text_field(body, "category", 40)?;
         let ship_from = text_field(body, "shipFrom", 40)?;
@@ -2101,7 +3186,11 @@ impl Node {
         let stock = u32_field(body, "stock")?;
         let shipping = u64_field(body, "shippingSats").unwrap_or(0);
         let free_over = u64_field(body, "freeOverSats").unwrap_or(0);
-        let kind = match body.get("kind").and_then(Value::as_str).unwrap_or("physical") {
+        let kind = match body
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("physical")
+        {
             "physical" => openbazaar_protocol::ListingKind::Physical,
             "digital" => openbazaar_protocol::ListingKind::Digital,
             _ => return Err(OrderError::Invalid("Kind is physical or digital.")),
@@ -2125,12 +3214,21 @@ impl Node {
             &secret,
         )
         .map_err(|err| OrderError::Failed(err.to_string()))?;
-        let hash = listing.content_hash().map_err(|err| OrderError::Failed(err.to_string()))?;
+        let hash = listing
+            .content_hash()
+            .map_err(|err| OrderError::Failed(err.to_string()))?;
         {
-            let mut replica = self.seed_replica.lock().unwrap_or_else(|err| err.into_inner());
+            let mut replica = self
+                .seed_replica
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
             replica.save_store(&store).map_err(OrderError::Failed)?;
-            replica.save_listing(*hash.as_bytes(), &listing).map_err(OrderError::Failed)?;
-            replica.queue_outbox(&store, &listing).map_err(OrderError::Failed)?;
+            replica
+                .save_listing(*hash.as_bytes(), &listing)
+                .map_err(OrderError::Failed)?;
+            replica
+                .queue_outbox(&store, &listing)
+                .map_err(OrderError::Failed)?;
         }
         self.catalog_mut().listings.push(listing.clone());
         self.queue_catalog_index().map_err(OrderError::Failed)?;
@@ -2147,12 +3245,24 @@ pub(crate) fn pull_onions(dir: &Path, onions: &[String]) -> Result<(u64, Vec<Str
     let state_dir = dir.join("tor-client");
     let sources: Vec<Introduction> = onions
         .iter()
-        .map(|onion| Introduction { onion: onion.clone(), state_dir: state_dir.clone(), proxy: None })
+        .map(|onion| Introduction {
+            onion: onion.clone(),
+            state_dir: state_dir.clone(),
+            proxy: None,
+        })
         .collect();
-    let reported: Vec<Report<'_>> = sources.iter().map(|source| Report { inner: source }).collect();
-    let refs: Vec<&dyn Source> = reported.iter().map(|source| source as &dyn Source).collect();
+    let reported: Vec<Report<'_>> = sources
+        .iter()
+        .map(|source| Report { inner: source })
+        .collect();
+    let refs: Vec<&dyn Source> = reported
+        .iter()
+        .map(|source| source as &dyn Source)
+        .collect();
     replica.pull(&refs, &DOCUMENT_KEY, [0u8; 32])?;
-    let document = replica.head().ok_or_else(|| "no introduction returned a document".to_string())?;
+    let document = replica
+        .head()
+        .ok_or_else(|| "no introduction returned a document".to_string())?;
     let mut lines = crate::head_plan::describe_head(&document);
     if let Some((sequence, reason)) = replica.head_refused() {
         lines.push(format!("refused sequence {sequence}: {reason}"));
@@ -2163,17 +3273,31 @@ pub(crate) fn pull_onions(dir: &Path, onions: &[String]) -> Result<(u64, Vec<Str
 /// Read `(head_sequence, next_snapshot_sequence, admitted_store_ids)` from the
 /// directory replica stored in `dir` (`…/testnet4`).
 pub(crate) fn replica_admission_state(dir: &Path) -> Result<(u64, u64, Vec<[u8; 32]>), String> {
-    Replica::open(dir).map_err(|err| err.to_string())?.admission_state()
+    Replica::open(dir)
+        .map_err(|err| err.to_string())?
+        .admission_state()
 }
 
 /// Submit a signed admission snapshot (`OBAX`) to each introduction in `onions`.
-pub(crate) fn submit_admission_index(dir: &Path, onions: &[String], bytes: &[u8]) -> Result<Vec<(String, bool)>, String> {
+pub(crate) fn submit_admission_index(
+    dir: &Path,
+    onions: &[String],
+    bytes: &[u8],
+) -> Result<Vec<(String, bool)>, String> {
     let index = AdmissionIndex::decode(bytes).map_err(|err| err.to_string())?;
-    index.verify_signer(&DOCUMENT_KEY).map_err(|err| err.to_string())?;
+    index
+        .verify_signer(&DOCUMENT_KEY)
+        .map_err(|err| err.to_string())?;
     let state_dir = dir.join("tor-client");
     let mut results = Vec::with_capacity(onions.len());
     for onion in onions {
-        let kept = submit_record(&state_dir, onion, None, tormail::SUBMIT_ADMISSION_INDEX, bytes)?;
+        let kept = submit_record(
+            &state_dir,
+            onion,
+            None,
+            tormail::SUBMIT_ADMISSION_INDEX,
+            bytes,
+        )?;
         results.push((onion.clone(), kept));
     }
     Ok(results)
@@ -2185,11 +3309,15 @@ struct Report<'a> {
 
 impl Source for Report<'_> {
     fn seed_bytes(&self) -> Result<Vec<u8>, String> {
-        self.inner.seed_bytes().inspect_err(|err| eprintln!("ob-node: introduction {}: {err}", self.inner.onion))
+        self.inner
+            .seed_bytes()
+            .inspect_err(|err| eprintln!("ob-node: introduction {}: {err}", self.inner.onion))
     }
 
     fn head_bytes(&self) -> Result<Option<Vec<u8>>, String> {
-        self.inner.head_bytes().inspect_err(|err| eprintln!("ob-node: introduction {}: {err}", self.inner.onion))
+        self.inner
+            .head_bytes()
+            .inspect_err(|err| eprintln!("ob-node: introduction {}: {err}", self.inner.onion))
     }
 
     fn store_bytes(&self, id: &[u8; 32]) -> Result<Option<Vec<u8>>, String> {
@@ -2215,12 +3343,39 @@ impl Source for Report<'_> {
     fn discovery_inv_bytes(&self) -> Result<Option<Vec<u8>>, String> {
         self.inner.discovery_inv_bytes()
     }
+
+    fn discovery_inv_page(&self, cursor: &[u8; 32]) -> Result<Option<Vec<u8>>, String> {
+        self.inner.discovery_inv_page(cursor)
+    }
+
+    fn get_index_bytes(
+        &self,
+        id: &[u8; 32],
+        sequence: Option<u64>,
+    ) -> Result<Option<Vec<u8>>, String> {
+        self.inner.get_index_bytes(id, sequence)
+    }
+
+    fn get_records_bytes(&self, hashes: &[[u8; 32]]) -> Result<Option<Vec<u8>>, String> {
+        self.inner.get_records_bytes(hashes)
+    }
+
+    fn journal_since_bytes(&self, cursor: &[u8]) -> Result<Option<Vec<u8>>, String> {
+        self.inner.journal_since_bytes(cursor)
+    }
 }
 
 fn text_field(body: &Value, key: &str, max: usize) -> Result<String, OrderError> {
-    let text = body.get(key).and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let text = body
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
     if text.is_empty() || text.len() > max {
-        return Err(OrderError::Invalid("Enter a title, category, ship-from, and description within the limits."));
+        return Err(OrderError::Invalid(
+            "Enter a title, category, ship-from, and description within the limits.",
+        ));
     }
     Ok(text)
 }
@@ -2237,7 +3392,13 @@ fn u32_field(body: &Value, key: &str) -> Result<u32, OrderError> {
 }
 
 /// `POST /follow` with `{"storeId": "<64 hex>"}` and nothing else.
-pub(crate) fn follow_response(node: &Node, client: &Client, head: &str, body: &[u8], origin: Option<&str>) -> Vec<u8> {
+pub(crate) fn follow_response(
+    node: &Node,
+    client: &Client,
+    head: &str,
+    body: &[u8],
+    origin: Option<&str>,
+) -> Vec<u8> {
     if let Err(response) = local_guard(node, client, head, origin) {
         return response;
     }
@@ -2251,25 +3412,48 @@ pub(crate) fn follow_response(node: &Node, client: &Client, head: &str, body: &[
     if object.len() != 1 || !object.contains_key("storeId") {
         return json_error("400 Bad Request", "Add store takes a store key.", origin);
     }
-    let Some(id) = object.get("storeId").and_then(Value::as_str).and_then(unhex32) else {
-        return json_error("400 Bad Request", "The store key is 64 hex characters.", origin);
+    let Some(id) = object
+        .get("storeId")
+        .and_then(Value::as_str)
+        .and_then(unhex32)
+    else {
+        return json_error(
+            "400 Bad Request",
+            "The store key is 64 hex characters.",
+            origin,
+        );
     };
     if let Err(err) = node.follow_store(id) {
         eprintln!("ob-node: follow: {err}");
-        return json_error("500 Internal Server Error", "The store key could not be saved.", origin);
+        return json_error(
+            "500 Internal Server Error",
+            "The store key could not be saved.",
+            origin,
+        );
     }
     json_body("200 OK", &node.directory_value(), origin)
 }
 
 /// `GET /directory` lists replicated stores by name. `DELETE /follow` drops a key this person added.
-pub(crate) fn directory_response(node: &Node, client: &Client, head: &str, origin: Option<&str>) -> Vec<u8> {
+pub(crate) fn directory_response(
+    node: &Node,
+    client: &Client,
+    head: &str,
+    origin: Option<&str>,
+) -> Vec<u8> {
     if let Err(response) = local_guard(node, client, head, origin) {
         return response;
     }
     json_body("200 OK", &node.directory_value(), origin)
 }
 
-pub(crate) fn unfollow_response(node: &Node, client: &Client, head: &str, body: &[u8], origin: Option<&str>) -> Vec<u8> {
+pub(crate) fn unfollow_response(
+    node: &Node,
+    client: &Client,
+    head: &str,
+    body: &[u8],
+    origin: Option<&str>,
+) -> Vec<u8> {
     if let Err(response) = local_guard(node, client, head, origin) {
         return response;
     }
@@ -2283,12 +3467,24 @@ pub(crate) fn unfollow_response(node: &Node, client: &Client, head: &str, body: 
     if object.len() != 1 || !object.contains_key("storeId") {
         return json_error("400 Bad Request", "Remove store takes a store key.", origin);
     }
-    let Some(id) = object.get("storeId").and_then(Value::as_str).and_then(unhex32) else {
-        return json_error("400 Bad Request", "The store key is 64 hex characters.", origin);
+    let Some(id) = object
+        .get("storeId")
+        .and_then(Value::as_str)
+        .and_then(unhex32)
+    else {
+        return json_error(
+            "400 Bad Request",
+            "The store key is 64 hex characters.",
+            origin,
+        );
     };
     if let Err(err) = node.unfollow_store(id) {
         eprintln!("ob-node: unfollow: {err}");
-        return json_error("500 Internal Server Error", "The store key could not be removed.", origin);
+        return json_error(
+            "500 Internal Server Error",
+            "The store key could not be removed.",
+            origin,
+        );
     }
     json_body("200 OK", &node.directory_value(), origin)
 }
@@ -2308,17 +3504,25 @@ pub(crate) fn listing_publish_response(
         Err(_) => return json_error("400 Bad Request", "The listing could not be read.", origin),
     };
     if names_destination(&value) {
-        return json_error("400 Bad Request", "A listing is signed here. An address was not accepted.", origin);
+        return json_error(
+            "400 Bad Request",
+            "A listing is signed here. An address was not accepted.",
+            origin,
+        );
     }
     match node.publish_listing(&value) {
         Ok(listing) => json_body("200 OK", &listing, origin),
-        Err(OrderError::Locked(_)) => json_error("423 Locked", "Unlock the wallet to sign a listing.", origin),
+        Err(OrderError::Locked(_)) => {
+            json_error("423 Locked", "Unlock the wallet to sign a listing.", origin)
+        }
         Err(OrderError::Invalid(message)) => json_error("400 Bad Request", message, origin),
         Err(OrderError::Failed(err)) => {
             eprintln!("ob-node: listing: {err}");
             json_error("400 Bad Request", "The listing was not signed.", origin)
         }
-        Err(OrderError::UnknownListing) => json_error("400 Bad Request", "The listing was not signed.", origin),
+        Err(OrderError::UnknownListing) => {
+            json_error("400 Bad Request", "The listing was not signed.", origin)
+        }
     }
 }
 
@@ -2327,8 +3531,8 @@ mod tests {
     use super::*;
     use crate::harness::TempDir;
     use openbazaar_protocol::{
-        fixture_catalog, secret_from_label, xonly, Admission, ContentLabel, DirectoryTerms, ListingKind, SeedDocument, ADMISSION_LEN,
-        FEE_SATS,
+        fixture_catalog, secret_from_label, xonly, Admission, ContentLabel, DirectoryTerms,
+        ListingKind, SeedDocument, ADMISSION_LEN, FEE_SATS,
     };
 
     struct Held {
@@ -2380,7 +3584,8 @@ mod tests {
         let key = xonly(&secret);
         let terms = DirectoryTerms::standard(key);
         let older = SeedDocument::sign(1, vec![onion('a')], terms, None, &secret).unwrap();
-        let newer = SeedDocument::sign(5, vec![onion('b'), onion('a')], terms, None, &secret).unwrap();
+        let newer =
+            SeedDocument::sign(5, vec![onion('b'), onion('a')], terms, None, &secret).unwrap();
         let low = Held {
             document: older.encode().unwrap(),
             store: None,
@@ -2390,7 +3595,10 @@ mod tests {
         let high = Held {
             document: newer.encode().unwrap(),
             store: Some(store.encode().unwrap()),
-            listings: listings.iter().map(|listing| listing.encode().unwrap()).collect(),
+            listings: listings
+                .iter()
+                .map(|listing| listing.encode().unwrap())
+                .collect(),
             up: true,
         };
         let stopped = Held {
@@ -2409,8 +3617,15 @@ mod tests {
         assert!(!peer.listings.is_empty());
 
         peer.pull(&[&low, &stopped], &key, [0u8; 32]).unwrap();
-        assert_eq!(peer.head().unwrap().sequence, 5, "an older document and a stopped host do not replace it");
-        assert!(!peer.listings.is_empty(), "a stopped introduction does not clear the listings already held");
+        assert_eq!(
+            peer.head().unwrap().sequence,
+            5,
+            "an older document and a stopped host do not replace it"
+        );
+        assert!(
+            !peer.listings.is_empty(),
+            "a stopped introduction does not clear the listings already held"
+        );
 
         drop(high);
         drop(stopped);
@@ -2420,9 +3635,21 @@ mod tests {
         let mut kept = Replica::open(&dir.0).unwrap();
         kept.follow(*store.id.as_bytes()).unwrap();
         let reloaded = Replica::open(&dir.0).unwrap();
-        let mut fresh = Catalog { stores: vec![], moderator: catalog.moderator.clone(), listings: vec![] };
-        reloaded.apply(&mut fresh, StoreId::from_bytes([9u8; 32]), |_| false, |_| false);
-        assert!(fresh.listings.iter().any(|listing| listing.store_id == store.id));
+        let mut fresh = Catalog {
+            stores: vec![],
+            moderator: catalog.moderator.clone(),
+            listings: vec![],
+        };
+        reloaded.apply(
+            &mut fresh,
+            StoreId::from_bytes([9u8; 32]),
+            |_| false,
+            |_| false,
+        );
+        assert!(fresh
+            .listings
+            .iter()
+            .any(|listing| listing.store_id == store.id));
         assert!(fresh.stores.iter().any(|item| item.id == store.id));
     }
 
@@ -2461,29 +3688,57 @@ mod tests {
 
         let dir = TempDir::new();
         let chain = harness::MockChain::new();
-        let node = harness::open_node(&dir.0, NetworkMode::Testnet4, &chain, 1, harness::unreachable_escrow());
+        let node = harness::open_node(
+            &dir.0,
+            NetworkMode::Testnet4,
+            &chain,
+            1,
+            harness::unreachable_escrow(),
+        );
         let body = r#"{"title":"Cedar spoon","category":"Home","shipFrom":"Maine","description":"A small cedar spoon.","priceSats":2400,"stock":3}"#;
         let (status, value) = harness::request(&node, "POST", "/listings", body);
         assert!(status.contains("200"), "{status} {value}");
         {
             let catalog = node.catalog();
-            let listing = catalog.listings.iter().find(|item| item.title == "Cedar spoon").unwrap();
+            let listing = catalog
+                .listings
+                .iter()
+                .find(|item| item.title == "Cedar spoon")
+                .unwrap();
             listing.verify().unwrap();
             assert_eq!(listing.store_id, node.own_store);
         }
         {
-            let replica = node.seed_replica.lock().unwrap_or_else(|err| err.into_inner());
+            let replica = node
+                .seed_replica
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
             let outbox = replica.dir.join("outbox");
             let queued = fs::read(outbox.join("store")).unwrap();
             Store::decode(&queued).unwrap().verify().unwrap();
-            let listings = fs::read_dir(&outbox).unwrap().flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with("listing-")).count();
-            assert_eq!(listings, 1, "a publish queues the signed listing for both introductions");
+            let listings = fs::read_dir(&outbox)
+                .unwrap()
+                .flatten()
+                .filter(|entry| entry.file_name().to_string_lossy().starts_with("listing-"))
+                .count();
+            assert_eq!(
+                listings, 1,
+                "a publish queues the signed listing for both introductions"
+            );
         }
 
-        let extra = format!(r#"{{"storeId":"{}","onion":"not-a-destination"}}"#, "ab".repeat(32));
+        let extra = format!(
+            r#"{{"storeId":"{}","onion":"not-a-destination"}}"#,
+            "ab".repeat(32)
+        );
         let (status, _) = harness::request(&node, "POST", "/follow", &extra);
         assert!(status.contains("400"), "{status}");
-        let (status, value) = harness::request(&node, "POST", "/follow", &format!(r#"{{"storeId":"{}"}}"#, "cd".repeat(32)));
+        let (status, value) = harness::request(
+            &node,
+            "POST",
+            "/follow",
+            &format!(r#"{{"storeId":"{}"}}"#, "cd".repeat(32)),
+        );
         assert!(status.contains("200"), "{status} {value}");
     }
 
@@ -2494,56 +3749,92 @@ mod tests {
 
         let dir = TempDir::new();
         let chain = harness::MockChain::new();
-        let node = harness::open_node(&dir.0, NetworkMode::Testnet4, &chain, 1, harness::unreachable_escrow());
+        let node = harness::open_node(
+            &dir.0,
+            NetworkMode::Testnet4,
+            &chain,
+            1,
+            harness::unreachable_escrow(),
+        );
         let body = r#"{"title":"Bacon","category":"Sporting Goods","kind":"physical","shipFrom":"US","description":"Smoked.","currency":"SAT","price":435,"shipping":0,"stock":1}"#;
         let (status, value) = harness::request(&node, "POST", "/store/listings", body);
         assert!(status.contains("200"), "{status} {value}");
         let record = node.own_record().unwrap().encode().unwrap();
         {
-            let replica = node.seed_replica.lock().unwrap_or_else(|err| err.into_inner());
+            let replica = node
+                .seed_replica
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
             let outbox = replica.dir.join("outbox");
             let queued = fs::read(outbox.join("store")).unwrap();
-            assert_eq!(queued, record, "the outbox stores the current signed record");
+            assert_eq!(
+                queued, record,
+                "the outbox stores the current signed record"
+            );
             Store::decode(&queued).unwrap().verify().unwrap();
             let listings: Vec<_> = fs::read_dir(&outbox)
                 .unwrap()
                 .flatten()
                 .filter(|entry| entry.file_name().to_string_lossy().starts_with("listing-"))
                 .collect();
-            assert_eq!(listings.len(), 1, "a shop publish queues one signed listing");
+            assert_eq!(
+                listings.len(),
+                1,
+                "a shop publish queues one signed listing"
+            );
             let listing = Listing::decode(&fs::read(listings[0].path()).unwrap()).unwrap();
             listing.verify().unwrap();
-            assert_eq!((listing.title.as_str(), listing.store_id, listing.price_sats), ("Bacon", node.own_store, 435));
+            assert_eq!(
+                (listing.title.as_str(), listing.store_id, listing.price_sats),
+                ("Bacon", node.own_store, 435)
+            );
         }
 
         let named = r#"{"title":"Bacon","category":"Sporting Goods","kind":"physical","shipFrom":"US","description":"Smoked.","currency":"SAT","price":435,"shipping":0,"stock":1,"onion":"abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrst.onion","url":"http://shop.example"}"#;
         let (status, _) = harness::request(&node, "POST", "/store/listings", named);
         assert!(status.contains("400"), "{status}");
         {
-            let replica = node.seed_replica.lock().unwrap_or_else(|err| err.into_inner());
+            let replica = node
+                .seed_replica
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
             let listings = fs::read_dir(replica.dir.join("outbox"))
                 .unwrap()
                 .flatten()
                 .filter(|entry| entry.file_name().to_string_lossy().starts_with("listing-"))
                 .count();
-            assert_eq!(listings, 1, "a body naming an onion or url does not queue another listing");
+            assert_eq!(
+                listings, 1,
+                "a body naming an onion or url does not queue another listing"
+            );
         }
 
         let id = value["listingId"].as_str().unwrap();
         let edited = body.replace("\"price\":435", "\"price\":500");
-        let (status, updated) = harness::request(&node, "PUT", &format!("/store/listings/{id}"), &edited);
+        let (status, updated) =
+            harness::request(&node, "PUT", &format!("/store/listings/{id}"), &edited);
         assert!(status.contains("200"), "{status} {updated}");
         let record = node.own_record().unwrap().encode().unwrap();
-        let replica = node.seed_replica.lock().unwrap_or_else(|err| err.into_inner());
+        let replica = node
+            .seed_replica
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         let outbox = replica.dir.join("outbox");
-        assert_eq!(fs::read(outbox.join("store")).unwrap(), record, "saving again refreshes the store file");
+        assert_eq!(
+            fs::read(outbox.join("store")).unwrap(),
+            record,
+            "saving again refreshes the store file"
+        );
         let listings: Vec<_> = fs::read_dir(&outbox)
             .unwrap()
             .flatten()
             .filter(|entry| entry.file_name().to_string_lossy().starts_with("listing-"))
             .map(|entry| Listing::decode(&fs::read(entry.path()).unwrap()).unwrap())
             .collect();
-        assert!(listings.iter().any(|listing| listing.price_sats == 500), "saving again queues the new signature");
+        assert!(
+            listings.iter().any(|listing| listing.price_sats == 500),
+            "saving again queues the new signature"
+        );
     }
 
     #[test]
@@ -2557,11 +3848,19 @@ mod tests {
                 Err("this peer is not an introduction".into())
             }
             fn store_bytes(&self, id: &[u8; 32]) -> Result<Option<Vec<u8>>, String> {
-                let replica = self.0.seed_replica.lock().unwrap_or_else(|err| err.into_inner());
+                let replica = self
+                    .0
+                    .seed_replica
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner());
                 Source::store_bytes(&*replica, id)
             }
             fn listing_bytes(&self, id: &[u8; 32]) -> Result<Vec<Vec<u8>>, String> {
-                let replica = self.0.seed_replica.lock().unwrap_or_else(|err| err.into_inner());
+                let replica = self
+                    .0
+                    .seed_replica
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner());
                 Source::listing_bytes(&*replica, id)
             }
         }
@@ -2569,8 +3868,20 @@ mod tests {
         let a_dir = TempDir::new();
         let b_dir = TempDir::new();
         let chain = harness::MockChain::new();
-        let a = harness::open_node(&a_dir.0, NetworkMode::Testnet4, &chain, 1, harness::unreachable_escrow());
-        let b = harness::open_node(&b_dir.0, NetworkMode::Testnet4, &chain, 1, harness::unreachable_escrow());
+        let a = harness::open_node(
+            &a_dir.0,
+            NetworkMode::Testnet4,
+            &chain,
+            1,
+            harness::unreachable_escrow(),
+        );
+        let b = harness::open_node(
+            &b_dir.0,
+            NetworkMode::Testnet4,
+            &chain,
+            1,
+            harness::unreachable_escrow(),
+        );
         let a_store = *a.own_store.as_bytes();
         let b_store = *b.own_store.as_bytes();
         let cedar = r#"{"title":"Cedar spoon","category":"Home","shipFrom":"Maine","description":"A small cedar spoon.","priceSats":2400,"stock":3}"#;
@@ -2585,31 +3896,65 @@ mod tests {
         b.pull_directory(&[&Peer(&a)]).unwrap();
         {
             let catalog = a.catalog();
-            let listing = catalog.listings.iter().find(|item| item.title == "Maple spoon").unwrap();
+            let listing = catalog
+                .listings
+                .iter()
+                .find(|item| item.title == "Maple spoon")
+                .unwrap();
             assert_eq!(listing.store_id.as_bytes(), &b_store);
             listing.verify().unwrap();
         }
         {
             let catalog = b.catalog();
-            let listing = catalog.listings.iter().find(|item| item.title == "Cedar spoon").unwrap();
+            let listing = catalog
+                .listings
+                .iter()
+                .find(|item| item.title == "Cedar spoon")
+                .unwrap();
             assert_eq!(listing.store_id.as_bytes(), &a_store);
             listing.verify().unwrap();
         }
         let b_path = format!("/stores/{}", hex(&b_store));
         a.unfollow_store(b_store).unwrap();
-        assert!(!a.catalog().stores.iter().any(|store| store.id.as_bytes() == &b_store), "an unfollowed store leaves the shop");
+        assert!(
+            !a.catalog()
+                .stores
+                .iter()
+                .any(|store| store.id.as_bytes() == &b_store),
+            "an unfollowed store leaves the shop"
+        );
         let (status, _) = harness::request(&a, "GET", &b_path, "");
         assert!(status.contains("404"), "{status}");
         a.follow_store(b_store).unwrap();
-        assert!(a.catalog().stores.iter().any(|store| store.id.as_bytes() == &b_store), "following again puts the held record back at once");
-        assert!(a.catalog().listings.iter().any(|item| item.title == "Maple spoon"));
+        assert!(
+            a.catalog()
+                .stores
+                .iter()
+                .any(|store| store.id.as_bytes() == &b_store),
+            "following again puts the held record back at once"
+        );
+        assert!(a
+            .catalog()
+            .listings
+            .iter()
+            .any(|item| item.title == "Maple spoon"));
         let (status, value) = harness::request(&a, "GET", &b_path, "");
         assert!(status.contains("200"), "{status} {value}");
         drop(a);
         drop(b);
-        let kept = harness::open_node(&b_dir.0, NetworkMode::Testnet4, &chain, 1, harness::unreachable_escrow());
+        let kept = harness::open_node(
+            &b_dir.0,
+            NetworkMode::Testnet4,
+            &chain,
+            1,
+            harness::unreachable_escrow(),
+        );
         let catalog = kept.catalog();
-        let listing = catalog.listings.iter().find(|item| item.title == "Cedar spoon").unwrap();
+        let listing = catalog
+            .listings
+            .iter()
+            .find(|item| item.title == "Cedar spoon")
+            .unwrap();
         assert_eq!(listing.store_id.as_bytes(), &a_store);
         listing.verify().unwrap();
     }
@@ -2622,7 +3967,10 @@ mod tests {
         let store = openbazaar_protocol::Store::sign(
             "Cedar Workshop",
             "Maine",
-            openbazaar_protocol::DirectPay { bolt12_offer: String::new(), silent_payment_code: String::new() },
+            openbazaar_protocol::DirectPay {
+                bolt12_offer: String::new(),
+                silent_payment_code: String::new(),
+            },
             openbazaar_protocol::ContentRating::General,
             openbazaar_protocol::StoreDetails {
                 mailbox_key: [4u8; 32],
@@ -2667,13 +4015,21 @@ mod tests {
         .unwrap();
         let terms = DirectoryTerms::standard(key);
         let empty = SeedDocument::sign(1, vec![onion('a')], terms, None, &secret).unwrap();
-        let named = SeedDocument::sign(2, vec![onion('a'), onion('b')], terms, None, &secret).unwrap();
+        let named =
+            SeedDocument::sign(2, vec![onion('a'), onion('b')], terms, None, &secret).unwrap();
         let intro_dir = TempDir::new();
         let mut intro = Replica::open(&intro_dir.0).unwrap();
-        intro.accept_document(&empty.encode().unwrap(), &key).unwrap();
+        intro
+            .accept_document(&empty.encode().unwrap(), &key)
+            .unwrap();
         intro.accept_store(&store.encode().unwrap()).unwrap();
         intro.accept_listing(&listing.encode().unwrap()).unwrap();
-        assert!(intro.answer(tormail::QUERY_STORE, store.id.as_bytes()).is_some(), "an introduction serves the bytes it holds");
+        assert!(
+            intro
+                .answer(tormail::QUERY_STORE, store.id.as_bytes())
+                .is_some(),
+            "an introduction serves the bytes it holds"
+        );
         assert!(intro.accept_store(b"http://shop.example").is_err());
         assert!(intro.accept_listing(b"https://shop.example/item").is_err());
         let mut tampered = listing.encode().unwrap();
@@ -2684,12 +4040,17 @@ mod tests {
         let peer_dir = TempDir::new();
         let mut peer = Replica::open(&peer_dir.0).unwrap();
         peer.pull(&[&intro], &key, [0u8; 32]).unwrap();
-        assert!(peer.stores.is_empty(), "a peer does not copy a store that has not paid the fee");
+        assert!(
+            peer.stores.is_empty(),
+            "a peer does not copy a store that has not paid the fee"
+        );
         assert_eq!(peer.head().unwrap().sequence, 1);
 
         let other_dir = TempDir::new();
         let mut other = Replica::open(&other_dir.0).unwrap();
-        other.accept_document(&empty.encode().unwrap(), &key).unwrap();
+        other
+            .accept_document(&empty.encode().unwrap(), &key)
+            .unwrap();
         other.accept_store(&store.encode().unwrap()).unwrap();
         other.accept_listing(&listing.encode().unwrap()).unwrap();
         let stopped = Held {
@@ -2699,17 +4060,31 @@ mod tests {
             up: false,
         };
         let admission = Admission::sign(*store.id.as_bytes(), [7u8; 32], 0, 50, &secret).unwrap();
-        intro.accept_admission(&admission.encode().unwrap()).unwrap();
-        other.accept_admission(&admission.encode().unwrap()).unwrap();
+        intro
+            .accept_admission(&admission.encode().unwrap())
+            .unwrap();
+        other
+            .accept_admission(&admission.encode().unwrap())
+            .unwrap();
         let mut flipped = admission.encode().unwrap();
         let last = flipped.len() - 1;
         flipped[last] ^= 0xff;
-        assert!(intro.accept_admission(&flipped).is_err(), "a flipped admission is not stored");
+        assert!(
+            intro.accept_admission(&flipped).is_err(),
+            "a flipped admission is not stored"
+        );
         assert!(intro.admissions.contains_key(store.id.as_bytes()));
         let _ = named;
         peer.pull(&[&stopped, &other], &key, [0u8; 32]).unwrap();
-        assert_eq!(peer.head().unwrap().sequence, 1, "admitting a store does not change the head sequence");
-        assert!(peer.stores.contains_key(store.id.as_bytes()), "a second node shows a store no sequence names");
+        assert_eq!(
+            peer.head().unwrap().sequence,
+            1,
+            "admitting a store does not change the head sequence"
+        );
+        assert!(
+            peer.stores.contains_key(store.id.as_bytes()),
+            "a second node shows a store no sequence names"
+        );
         assert!(peer.admissions.contains_key(store.id.as_bytes()));
         for n in 0..257u16 {
             let extra = secret_from_label(&format!("phase1-store-{n}"));
@@ -2721,7 +4096,9 @@ mod tests {
         let page = intro.answer(tormail::QUERY_ADMISSIONS, &[0u8; 32]).unwrap();
         assert!(page.len() % ADMISSION_LEN == 0);
         assert!(page.len() / ADMISSION_LEN >= 257);
-        assert!(!page.windows(ADMISSION_LEN).any(|chunk| chunk == flipped.as_slice()));
+        assert!(!page
+            .windows(ADMISSION_LEN)
+            .any(|chunk| chunk == flipped.as_slice()));
     }
 
     #[test]
@@ -2730,11 +4107,15 @@ mod tests {
         use crate::network::NetworkMode;
 
         let secret = secret_from_label("named-sale");
-        let onion_host = "25njqamcweflpvkl73j4szahhihoc4xt3ktcgjnpaingr5yhkenl5sid.onion".to_string();
+        let onion_host =
+            "25njqamcweflpvkl73j4szahhihoc4xt3ktcgjnpaingr5yhkenl5sid.onion".to_string();
         let store = openbazaar_protocol::Store::sign(
             "Cedar Workshop",
             "Maine",
-            openbazaar_protocol::DirectPay { bolt12_offer: String::new(), silent_payment_code: String::new() },
+            openbazaar_protocol::DirectPay {
+                bolt12_offer: String::new(),
+                silent_payment_code: String::new(),
+            },
             openbazaar_protocol::ContentRating::General,
             openbazaar_protocol::StoreDetails {
                 mailbox_key: [4u8; 32],
@@ -2777,33 +4158,64 @@ mod tests {
             &secret,
         )
         .unwrap();
-        let document = SeedDocument::sign(1, vec![onion('a')], DirectoryTerms::standard(xonly(&secret)), None, &secret).unwrap();
+        let document = SeedDocument::sign(
+            1,
+            vec![onion('a')],
+            DirectoryTerms::standard(xonly(&secret)),
+            None,
+            &secret,
+        )
+        .unwrap();
         let dir = TempDir::new();
         let chain = harness::MockChain::new();
-        let buyer = harness::open_node(&dir.0, NetworkMode::Testnet4, &chain, 1, harness::unreachable_escrow());
+        let buyer = harness::open_node(
+            &dir.0,
+            NetworkMode::Testnet4,
+            &chain,
+            1,
+            harness::unreachable_escrow(),
+        );
         {
-            let mut replica = buyer.seed_replica.lock().unwrap_or_else(|err| err.into_inner());
-            replica.accept_document(&document.encode().unwrap(), &xonly(&secret)).unwrap();
+            let mut replica = buyer
+                .seed_replica
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            replica
+                .accept_document(&document.encode().unwrap(), &xonly(&secret))
+                .unwrap();
             replica.accept_store(&store.encode().unwrap()).unwrap();
             replica.accept_listing(&listing.encode().unwrap()).unwrap();
             replica.follow(*store.id.as_bytes()).unwrap();
             let own = buyer.own_store;
-            replica.apply(&mut buyer.catalog.write().unwrap_or_else(|err| err.into_inner()), own, |item| item.id == own || crate::demo_secret(item).is_some(), |_| true);
+            replica.apply(
+                &mut buyer.catalog.write().unwrap_or_else(|err| err.into_inner()),
+                own,
+                |item| item.id == own || crate::demo_secret(item).is_some(),
+                |_| true,
+            );
         }
         let expected = format!("http://{onion_host}");
-        assert_eq!(buyer.directory_sale_url(&store.id).as_deref(), Some(expected.as_str()));
+        assert_eq!(
+            buyer.directory_sale_url(&store.id).as_deref(),
+            Some(expected.as_str())
+        );
         let hash = listing.content_hash().unwrap().to_hex();
         let body = format!(
             r#"{{"deliveryNote":"Send the file.","packages":[{{"settlement":"direct","lines":[{{"listingHash":"{hash}","quantity":1}}]}}]}}"#
         );
         let (status, value) = harness::request(&buyer, "POST", "/checkout", &body);
         let text = value.to_string();
-        assert!(!text.to_ascii_lowercase().contains("store node address"), "{status} {text}");
+        assert!(
+            !text.to_ascii_lowercase().contains("store node address"),
+            "{status} {text}"
+        );
         assert!(
             status.contains("200") || text.contains("no address for the seller's reply"),
             "the order uses the record's onion, not a typed address: {status} {text}"
         );
-        let refused = format!(r#"{{"title":"Spoon","category":"Home","shipFrom":"Maine","description":"Wood.","priceSats":1,"stock":1,"onion":"{onion_host}"}}"#);
+        let refused = format!(
+            r#"{{"title":"Spoon","category":"Home","shipFrom":"Maine","description":"Wood.","priceSats":1,"stock":1,"onion":"{onion_host}"}}"#
+        );
         let (status, _) = harness::request(&buyer, "POST", "/listings", &refused);
         assert!(status.contains("400"), "{status}");
     }
@@ -2824,30 +4236,73 @@ mod tests {
         let secret = secret_from_label("phase2-head");
         let key = xonly(&secret);
         let third = onion('c');
-        let first = SeedDocument::sign(1, vec![onion('a'), onion('b')], terms_for(&secret), None, &secret).unwrap();
-        let next = SeedDocument::sign(2, vec![onion('a'), onion('b'), third.clone()], terms_for(&secret), None, &secret).unwrap();
+        let first = SeedDocument::sign(
+            1,
+            vec![onion('a'), onion('b')],
+            terms_for(&secret),
+            None,
+            &secret,
+        )
+        .unwrap();
+        let next = SeedDocument::sign(
+            2,
+            vec![onion('a'), onion('b'), third.clone()],
+            terms_for(&secret),
+            None,
+            &secret,
+        )
+        .unwrap();
         let dir = TempDir::new();
         let mut intro = Replica::open(&dir.0).unwrap();
         assert_eq!(
             intro.introduction_hosts(),
-            crate::seeds::INTRODUCTIONS.iter().map(|onion| (*onion).to_string()).collect::<Vec<_>>()
+            crate::seeds::INTRODUCTIONS
+                .iter()
+                .map(|onion| (*onion).to_string())
+                .collect::<Vec<_>>()
         );
-        intro.accept_document(&first.encode().unwrap(), &key).unwrap();
+        intro
+            .accept_document(&first.encode().unwrap(), &key)
+            .unwrap();
         assert_eq!(intro.introduction_hosts().len(), 2);
-        intro.accept_document(&next.encode().unwrap(), &key).unwrap();
-        assert!(intro.introduction_hosts().contains(&third), "a running introduction keeps the new head without a restart");
-        assert!(!crate::seeds::INTRODUCTIONS.iter().any(|onion| *onion == third));
+        intro
+            .accept_document(&next.encode().unwrap(), &key)
+            .unwrap();
+        assert!(
+            intro.introduction_hosts().contains(&third),
+            "a running introduction keeps the new head without a restart"
+        );
+        assert!(!crate::seeds::INTRODUCTIONS
+            .iter()
+            .any(|onion| *onion == third));
         let peer_dir = TempDir::new();
         let mut peer = Replica::open(&peer_dir.0).unwrap();
         peer.accept_document(&next.encode().unwrap(), &key).unwrap();
         assert_eq!(peer.introduction_hosts(), next.introductions);
-        assert!(peer.introduction_hosts().iter().all(|host| !crate::seeds::INTRODUCTIONS.contains(&host.as_str())));
-        let down = Held { document: next.encode().unwrap(), store: None, listings: vec![], up: false };
-        let up = Held { document: next.encode().unwrap(), store: None, listings: vec![], up: true };
+        assert!(peer
+            .introduction_hosts()
+            .iter()
+            .all(|host| !crate::seeds::INTRODUCTIONS.contains(&host.as_str())));
+        let down = Held {
+            document: next.encode().unwrap(),
+            store: None,
+            listings: vec![],
+            up: false,
+        };
+        let up = Held {
+            document: next.encode().unwrap(),
+            store: None,
+            listings: vec![],
+            up: true,
+        };
         let fresh_dir = TempDir::new();
         let mut fresh = Replica::open(&fresh_dir.0).unwrap();
         fresh.pull(&[&down, &up, &up], &key, [0u8; 32]).unwrap();
-        assert_eq!(fresh.head().unwrap().sequence, 2, "one of three introductions down still returns the head");
+        assert_eq!(
+            fresh.head().unwrap().sequence,
+            2,
+            "one of three introductions down still returns the head"
+        );
         assert!(fresh.introduction_hosts().contains(&third));
     }
 
@@ -2858,7 +4313,10 @@ mod tests {
         let store = openbazaar_protocol::Store::sign(
             "Cedar Workshop",
             "Maine",
-            openbazaar_protocol::DirectPay { bolt12_offer: String::new(), silent_payment_code: String::new() },
+            openbazaar_protocol::DirectPay {
+                bolt12_offer: String::new(),
+                silent_payment_code: String::new(),
+            },
             openbazaar_protocol::ContentRating::General,
             openbazaar_protocol::StoreDetails {
                 mailbox_key: [4u8; 32],
@@ -2883,69 +4341,147 @@ mod tests {
         )
         .unwrap();
         let listing = Listing::sign(
-            store.id, "Cedar spoon", "Home", 2_400, "Maine", "A small cedar spoon.", "Cedar Workshop", 3, 20261109, false,
-            ListingKind::Digital, "", 0, 0, ContentLabel::GENERAL, &secret,
+            store.id,
+            "Cedar spoon",
+            "Home",
+            2_400,
+            "Maine",
+            "A small cedar spoon.",
+            "Cedar Workshop",
+            3,
+            20261109,
+            false,
+            ListingKind::Digital,
+            "",
+            0,
+            0,
+            ContentLabel::GENERAL,
+            &secret,
         )
         .unwrap();
         let followed_secret = secret_from_label("phase3-followed");
         let followed = openbazaar_protocol::Store::sign(
             "Maple Workshop",
             "Vermont",
-            openbazaar_protocol::DirectPay { bolt12_offer: String::new(), silent_payment_code: String::new() },
+            openbazaar_protocol::DirectPay {
+                bolt12_offer: String::new(),
+                silent_payment_code: String::new(),
+            },
             openbazaar_protocol::ContentRating::General,
             store.details.clone().unwrap(),
             &followed_secret,
         )
         .unwrap();
         let followed_listing = Listing::sign(
-            followed.id, "Maple spoon", "Home", 2_600, "Vermont", "A small maple spoon.", "Maple Workshop", 2, 20261109, false,
-            ListingKind::Digital, "", 0, 0, ContentLabel::GENERAL, &followed_secret,
+            followed.id,
+            "Maple spoon",
+            "Home",
+            2_600,
+            "Vermont",
+            "A small maple spoon.",
+            "Maple Workshop",
+            2,
+            20261109,
+            false,
+            ListingKind::Digital,
+            "",
+            0,
+            0,
+            ContentLabel::GENERAL,
+            &followed_secret,
         )
         .unwrap();
-        let head = SeedDocument::sign(1, vec![onion('a')], terms_for(&secret), None, &secret).unwrap();
+        let head =
+            SeedDocument::sign(1, vec![onion('a')], terms_for(&secret), None, &secret).unwrap();
         let intro_dir = TempDir::new();
         let mut intro = Replica::open(&intro_dir.0).unwrap();
-        intro.accept_document(&head.encode().unwrap(), &key).unwrap();
-        for (shop, item, signer) in [(&store, &listing, &secret), (&followed, &followed_listing, &followed_secret)] {
+        intro
+            .accept_document(&head.encode().unwrap(), &key)
+            .unwrap();
+        for (shop, item, signer) in [
+            (&store, &listing, &secret),
+            (&followed, &followed_listing, &followed_secret),
+        ] {
             intro.accept_store(&shop.encode().unwrap()).unwrap();
             intro.accept_listing(&item.encode().unwrap()).unwrap();
             let admission = Admission::sign(*shop.id.as_bytes(), [9u8; 32], 0, 10, signer).unwrap();
-            intro.accept_admission(&admission.encode().unwrap()).unwrap();
+            intro
+                .accept_admission(&admission.encode().unwrap())
+                .unwrap();
         }
         let peer_dir = TempDir::new();
         let mut peer = Replica::open(&peer_dir.0).unwrap();
         let own_secret = secret_from_label("phase3-own");
         let own = xonly(&own_secret);
         let own_store = openbazaar_protocol::Store::sign(
-            "Own Workshop", "Maine",
-            openbazaar_protocol::DirectPay { bolt12_offer: String::new(), silent_payment_code: String::new() },
+            "Own Workshop",
+            "Maine",
+            openbazaar_protocol::DirectPay {
+                bolt12_offer: String::new(),
+                silent_payment_code: String::new(),
+            },
             openbazaar_protocol::ContentRating::General,
             store.details.clone().unwrap(),
             &own_secret,
         )
         .unwrap();
         let own_listing = Listing::sign(
-            own_store.id, "Own spoon", "Home", 100, "Maine", "Made here.", "Own Workshop", 1, 20261109, false,
-            ListingKind::Digital, "", 0, 0, ContentLabel::GENERAL, &own_secret,
+            own_store.id,
+            "Own spoon",
+            "Home",
+            100,
+            "Maine",
+            "Made here.",
+            "Own Workshop",
+            1,
+            20261109,
+            false,
+            ListingKind::Digital,
+            "",
+            0,
+            0,
+            ContentLabel::GENERAL,
+            &own_secret,
         )
         .unwrap();
         peer.save_store(&own_store).unwrap();
-        peer.save_listing(*own_listing.content_hash().unwrap().as_bytes(), &own_listing).unwrap();
+        peer.save_listing(
+            *own_listing.content_hash().unwrap().as_bytes(),
+            &own_listing,
+        )
+        .unwrap();
         peer.follow(*followed.id.as_bytes()).unwrap();
         peer.pull(&[&intro], &key, own).unwrap();
         let ids_of = |replica: &Replica| {
-            replica.listings.values().map(|listing| *listing.store_id.as_bytes()).collect::<std::collections::BTreeSet<_>>()
+            replica
+                .listings
+                .values()
+                .map(|listing| *listing.store_id.as_bytes())
+                .collect::<std::collections::BTreeSet<_>>()
         };
         let held = ids_of(&peer);
         assert!(held.contains(&own), "the own store's listing is on disk");
-        assert!(held.contains(followed.id.as_bytes()), "a follow's listings are on disk");
-        assert!(held.contains(store.id.as_bytes()), "an admitted store now has its listings pulled");
+        assert!(
+            held.contains(followed.id.as_bytes()),
+            "a follow's listings are on disk"
+        );
+        assert!(
+            held.contains(store.id.as_bytes()),
+            "an admitted store now has its listings pulled"
+        );
         let live = |_: &Admission| true;
         let (names, titles) = peer.search("Cedar", &own, &live);
         assert_eq!(names, vec!["Cedar Workshop".to_string()]);
-        assert_eq!(titles, vec!["Cedar spoon".to_string()], "admitted stores' listings are searchable");
+        assert_eq!(
+            titles,
+            vec!["Cedar spoon".to_string()],
+            "admitted stores' listings are searchable"
+        );
         let primary = Ok(vec![listing.encode().unwrap()]);
-        assert_eq!(listings_after_dial(primary, Err("the introduction is not asked".into())).len(), 1);
+        assert_eq!(
+            listings_after_dial(primary, Err("the introduction is not asked".into())).len(),
+            1
+        );
         let timed_out: Result<Vec<Vec<u8>>, String> = Err("introduction timed out".into());
         let fallback = intro.listing_bytes(store.id.as_bytes());
         let lists = listings_after_dial(timed_out, fallback);
@@ -2955,11 +4491,24 @@ mod tests {
         let (names, titles) = peer.search("Cedar spoon", &own, &live);
         assert!(names.is_empty());
         assert_eq!(titles, vec!["Cedar spoon".to_string()]);
-        let mut catalog = Catalog { stores: vec![], moderator: fixture_catalog().moderator, listings: vec![] };
+        let mut catalog = Catalog {
+            stores: vec![],
+            moderator: fixture_catalog().moderator,
+            listings: vec![],
+        };
         peer.apply(&mut catalog, StoreId::from_bytes(own), |_| false, |_| true);
-        assert!(catalog.stores.iter().any(|item| item.name == "Cedar Workshop"));
-        assert!(catalog.listings.iter().any(|item| item.title == "Cedar spoon"));
-        assert!(catalog.listings.iter().any(|item| item.title == "Maple spoon"));
+        assert!(catalog
+            .stores
+            .iter()
+            .any(|item| item.name == "Cedar Workshop"));
+        assert!(catalog
+            .listings
+            .iter()
+            .any(|item| item.title == "Cedar spoon"));
+        assert!(catalog
+            .listings
+            .iter()
+            .any(|item| item.title == "Maple spoon"));
     }
 
     /// Admission is served on every pass. The store record stays hidden until
@@ -3002,7 +4551,10 @@ mod tests {
         let store = openbazaar_protocol::Store::sign(
             "Cedar Workshop",
             "Maine",
-            openbazaar_protocol::DirectPay { bolt12_offer: String::new(), silent_payment_code: String::new() },
+            openbazaar_protocol::DirectPay {
+                bolt12_offer: String::new(),
+                silent_payment_code: String::new(),
+            },
             openbazaar_protocol::ContentRating::General,
             openbazaar_protocol::StoreDetails {
                 mailbox_key: [4u8; 32],
@@ -3028,7 +4580,8 @@ mod tests {
         .unwrap();
         let id = *store.id.as_bytes();
         let admission = Admission::sign(id, [9u8; 32], 0, 10, &secret).unwrap();
-        let head = SeedDocument::sign(1, vec![onion('a')], terms_for(&secret), None, &secret).unwrap();
+        let head =
+            SeedDocument::sign(1, vec![onion('a')], terms_for(&secret), None, &secret).unwrap();
         let source = HeldBack {
             document: head.encode().unwrap(),
             admission: admission.encode().unwrap(),
@@ -3039,8 +4592,14 @@ mod tests {
         let dir = TempDir::new();
         let mut peer = Replica::open(&dir.0).unwrap();
         peer.pull(&[&source], &key, [0u8; 32]).unwrap();
-        assert!(peer.admissions.contains_key(&id), "the first pass admits the store");
-        assert!(!peer.stores.contains_key(&id), "the first pass does not keep a store record that was not delivered");
+        assert!(
+            peer.admissions.contains_key(&id),
+            "the first pass admits the store"
+        );
+        assert!(
+            !peer.stores.contains_key(&id),
+            "the first pass does not keep a store record that was not delivered"
+        );
         source.asked.borrow_mut().clear();
         let record = store.encode().unwrap();
         *source.store.borrow_mut() = Some(record.clone());
@@ -3050,16 +4609,31 @@ mod tests {
             "a later pass asks for an admitted store that still has no record"
         );
         assert_eq!(peer.stores.get(&id).unwrap().name, "Cedar Workshop");
-        assert_eq!(fs::read(peer.store_path(&id)).unwrap(), record, "the later pass keeps the store record");
+        assert_eq!(
+            fs::read(peer.store_path(&id)).unwrap(),
+            record,
+            "the later pass keeps the store record"
+        );
         let mut flipped = record.clone();
         flipped[20] ^= 0xff;
-        assert!(peer.accept_store(&flipped).is_err(), "a flipped store record is refused");
-        assert_eq!(fs::read(peer.store_path(&id)).unwrap(), record, "a flipped record leaves the last good record in place");
+        assert!(
+            peer.accept_store(&flipped).is_err(),
+            "a flipped store record is refused"
+        );
+        assert_eq!(
+            fs::read(peer.store_path(&id)).unwrap(),
+            record,
+            "a flipped record leaves the last good record in place"
+        );
         *source.store.borrow_mut() = Some(flipped);
         source.asked.borrow_mut().clear();
         peer.pull(&[&source], &key, [0u8; 32]).unwrap();
         assert_eq!(peer.stores.get(&id).unwrap().name, "Cedar Workshop");
-        assert_eq!(fs::read(peer.store_path(&id)).unwrap(), record, "a later pass does not replace the kept record with a flipped one");
+        assert_eq!(
+            fs::read(peer.store_path(&id)).unwrap(),
+            record,
+            "a later pass does not replace the kept record with a flipped one"
+        );
         assert!(
             source.listings.borrow().contains(&id),
             "admitted stores now have their listings pulled"
@@ -3080,7 +4654,14 @@ mod tests {
         let key = xonly(&secret);
         let chain = harness::MockChain::new();
         let store_id = key;
-        let head = SeedDocument::sign(3, vec![onion('a')], DirectoryTerms::standard(key), None, &secret).unwrap();
+        let head = SeedDocument::sign(
+            3,
+            vec![onion('a')],
+            DirectoryTerms::standard(key),
+            None,
+            &secret,
+        )
+        .unwrap();
         let send = |output: Vec<TxOut>| {
             let tx = Transaction {
                 version: Version::TWO,
@@ -3098,58 +4679,173 @@ mod tests {
             tx
         };
         let pay = |sats: u64, id: &[u8; 32]| {
-            let script = crate::admission::store_fee_address(&key, id, NetworkMode::Testnet4.bitcoin()).unwrap().script_pubkey();
-            send(vec![TxOut { value: Amount::from_sat(sats), script_pubkey: script }])
+            let script =
+                crate::admission::store_fee_address(&key, id, NetworkMode::Testnet4.bitcoin())
+                    .unwrap()
+                    .script_pubkey();
+            send(vec![TxOut {
+                value: Amount::from_sat(sats),
+                script_pubkey: script,
+            }])
         };
         assert_eq!(page_cap(), tormail::MAX_QUERY_LEN / ADMISSION_LEN);
         assert_eq!(20_000 * ADMISSION_LEN, 2_820_000);
         assert_eq!(20_000_usize.div_ceil(page_cap()), 3);
         let tx = pay(FEE_SATS, &store_id);
-        assert!(tx.output.iter().any(|output| output.value.to_sat() >= FEE_SATS));
-        assert_eq!(tx.output.len(), 1, "the fee transaction is one payment to the store's fee address, not an order");
+        assert!(tx
+            .output
+            .iter()
+            .any(|output| output.value.to_sat() >= FEE_SATS));
+        assert_eq!(
+            tx.output.len(),
+            1,
+            "the fee transaction is one payment to the store's fee address, not an order"
+        );
         let height = chain.tip();
-        let admission = Admission::sign(store_id, tx.compute_txid().to_byte_array(), 0, height, &secret).unwrap();
-        assert!(crate::admission::fee_confirmed(&chain, NetworkMode::Testnet4, &head, &admission));
+        let admission = Admission::sign(
+            store_id,
+            tx.compute_txid().to_byte_array(),
+            0,
+            height,
+            &secret,
+        )
+        .unwrap();
+        assert!(crate::admission::fee_confirmed(
+            &chain,
+            NetworkMode::Testnet4,
+            &head,
+            &admission
+        ));
         let short = pay(FEE_SATS - 1, &store_id);
-        let short_admission = Admission::sign(store_id, short.compute_txid().to_byte_array(), 0, chain.tip(), &secret).unwrap();
-        assert!(!crate::admission::fee_confirmed(&chain, NetworkMode::Testnet4, &head, &short_admission), "a short fee is not listed");
+        let short_admission = Admission::sign(
+            store_id,
+            short.compute_txid().to_byte_array(),
+            0,
+            chain.tip(),
+            &secret,
+        )
+        .unwrap();
+        assert!(
+            !crate::admission::fee_confirmed(
+                &chain,
+                NetworkMode::Testnet4,
+                &head,
+                &short_admission
+            ),
+            "a short fee is not listed"
+        );
         let missing = Admission::sign(store_id, [8u8; 32], 0, height, &secret).unwrap();
-        assert!(!crate::admission::fee_confirmed(&chain, NetworkMode::Testnet4, &head, &missing), "a missing transaction is not listed");
+        assert!(
+            !crate::admission::fee_confirmed(&chain, NetworkMode::Testnet4, &head, &missing),
+            "a missing transaction is not listed"
+        );
         let other = secret_from_label("phase4-other");
         let other_id = xonly(&other);
-        let reused = Admission::sign(other_id, tx.compute_txid().to_byte_array(), 0, height, &other).unwrap();
-        assert!(!crate::admission::fee_confirmed(&chain, NetworkMode::Testnet4, &head, &reused), "one fee admits one store id");
+        let reused = Admission::sign(
+            other_id,
+            tx.compute_txid().to_byte_array(),
+            0,
+            height,
+            &other,
+        )
+        .unwrap();
+        assert!(
+            !crate::admission::fee_confirmed(&chain, NetworkMode::Testnet4, &head, &reused),
+            "one fee admits one store id"
+        );
         let legacy = send(vec![
-            TxOut { value: Amount::from_sat(FEE_SATS), script_pubkey: crate::admission::fee_script(&key, NetworkMode::Testnet4.bitcoin()).unwrap() },
-            TxOut { value: Amount::ZERO, script_pubkey: crate::admission::fee_return(&store_id).unwrap() },
+            TxOut {
+                value: Amount::from_sat(FEE_SATS),
+                script_pubkey: crate::admission::fee_script(&key, NetworkMode::Testnet4.bitcoin())
+                    .unwrap(),
+            },
+            TxOut {
+                value: Amount::ZERO,
+                script_pubkey: crate::admission::fee_return(&store_id).unwrap(),
+            },
         ]);
         let legacy_txid = legacy.compute_txid().to_byte_array();
         let v1 = Admission::sign_v1(store_id, legacy_txid, 0, chain.tip(), &secret).unwrap();
-        assert!(crate::admission::fee_confirmed(&chain, NetworkMode::Testnet4, &head, &v1), "a version 1 admission still lists its store");
+        assert!(
+            crate::admission::fee_confirmed(&chain, NetworkMode::Testnet4, &head, &v1),
+            "a version 1 admission still lists its store"
+        );
         let v2_on_legacy = Admission::sign(store_id, legacy_txid, 0, chain.tip(), &secret).unwrap();
-        assert!(!crate::admission::fee_confirmed(&chain, NetworkMode::Testnet4, &head, &v2_on_legacy), "version 2 needs the store's own address");
-        let v1_on_store_address = Admission::sign_v1(store_id, tx.compute_txid().to_byte_array(), 0, height, &secret).unwrap();
-        assert!(!crate::admission::fee_confirmed(&chain, NetworkMode::Testnet4, &head, &v1_on_store_address), "version 1 needs the head's fee key and the OP_RETURN");
+        assert!(
+            !crate::admission::fee_confirmed(&chain, NetworkMode::Testnet4, &head, &v2_on_legacy),
+            "version 2 needs the store's own address"
+        );
+        let v1_on_store_address = Admission::sign_v1(
+            store_id,
+            tx.compute_txid().to_byte_array(),
+            0,
+            height,
+            &secret,
+        )
+        .unwrap();
+        assert!(
+            !crate::admission::fee_confirmed(
+                &chain,
+                NetworkMode::Testnet4,
+                &head,
+                &v1_on_store_address
+            ),
+            "version 1 needs the head's fee key and the OP_RETURN"
+        );
 
         let dir = TempDir::new();
         let mut intro = Replica::open(&dir.0).unwrap();
-        intro.accept_document(&head.encode().unwrap(), &key).unwrap();
+        intro
+            .accept_document(&head.encode().unwrap(), &key)
+            .unwrap();
         let store = openbazaar_protocol::Store::sign(
-            "Cedar Workshop", "Maine",
-            openbazaar_protocol::DirectPay { bolt12_offer: String::new(), silent_payment_code: String::new() },
+            "Cedar Workshop",
+            "Maine",
+            openbazaar_protocol::DirectPay {
+                bolt12_offer: String::new(),
+                silent_payment_code: String::new(),
+            },
             openbazaar_protocol::ContentRating::General,
             openbazaar_protocol::StoreDetails {
-                mailbox_key: [4u8; 32], onion: onion('e'), moderators: vec![],
-                profile: openbazaar_protocol::StoreProfile { tagline: String::new(), about: String::new(), avatar: None, banner: None, shipping_policy: String::new(), returns_policy: String::new(), processing_time: String::new(), ships_to: vec![], created_on: 20261109 },
-                accepts_xmr: false, accepts_lightning: false, accepts_zec: false,
+                mailbox_key: [4u8; 32],
+                onion: onion('e'),
+                moderators: vec![],
+                profile: openbazaar_protocol::StoreProfile {
+                    tagline: String::new(),
+                    about: String::new(),
+                    avatar: None,
+                    banner: None,
+                    shipping_policy: String::new(),
+                    returns_policy: String::new(),
+                    processing_time: String::new(),
+                    ships_to: vec![],
+                    created_on: 20261109,
+                },
+                accepts_xmr: false,
+                accepts_lightning: false,
+                accepts_zec: false,
             },
             &secret,
         )
         .unwrap();
         intro.accept_store(&store.encode().unwrap()).unwrap();
         let kept = Listing::sign(
-            store.id, "Cedar spoon", "Home", 2_400, "Maine", "A small cedar spoon.", "Cedar Workshop", 3, 20261109, false,
-            ListingKind::Digital, "", 0, 0, ContentLabel::GENERAL, &secret,
+            store.id,
+            "Cedar spoon",
+            "Home",
+            2_400,
+            "Maine",
+            "A small cedar spoon.",
+            "Cedar Workshop",
+            3,
+            20261109,
+            false,
+            ListingKind::Digital,
+            "",
+            0,
+            0,
+            ContentLabel::GENERAL,
+            &secret,
         )
         .unwrap();
         intro.accept_listing(&kept.encode().unwrap()).unwrap();
@@ -3157,29 +4853,70 @@ mod tests {
         let listing_last = flipped_listing.len() - 1;
         flipped_listing[listing_last] ^= 0xff;
         assert!(intro.accept_listing(&flipped_listing).is_err());
-        assert_eq!(intro.listings.len(), 1, "a failed listing verify leaves the last good listing");
-        intro.accept_admission(&admission.encode().unwrap()).unwrap();
+        assert_eq!(
+            intro.listings.len(),
+            1,
+            "a failed listing verify leaves the last good listing"
+        );
+        intro
+            .accept_admission(&admission.encode().unwrap())
+            .unwrap();
         let mut flipped_store = store.encode().unwrap();
         flipped_store[20] ^= 0xff;
         assert!(intro.accept_store(&flipped_store).is_err());
-        assert_eq!(intro.stores.get(store.id.as_bytes()).unwrap().name, "Cedar Workshop");
-        let mut catalog = Catalog { stores: vec![], moderator: fixture_catalog().moderator, listings: vec![] };
-        let live = |record: &Admission| crate::admission::fee_confirmed(&chain, NetworkMode::Testnet4, &head, record);
-        intro.apply(&mut catalog, StoreId::from_bytes([1u8; 32]), |_| false, &live);
-        assert!(catalog.stores.iter().any(|item| item.name == "Cedar Workshop"));
-        assert_eq!(catalog.listings.len(), 1, "admitted stores' listings appear in the catalog");
+        assert_eq!(
+            intro.stores.get(store.id.as_bytes()).unwrap().name,
+            "Cedar Workshop"
+        );
+        let mut catalog = Catalog {
+            stores: vec![],
+            moderator: fixture_catalog().moderator,
+            listings: vec![],
+        };
+        let live = |record: &Admission| {
+            crate::admission::fee_confirmed(&chain, NetworkMode::Testnet4, &head, record)
+        };
+        intro.apply(
+            &mut catalog,
+            StoreId::from_bytes([1u8; 32]),
+            |_| false,
+            &live,
+        );
+        assert!(catalog
+            .stores
+            .iter()
+            .any(|item| item.name == "Cedar Workshop"));
+        assert_eq!(
+            catalog.listings.len(),
+            1,
+            "admitted stores' listings appear in the catalog"
+        );
         let hidden = TempDir::new();
         let mut bare = Replica::open(&hidden.0).unwrap();
         bare.accept_document(&head.encode().unwrap(), &key).unwrap();
         bare.accept_admission(&admission.encode().unwrap()).unwrap();
-        let mut empty = Catalog { stores: vec![], moderator: catalog.moderator.clone(), listings: vec![] };
+        let mut empty = Catalog {
+            stores: vec![],
+            moderator: catalog.moderator.clone(),
+            listings: vec![],
+        };
         bare.apply(&mut empty, StoreId::from_bytes([1u8; 32]), |_| false, &live);
-        assert!(empty.stores.is_empty(), "an admission with no store record is not a shop");
-        *chain.0.tip.lock().unwrap() = crate::admission::listed_until(&head.schedule, height).saturating_add(1);
-        assert!(!crate::admission::fee_confirmed(&chain, NetworkMode::Testnet4, &head, &admission), "an old admission leaves the index");
+        assert!(
+            empty.stores.is_empty(),
+            "an admission with no store record is not a shop"
+        );
+        *chain.0.tip.lock().unwrap() =
+            crate::admission::listed_until(&head.schedule, height).saturating_add(1);
+        assert!(
+            !crate::admission::fee_confirmed(&chain, NetworkMode::Testnet4, &head, &admission),
+            "an old admission leaves the index"
+        );
         bare.accept_store(&store.encode().unwrap()).unwrap();
         bare.follow(store_id).unwrap();
-        assert!(bare.show_store(&store_id, &|_| false), "a followed id stays wanted after the epoch");
+        assert!(
+            bare.show_store(&store_id, &|_| false),
+            "a followed id stays wanted after the epoch"
+        );
     }
 
     #[test]
@@ -3189,39 +4926,115 @@ mod tests {
 
         let dir = TempDir::new();
         let chain = harness::MockChain::new();
-        let node = harness::open_node(&dir.0, NetworkMode::Testnet4, &chain, 1, harness::unreachable_escrow());
+        let node = harness::open_node(
+            &dir.0,
+            NetworkMode::Testnet4,
+            &chain,
+            1,
+            harness::unreachable_escrow(),
+        );
         harness::fund_node_wallet(&node, &chain, 200_000);
         node.sync_buyer_wallet().unwrap();
         let secret = secret_from_label("seller-fee-head");
-        let head = SeedDocument::sign(4, vec![onion('a')], DirectoryTerms::standard(xonly(&secret)), None, &secret).unwrap();
+        let head = SeedDocument::sign(
+            4,
+            vec![onion('a')],
+            DirectoryTerms::standard(xonly(&secret)),
+            None,
+            &secret,
+        )
+        .unwrap();
         let sequence = head.sequence;
         {
-            let mut replica = node.seed_replica.lock().unwrap_or_else(|err| err.into_inner());
-            replica.accept_document(&head.encode().unwrap(), &xonly(&secret)).unwrap();
+            let mut replica = node
+                .seed_replica
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            replica
+                .accept_document(&head.encode().unwrap(), &xonly(&secret))
+                .unwrap();
         }
         node.publish_admission().unwrap();
-        assert!(chain.broadcasts().is_empty(), "a node that has not chosen to sell pays no fee");
+        assert!(
+            chain.broadcasts().is_empty(),
+            "a node that has not chosen to sell pays no fee"
+        );
         node.set_role(crate::store_profile::Role::Seller).unwrap();
         node.publish_admission().unwrap();
-        assert!(node.seed_replica.lock().unwrap().read_outbox("admission").is_none(), "the admission waits for fee_confs");
+        assert!(
+            node.seed_replica
+                .lock()
+                .unwrap()
+                .read_outbox("admission")
+                .is_none(),
+            "the admission waits for fee_confs"
+        );
         assert_eq!(chain.broadcasts().len(), 1);
         let tx = chain.broadcasts()[0].clone();
-        let address = crate::admission::store_fee_address(&xonly(&secret), node.own_store.as_bytes(), NetworkMode::Testnet4.bitcoin()).unwrap();
-        assert!(tx.output.iter().any(|output| output.script_pubkey == address.script_pubkey() && output.value.to_sat() >= FEE_SATS));
-        assert!(!tx.output.iter().any(|output| output.script_pubkey.is_op_return()), "the store's fee address names it; no OP_RETURN");
+        let address = crate::admission::store_fee_address(
+            &xonly(&secret),
+            node.own_store.as_bytes(),
+            NetworkMode::Testnet4.bitcoin(),
+        )
+        .unwrap();
+        assert!(tx
+            .output
+            .iter()
+            .any(|output| output.script_pubkey == address.script_pubkey()
+                && output.value.to_sat() >= FEE_SATS));
+        assert!(
+            !tx.output
+                .iter()
+                .any(|output| output.script_pubkey.is_op_return()),
+            "the store's fee address names it; no OP_RETURN"
+        );
         node.publish_admission().unwrap();
-        assert_eq!(chain.broadcasts().len(), 1, "a fee in the mempool is not paid again");
+        assert_eq!(
+            chain.broadcasts().len(),
+            1,
+            "a fee in the mempool is not paid again"
+        );
         chain.mine();
         node.publish_admission().unwrap();
-        let bytes = node.seed_replica.lock().unwrap().read_outbox("admission").expect("the admission is queued");
+        let bytes = node
+            .seed_replica
+            .lock()
+            .unwrap()
+            .read_outbox("admission")
+            .expect("the admission is queued");
         let admission = Admission::decode(&bytes).unwrap();
         assert_eq!(admission.store_id, *node.own_store.as_bytes());
-        assert!(crate::admission::fee_confirmed(&chain, NetworkMode::Testnet4, &head, &admission));
-        assert!(node.seed_replica.lock().unwrap().read_outbox("store").is_some());
-        assert_eq!(node.seed_replica.lock().unwrap().head().unwrap().sequence, sequence);
-        assert!(node.catalog().stores.iter().any(|store| store.id == node.own_store), "the own node still shows its store");
+        assert!(crate::admission::fee_confirmed(
+            &chain,
+            NetworkMode::Testnet4,
+            &head,
+            &admission
+        ));
+        assert!(node
+            .seed_replica
+            .lock()
+            .unwrap()
+            .read_outbox("store")
+            .is_some());
+        assert_eq!(
+            node.seed_replica.lock().unwrap().head().unwrap().sequence,
+            sequence
+        );
+        assert!(
+            node.catalog()
+                .stores
+                .iter()
+                .any(|store| store.id == node.own_store),
+            "the own node still shows its store"
+        );
         assert!(node.directory_sale_url(&node.own_store).is_none());
-        let demo = node.catalog().stores.iter().find(|store| crate::demo_secret(store).is_some()).unwrap().id;
+        let demo = node
+            .catalog()
+            .stores
+            .iter()
+            .find(|store| crate::demo_secret(store).is_some())
+            .unwrap()
+            .id;
         assert!(node.directory_sale_url(&demo).is_none());
     }
 
@@ -3233,23 +5046,41 @@ mod tests {
         let dir = TempDir::new();
         let mut local = crate::LocalConfig::headless();
         local.introductions = false;
-        let node = Node::open_local(&dir.0, crate::load_catalog(NetworkMode::Testnet4).unwrap(), crate::NodeConfig::offline(NetworkMode::Testnet4), local).unwrap();
+        let node = Node::open_local(
+            &dir.0,
+            crate::load_catalog(NetworkMode::Testnet4).unwrap(),
+            crate::NodeConfig::offline(NetworkMode::Testnet4),
+            local,
+        )
+        .unwrap();
         assert!(node.introduction_listings([7; 32]).is_err());
-        assert!(!node.data_dir.join("tor-client").exists(), "no Tor client was opened to dial one");
+        assert!(
+            !node.data_dir.join("tor-client").exists(),
+            "no Tor client was opened to dial one"
+        );
     }
 
-    fn shop(label: &str, name: &str) -> (bitcoin::secp256k1::SecretKey, openbazaar_protocol::Store) {
+    fn shop(
+        label: &str,
+        name: &str,
+    ) -> (bitcoin::secp256k1::SecretKey, openbazaar_protocol::Store) {
         let secret = secret_from_label(label);
         let store = openbazaar_protocol::Store::sign(
             name,
             "Maine",
-            openbazaar_protocol::DirectPay { bolt12_offer: String::new(), silent_payment_code: String::new() },
+            openbazaar_protocol::DirectPay {
+                bolt12_offer: String::new(),
+                silent_payment_code: String::new(),
+            },
             openbazaar_protocol::ContentRating::General,
             openbazaar_protocol::StoreDetails {
                 mailbox_key: [4u8; 32],
                 onion: format!("{}.onion", "d".repeat(56)),
                 moderators: vec![],
-                profile: openbazaar_protocol::StoreProfile { created_on: 20261123, ..openbazaar_protocol::StoreProfile::default() },
+                profile: openbazaar_protocol::StoreProfile {
+                    created_on: 20261123,
+                    ..openbazaar_protocol::StoreProfile::default()
+                },
                 accepts_xmr: false,
                 accepts_lightning: false,
                 accepts_zec: false,
@@ -3260,10 +5091,29 @@ mod tests {
         (secret, store)
     }
 
-    fn goods(store: &openbazaar_protocol::Store, secret: &bitcoin::secp256k1::SecretKey, title: &str, price: u64) -> Listing {
+    fn goods(
+        store: &openbazaar_protocol::Store,
+        secret: &bitcoin::secp256k1::SecretKey,
+        title: &str,
+        price: u64,
+    ) -> Listing {
         Listing::sign(
-            store.id, title, "Home", price, "Maine", "A small spoon.", store.name.clone(), 3, 20261123, false, ListingKind::Digital, "", 0, 0,
-            ContentLabel::GENERAL, secret,
+            store.id,
+            title,
+            "Home",
+            price,
+            "Maine",
+            "A small spoon.",
+            store.name.clone(),
+            3,
+            20261123,
+            false,
+            ListingKind::Digital,
+            "",
+            0,
+            0,
+            ContentLabel::GENERAL,
+            secret,
         )
         .unwrap()
     }
@@ -3274,33 +5124,66 @@ mod tests {
         let dir_key = xonly(&dir_secret);
         let (_, store) = shop("snapshot-shop", "Cedar Workshop");
         let (_, hidden) = shop("snapshot-hidden", "Hidden Workshop");
-        let head = SeedDocument::sign(4, vec![onion('a')], DirectoryTerms::standard(dir_key), None, &dir_secret).unwrap();
-        let snapshot = AdmissionIndex::sign(1, 20261123, 4, vec![*store.id.as_bytes()], &dir_secret).unwrap();
+        let head = SeedDocument::sign(
+            4,
+            vec![onion('a')],
+            DirectoryTerms::standard(dir_key),
+            None,
+            &dir_secret,
+        )
+        .unwrap();
+        let snapshot =
+            AdmissionIndex::sign(1, 20261123, 4, vec![*store.id.as_bytes()], &dir_secret).unwrap();
         let intro_dir = TempDir::new();
         let mut intro = Replica::open(&intro_dir.0).unwrap();
-        intro.accept_document(&head.encode().unwrap(), &dir_key).unwrap();
+        intro
+            .accept_document(&head.encode().unwrap(), &dir_key)
+            .unwrap();
         intro.accept_store(&store.encode().unwrap()).unwrap();
         intro.accept_store(&hidden.encode().unwrap()).unwrap();
-        intro.accept_admission_index(&snapshot.encode().unwrap(), &dir_key).unwrap();
+        intro
+            .accept_admission_index(&snapshot.encode().unwrap(), &dir_key)
+            .unwrap();
         let mut forged = snapshot.encode().unwrap();
         let last = forged.len() - 1;
         forged[last] ^= 0xff;
-        assert!(intro.accept_admission_index(&forged, &dir_key).is_err(), "a bad snapshot signature is dropped");
+        assert!(
+            intro.accept_admission_index(&forged, &dir_key).is_err(),
+            "a bad snapshot signature is dropped"
+        );
 
         let peer_dir = TempDir::new();
         let mut peer = Replica::open(&peer_dir.0).unwrap();
         peer.pull(&[&intro], &dir_key, [0u8; 32]).unwrap();
-        assert!(peer.stores.contains_key(store.id.as_bytes()), "the snapshot's store is fetched");
+        assert!(
+            peer.stores.contains_key(store.id.as_bytes()),
+            "the snapshot's store is fetched"
+        );
         assert!(!peer.followed.contains(store.id.as_bytes()));
-        assert!(!peer.stores.contains_key(hidden.id.as_bytes()), "a store the snapshot does not name is not fetched");
+        assert!(
+            !peer.stores.contains_key(hidden.id.as_bytes()),
+            "a store the snapshot does not name is not fetched"
+        );
         let refuse = |_: &Admission| false;
         let allow = |_: &Admission| true;
         assert!(peer.show_store(store.id.as_bytes(), &refuse));
 
-        let admission = Admission::sign(*store.id.as_bytes(), [7u8; 32], 0, 50, &secret_from_label("snapshot-shop")).unwrap();
-        intro.accept_admission(&admission.encode().unwrap()).unwrap();
+        let admission = Admission::sign(
+            *store.id.as_bytes(),
+            [7u8; 32],
+            0,
+            50,
+            &secret_from_label("snapshot-shop"),
+        )
+        .unwrap();
+        intro
+            .accept_admission(&admission.encode().unwrap())
+            .unwrap();
         peer.pull(&[&intro], &dir_key, [0u8; 32]).unwrap();
-        assert!(!peer.show_store(store.id.as_bytes(), &refuse), "a failed fee check drops the store the snapshot named");
+        assert!(
+            !peer.show_store(store.id.as_bytes(), &refuse),
+            "a failed fee check drops the store the snapshot named"
+        );
         assert!(peer.show_store(store.id.as_bytes(), &allow));
     }
 
@@ -3316,30 +5199,63 @@ mod tests {
         intro.accept_store(&store.encode().unwrap()).unwrap();
         intro.accept_listing(&kept.encode().unwrap()).unwrap();
         intro.accept_listing(&dropped.encode().unwrap()).unwrap();
-        let mismatch = CatalogIndex::sign(1, 20261123, [9u8; 32], vec![kept_hash], &secret).unwrap();
-        intro.accept_catalog_index(&mismatch.encode().unwrap()).unwrap();
+        let mismatch =
+            CatalogIndex::sign(1, 20261123, [9u8; 32], vec![kept_hash], &secret).unwrap();
+        intro
+            .accept_catalog_index(&mismatch.encode().unwrap())
+            .unwrap();
         let loose_dir = TempDir::new();
         let mut loose = Replica::open(&loose_dir.0).unwrap();
         loose.follow(*store.id.as_bytes()).unwrap();
         loose.pull(&[&intro], &[0u8; 32], [0u8; 32]).unwrap();
-        assert_eq!(loose.listings.len(), 2, "an index for a different record does not drop listings");
+        assert_eq!(
+            loose.listings.len(),
+            2,
+            "an index for a different record does not drop listings"
+        );
 
         let matching = CatalogIndex::sign(2, 20261123, digest, vec![kept_hash], &secret).unwrap();
-        intro.accept_catalog_index(&matching.encode().unwrap()).unwrap();
+        intro
+            .accept_catalog_index(&matching.encode().unwrap())
+            .unwrap();
         let mut bad = matching.encode().unwrap();
         let last = bad.len() - 1;
         bad[last] ^= 0xff;
         assert!(intro.accept_catalog_index(&bad).is_err());
-        let older = CatalogIndex::sign(1, 20261123, digest, vec![kept_hash, *dropped.content_hash().unwrap().as_bytes()], &secret).unwrap();
-        intro.accept_catalog_index(&older.encode().unwrap()).unwrap();
-        assert_eq!(intro.catalog_indexes.get(store.id.as_bytes()).unwrap().sequence, 2);
+        let older = CatalogIndex::sign(
+            1,
+            20261123,
+            digest,
+            vec![kept_hash, *dropped.content_hash().unwrap().as_bytes()],
+            &secret,
+        )
+        .unwrap();
+        intro
+            .accept_catalog_index(&older.encode().unwrap())
+            .unwrap();
+        assert_eq!(
+            intro
+                .catalog_indexes
+                .get(store.id.as_bytes())
+                .unwrap()
+                .sequence,
+            2
+        );
 
         let peer_dir = TempDir::new();
         let mut peer = Replica::open(&peer_dir.0).unwrap();
         peer.follow(*store.id.as_bytes()).unwrap();
         peer.pull(&[&intro], &[0u8; 32], [0u8; 32]).unwrap();
-        peer.keep_listings(store.id.as_bytes(), &[kept.encode().unwrap(), dropped.encode().unwrap()]).unwrap();
-        let titles: Vec<_> = peer.listings.values().map(|listing| listing.title.clone()).collect();
+        peer.keep_listings(
+            store.id.as_bytes(),
+            &[kept.encode().unwrap(), dropped.encode().unwrap()],
+        )
+        .unwrap();
+        let titles: Vec<_> = peer
+            .listings
+            .values()
+            .map(|listing| listing.title.clone())
+            .collect();
         assert_eq!(titles, vec!["Cedar spoon".to_string()]);
     }
 
@@ -3350,32 +5266,76 @@ mod tests {
 
         let dir = TempDir::new();
         let chain = harness::MockChain::new();
-        let node = harness::open_node(&dir.0, NetworkMode::Testnet4, &chain, 1, harness::unreachable_escrow());
+        let node = harness::open_node(
+            &dir.0,
+            NetworkMode::Testnet4,
+            &chain,
+            1,
+            harness::unreachable_escrow(),
+        );
         let body = r#"{"title":"Cedar spoon","category":"Home","shipFrom":"Maine","description":"A small cedar spoon.","priceSats":2400,"stock":3}"#;
         let (status, value) = harness::request(&node, "POST", "/listings", body);
         assert!(status.contains("200"), "{status} {value}");
-        let bytes = node.seed_replica.lock().unwrap().read_outbox("catalog-index").expect("the catalog index is queued");
+        let bytes = node
+            .seed_replica
+            .lock()
+            .unwrap()
+            .read_outbox("catalog-index")
+            .expect("the catalog index is queued");
         let index = CatalogIndex::decode(&bytes).unwrap();
         index.verify().unwrap();
-        assert_eq!((index.store_id, index.sequence), (*node.own_store.as_bytes(), 1));
-        assert_eq!(index.record_digest, node.own_record().unwrap().record_digest().unwrap());
-        let hash = node.catalog().listings.iter().find(|listing| listing.title == "Cedar spoon").unwrap().content_hash().unwrap();
+        assert_eq!(
+            (index.store_id, index.sequence),
+            (*node.own_store.as_bytes(), 1)
+        );
+        assert_eq!(
+            index.record_digest,
+            node.own_record().unwrap().record_digest().unwrap()
+        );
+        let hash = node
+            .catalog()
+            .listings
+            .iter()
+            .find(|listing| listing.title == "Cedar spoon")
+            .unwrap()
+            .content_hash()
+            .unwrap();
         assert!(index.listings.contains(hash.as_bytes()));
 
         let dir_secret = secret_from_label("listed-directory");
         let dir_key = xonly(&dir_secret);
         let (_, store) = shop("listed-shop", "Cedar Workshop");
-        let head = SeedDocument::sign(4, vec![onion('a')], DirectoryTerms::standard(dir_key), None, &dir_secret).unwrap();
-        let snapshot = AdmissionIndex::sign(1, 20261123, 4, vec![*store.id.as_bytes()], &dir_secret).unwrap();
+        let head = SeedDocument::sign(
+            4,
+            vec![onion('a')],
+            DirectoryTerms::standard(dir_key),
+            None,
+            &dir_secret,
+        )
+        .unwrap();
+        let snapshot =
+            AdmissionIndex::sign(1, 20261123, 4, vec![*store.id.as_bytes()], &dir_secret).unwrap();
         {
             let mut replica = node.seed_replica.lock().unwrap();
-            replica.accept_document(&head.encode().unwrap(), &dir_key).unwrap();
+            replica
+                .accept_document(&head.encode().unwrap(), &dir_key)
+                .unwrap();
             replica.accept_store(&store.encode().unwrap()).unwrap();
-            replica.accept_admission_index(&snapshot.encode().unwrap(), &dir_key).unwrap();
+            replica
+                .accept_admission_index(&snapshot.encode().unwrap(), &dir_key)
+                .unwrap();
         }
         let value = node.directory_value();
-        let row = value["stores"].as_array().unwrap().iter().find(|row| row["name"] == "Cedar Workshop").unwrap();
-        assert_eq!((row["admitted"].as_bool(), row["added"].as_bool()), (Some(true), Some(false)));
+        let row = value["stores"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "Cedar Workshop")
+            .unwrap();
+        assert_eq!(
+            (row["admitted"].as_bool(), row["added"].as_bool()),
+            (Some(true), Some(false))
+        );
     }
 
     #[test]
@@ -3385,18 +5345,30 @@ mod tests {
 
         let dir = TempDir::new();
         let chain = harness::MockChain::new();
-        let node = harness::open_node(&dir.0, NetworkMode::Testnet4, &chain, 1, harness::unreachable_escrow());
+        let node = harness::open_node(
+            &dir.0,
+            NetworkMode::Testnet4,
+            &chain,
+            1,
+            harness::unreachable_escrow(),
+        );
         let secret = secret_from_label("browse-admitted");
         let store = openbazaar_protocol::Store::sign(
             "Cedar Workshop",
             "Maine",
-            openbazaar_protocol::DirectPay { bolt12_offer: String::new(), silent_payment_code: String::new() },
+            openbazaar_protocol::DirectPay {
+                bolt12_offer: String::new(),
+                silent_payment_code: String::new(),
+            },
             openbazaar_protocol::ContentRating::General,
             openbazaar_protocol::StoreDetails {
                 mailbox_key: [4u8; 32],
                 onion: String::new(),
                 moderators: vec![],
-                profile: openbazaar_protocol::StoreProfile { created_on: 20261123, ..openbazaar_protocol::StoreProfile::default() },
+                profile: openbazaar_protocol::StoreProfile {
+                    created_on: 20261123,
+                    ..openbazaar_protocol::StoreProfile::default()
+                },
                 accepts_xmr: false,
                 accepts_lightning: false,
                 accepts_zec: false,
@@ -3411,23 +5383,55 @@ mod tests {
         bad[flip] ^= 0xff;
         let dir_secret = secret_from_label("browse-directory");
         let dir_key = xonly(&dir_secret);
-        let head = SeedDocument::sign(4, vec![onion('a')], DirectoryTerms::standard(dir_key), None, &dir_secret).unwrap();
-        let snapshot = AdmissionIndex::sign(1, 20261123, 4, vec![*store.id.as_bytes()], &dir_secret).unwrap();
-        let index = CatalogIndex::sign(1, 20261123, store.record_digest().unwrap(), vec![*kept.content_hash().unwrap().as_bytes()], &secret).unwrap();
+        let head = SeedDocument::sign(
+            4,
+            vec![onion('a')],
+            DirectoryTerms::standard(dir_key),
+            None,
+            &dir_secret,
+        )
+        .unwrap();
+        let snapshot =
+            AdmissionIndex::sign(1, 20261123, 4, vec![*store.id.as_bytes()], &dir_secret).unwrap();
+        let index = CatalogIndex::sign(
+            1,
+            20261123,
+            store.record_digest().unwrap(),
+            vec![*kept.content_hash().unwrap().as_bytes()],
+            &secret,
+        )
+        .unwrap();
         {
-            let mut replica = node.seed_replica.lock().unwrap_or_else(|err| err.into_inner());
-            replica.accept_document(&head.encode().unwrap(), &dir_key).unwrap();
+            let mut replica = node
+                .seed_replica
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            replica
+                .accept_document(&head.encode().unwrap(), &dir_key)
+                .unwrap();
             replica.accept_store(&store.encode().unwrap()).unwrap();
             replica.accept_listing(&kept.encode().unwrap()).unwrap();
             replica.accept_listing(&dropped.encode().unwrap()).unwrap();
-            assert!(replica.accept_listing(&bad).is_err(), "a bad signature is dropped");
-            replica.accept_catalog_index(&index.encode().unwrap()).unwrap();
-            replica.accept_admission_index(&snapshot.encode().unwrap(), &dir_key).unwrap();
+            assert!(
+                replica.accept_listing(&bad).is_err(),
+                "a bad signature is dropped"
+            );
+            replica
+                .accept_catalog_index(&index.encode().unwrap())
+                .unwrap();
+            replica
+                .accept_admission_index(&snapshot.encode().unwrap(), &dir_key)
+                .unwrap();
         }
         let key = store.id.to_hex();
         let (status, page) = harness::request(&node, "GET", &format!("/stores/{key}"), "");
         assert!(status.contains("200"), "{status} {page}");
-        let titles: Vec<_> = page["listings"].as_array().unwrap().iter().map(|row| row["title"].as_str().unwrap().to_string()).collect();
+        let titles: Vec<_> = page["listings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["title"].as_str().unwrap().to_string())
+            .collect();
         assert_eq!(titles, vec!["Cedar spoon".to_string()]);
         assert_eq!(page["catalogIndex"].as_array().unwrap().len(), 1);
         let (status, catalog) = harness::request(&node, "GET", "/catalog", "");
@@ -3445,24 +5449,45 @@ mod tests {
     #[test]
     fn replica_admission_state_reads_head_next_sequence_and_admitted_stores() {
         let dir = TempDir::new();
-        assert!(replica_admission_state(&dir.0).is_err(), "empty dir has no head");
+        assert!(
+            replica_admission_state(&dir.0).is_err(),
+            "empty dir has no head"
+        );
         let dir_secret = secret_from_label("state-directory");
         let dir_key = xonly(&dir_secret);
-        let head = SeedDocument::sign(7, vec![onion('a')], DirectoryTerms::standard(dir_key), None, &dir_secret).unwrap();
+        let head = SeedDocument::sign(
+            7,
+            vec![onion('a')],
+            DirectoryTerms::standard(dir_key),
+            None,
+            &dir_secret,
+        )
+        .unwrap();
         let store_secret = secret_from_label("state-store");
         let store_id = xonly(&store_secret);
         let admission = Admission::sign(store_id, [9u8; 32], 0, 100, &store_secret).unwrap();
         let mut replica = Replica::open(&dir.0).unwrap();
-        replica.accept_document(&head.encode().unwrap(), &dir_key).unwrap();
-        replica.accept_admission(&admission.encode().unwrap()).unwrap();
+        replica
+            .accept_document(&head.encode().unwrap(), &dir_key)
+            .unwrap();
+        replica
+            .accept_admission(&admission.encode().unwrap())
+            .unwrap();
         assert_eq!(replica.admission_state().unwrap(), (7, 1, vec![store_id]));
 
         let snapshot = AdmissionIndex::sign(3, 20261123, 7, vec![store_id], &dir_secret).unwrap();
-        replica.accept_admission_index(&snapshot.encode().unwrap(), &dir_key).unwrap();
+        replica
+            .accept_admission_index(&snapshot.encode().unwrap(), &dir_key)
+            .unwrap();
         assert_eq!(replica.admission_state().unwrap(), (7, 4, vec![store_id]));
     }
 
-    fn pay_fee_tx(chain: &crate::harness::MockChain, script: bitcoin::ScriptBuf, sats: u64, input_vout: u32) -> bitcoin::Transaction {
+    fn pay_fee_tx(
+        chain: &crate::harness::MockChain,
+        script: bitcoin::ScriptBuf,
+        sats: u64,
+        input_vout: u32,
+    ) -> bitcoin::Transaction {
         use crate::chain::ChainSource;
         let tx = bitcoin::Transaction {
             version: bitcoin::transaction::Version::TWO,
@@ -3487,15 +5512,21 @@ mod tests {
 
     #[test]
     fn automatic_admission_verifies_fee_issues_monotonic_obax_and_rejects_invalid_or_underpaid() {
-        use bitcoin::hashes::Hash;
-        use openbazaar_protocol::{EPOCH_BLOCKS, FEE_SATS};
         use crate::admission::store_fee_address;
         use crate::harness::{self, MockChain, TempDir};
         use crate::network::NetworkMode;
+        use bitcoin::hashes::Hash;
+        use openbazaar_protocol::{EPOCH_BLOCKS, FEE_SATS};
 
         let dir = TempDir::new();
         let chain = MockChain::new();
-        let intro = harness::open_node(&dir.0, NetworkMode::Testnet4, &chain, 1, harness::unreachable_escrow());
+        let intro = harness::open_node(
+            &dir.0,
+            NetworkMode::Testnet4,
+            &chain,
+            1,
+            harness::unreachable_escrow(),
+        );
         let dir_secret = secret_from_label("auto-admit-dir");
         let dir_key = xonly(&dir_secret);
         let head = SeedDocument::sign(
@@ -3522,20 +5553,50 @@ mod tests {
         let addr_a = store_fee_address(&dir_key, &id_a, NetworkMode::Testnet4.bitcoin()).unwrap();
         let short_tx = pay_fee_tx(&chain, addr_a.script_pubkey(), FEE_SATS - 1, 1);
         chain.mine();
-        let short_admit = Admission::sign(id_a, short_tx.compute_txid().to_byte_array(), 0, chain.tip(), &seller_a_secret).unwrap();
-        intro.seed_replica.lock().unwrap().accept_admission(&short_admit.encode().unwrap()).unwrap();
+        let short_admit = Admission::sign(
+            id_a,
+            short_tx.compute_txid().to_byte_array(),
+            0,
+            chain.tip(),
+            &seller_a_secret,
+        )
+        .unwrap();
+        intro
+            .seed_replica
+            .lock()
+            .unwrap()
+            .accept_admission(&short_admit.encode().unwrap())
+            .unwrap();
         assert!(
-            intro.try_issue_admission_index_with(&dir_secret, &dir_key).unwrap().is_none(),
+            intro
+                .try_issue_admission_index_with(&dir_secret, &dir_key)
+                .unwrap()
+                .is_none(),
             "underpaid fee must not issue OBAX"
         );
 
         // 2. Unconfirmed full fee for seller B is rejected from OBAX until mined.
         let addr_b = store_fee_address(&dir_key, &id_b, NetworkMode::Testnet4.bitcoin()).unwrap();
         let tx_b = pay_fee_tx(&chain, addr_b.script_pubkey(), FEE_SATS, 2);
-        let unconf_admit = Admission::sign(id_b, tx_b.compute_txid().to_byte_array(), 0, chain.tip() + 1, &seller_b_secret).unwrap();
-        intro.seed_replica.lock().unwrap().accept_admission(&unconf_admit.encode().unwrap()).unwrap();
+        let unconf_admit = Admission::sign(
+            id_b,
+            tx_b.compute_txid().to_byte_array(),
+            0,
+            chain.tip() + 1,
+            &seller_b_secret,
+        )
+        .unwrap();
+        intro
+            .seed_replica
+            .lock()
+            .unwrap()
+            .accept_admission(&unconf_admit.encode().unwrap())
+            .unwrap();
         assert!(
-            intro.try_issue_admission_index_with(&dir_secret, &dir_key).unwrap().is_none(),
+            intro
+                .try_issue_admission_index_with(&dir_secret, &dir_key)
+                .unwrap()
+                .is_none(),
             "unconfirmed fee must not issue OBAX"
         );
 
@@ -3543,8 +5604,20 @@ mod tests {
         let tx_a = pay_fee_tx(&chain, addr_a.script_pubkey(), FEE_SATS, 3);
         chain.mine();
         let height_a = chain.tip();
-        let admit_a = Admission::sign(id_a, tx_a.compute_txid().to_byte_array(), 0, height_a, &seller_a_secret).unwrap();
-        intro.seed_replica.lock().unwrap().accept_admission(&admit_a.encode().unwrap()).unwrap();
+        let admit_a = Admission::sign(
+            id_a,
+            tx_a.compute_txid().to_byte_array(),
+            0,
+            height_a,
+            &seller_a_secret,
+        )
+        .unwrap();
+        intro
+            .seed_replica
+            .lock()
+            .unwrap()
+            .accept_admission(&admit_a.encode().unwrap())
+            .unwrap();
         let (seq1, bytes1) = intro
             .try_issue_admission_index_with(&dir_secret, &dir_key)
             .unwrap()
@@ -3560,7 +5633,10 @@ mod tests {
 
         // 4. Idempotent when nothing changed: no redundant seq bump.
         assert!(
-            intro.try_issue_admission_index_with(&dir_secret, &dir_key).unwrap().is_none(),
+            intro
+                .try_issue_admission_index_with(&dir_secret, &dir_key)
+                .unwrap()
+                .is_none(),
             "unchanged live set must not bump OBAX sequence"
         );
 
@@ -3575,8 +5651,20 @@ mod tests {
         let addr_c = store_fee_address(&dir_key, &id_c, NetworkMode::Testnet4.bitcoin()).unwrap();
         let tx_c = pay_fee_tx(&chain, addr_c.script_pubkey(), FEE_SATS, 4);
         chain.mine();
-        let admit_c = Admission::sign(id_c, tx_c.compute_txid().to_byte_array(), 0, chain.tip(), &seller_c_secret).unwrap();
-        intro.seed_replica.lock().unwrap().accept_admission(&admit_c.encode().unwrap()).unwrap();
+        let admit_c = Admission::sign(
+            id_c,
+            tx_c.compute_txid().to_byte_array(),
+            0,
+            chain.tip(),
+            &seller_c_secret,
+        )
+        .unwrap();
+        intro
+            .seed_replica
+            .lock()
+            .unwrap()
+            .accept_admission(&admit_c.encode().unwrap())
+            .unwrap();
         let (seq2, bytes2) = intro
             .try_issue_admission_index_with(&dir_secret, &dir_key)
             .unwrap()
@@ -3595,7 +5683,10 @@ mod tests {
             .expect("expired admissions update OBAX to seq 3");
         assert_eq!(seq3, 3);
         let snap3 = AdmissionIndex::decode(&bytes3).unwrap();
-        assert!(snap3.stores.is_empty(), "all expired stores removed from OBAX");
+        assert!(
+            snap3.stores.is_empty(),
+            "all expired stores removed from OBAX"
+        );
     }
 
     #[test]
@@ -3613,19 +5704,31 @@ mod tests {
         .unwrap();
         let dir_secret = secret_from_label("offline-chain-dir");
         let dir_key = xonly(&dir_secret);
-        let head = SeedDocument::sign(1, vec![onion('a')], DirectoryTerms::standard(dir_key), None, &dir_secret).unwrap();
+        let head = SeedDocument::sign(
+            1,
+            vec![onion('a')],
+            DirectoryTerms::standard(dir_key),
+            None,
+            &dir_secret,
+        )
+        .unwrap();
         let (seller_secret, store) = shop("offline-seller", "Oak Works");
         let id = *store.id.as_bytes();
         let admit = Admission::sign(id, [5u8; 32], 0, 100, &seller_secret).unwrap();
         let existing = AdmissionIndex::sign(2, 20261123, 1, vec![id], &dir_secret).unwrap();
         {
             let mut replica = node.seed_replica.lock().unwrap();
-            replica.accept_document(&head.encode().unwrap(), &dir_key).unwrap();
+            replica
+                .accept_document(&head.encode().unwrap(), &dir_key)
+                .unwrap();
             replica.accept_admission(&admit.encode().unwrap()).unwrap();
-            replica.accept_admission_index(&existing.encode().unwrap(), &dir_key).unwrap();
+            replica
+                .accept_admission_index(&existing.encode().unwrap(), &dir_key)
+                .unwrap();
         }
         assert!(
-            node.try_issue_admission_index_with(&dir_secret, &dir_key).is_err(),
+            node.try_issue_admission_index_with(&dir_secret, &dir_key)
+                .is_err(),
             "offline chain must return Err rather than wiping OBAX"
         );
         let replica = node.seed_replica.lock().unwrap();
@@ -3644,7 +5747,9 @@ mod tests {
         replica.accept_admission(&newer.encode().unwrap()).unwrap();
         replica.accept_admission(&older.encode().unwrap()).unwrap();
         assert_eq!(replica.admissions.get(&id).unwrap().height, 200);
-        replica.keep_admission_page(&older.encode().unwrap()).unwrap();
+        replica
+            .keep_admission_page(&older.encode().unwrap())
+            .unwrap();
         assert_eq!(replica.admissions.get(&id).unwrap().height, 200);
     }
 
@@ -3655,28 +5760,52 @@ mod tests {
 
         let dir = TempDir::new();
         let chain = MockChain::new();
-        let intro_a = harness::open_node(&dir.0, NetworkMode::Testnet4, &chain, 1, harness::unreachable_escrow());
+        let intro_a = harness::open_node(
+            &dir.0,
+            NetworkMode::Testnet4,
+            &chain,
+            1,
+            harness::unreachable_escrow(),
+        );
         let onion_a = tormail::onion_for_seed(&[1u8; 32]).to_string();
         let onion_b = tormail::onion_for_seed(&[2u8; 32]).to_string();
         let dir_secret = secret_from_label("self-filter-dir");
         let dir_key = xonly(&dir_secret);
-        let head = SeedDocument::sign(1, vec![onion_a.clone(), onion_b.clone()], DirectoryTerms::standard(dir_key), None, &dir_secret).unwrap();
-        intro_a.seed_replica.lock().unwrap().accept_document(&head.encode().unwrap(), &dir_key).unwrap();
-        intro_a.publish_onion(&tormail::OnionAddress::parse(&onion_a).unwrap()).unwrap();
-        let peers: Vec<String> = intro_a.pass_introductions(0).into_iter().map(|i| i.onion).collect();
+        let head = SeedDocument::sign(
+            1,
+            vec![onion_a.clone(), onion_b.clone()],
+            DirectoryTerms::standard(dir_key),
+            None,
+            &dir_secret,
+        )
+        .unwrap();
+        intro_a
+            .seed_replica
+            .lock()
+            .unwrap()
+            .accept_document(&head.encode().unwrap(), &dir_key)
+            .unwrap();
+        intro_a
+            .publish_onion(&tormail::OnionAddress::parse(&onion_a).unwrap())
+            .unwrap();
+        let peers: Vec<String> = intro_a
+            .pass_introductions(0)
+            .into_iter()
+            .map(|i| i.onion)
+            .collect();
         assert_eq!(peers, vec![onion_b]);
     }
 
     #[test]
     fn obax_propagates_from_intro_a_to_intro_b_and_moderator_via_socks5() {
-        use std::io::{Read, Write};
-        use std::net::TcpListener;
-        use std::sync::Arc;
-        use bitcoin::hashes::Hash;
-        use openbazaar_protocol::FEE_SATS;
         use crate::admission::store_fee_address;
         use crate::harness::{self, MockChain, TempDir};
         use crate::network::NetworkMode;
+        use bitcoin::hashes::Hash;
+        use openbazaar_protocol::FEE_SATS;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::Arc;
 
         let dir_secret = secret_from_label("socks5-prop-dir");
         let dir_key = xonly(&dir_secret);
@@ -3696,11 +5825,26 @@ mod tests {
         let intro_b_dir = TempDir::new();
         let mod_dir = TempDir::new();
 
-        let intro_a = harness::open_node(&intro_a_dir.0, NetworkMode::Testnet4, &chain, 1, harness::unreachable_escrow());
-        intro_a.seed_replica.lock().unwrap().accept_document(&head.encode().unwrap(), &dir_key).unwrap();
+        let intro_a = harness::open_node(
+            &intro_a_dir.0,
+            NetworkMode::Testnet4,
+            &chain,
+            1,
+            harness::unreachable_escrow(),
+        );
+        intro_a
+            .seed_replica
+            .lock()
+            .unwrap()
+            .accept_document(&head.encode().unwrap(), &dir_key)
+            .unwrap();
 
         let intro_b_replica = Arc::new(Mutex::new(Replica::open(&intro_b_dir.0).unwrap()));
-        intro_b_replica.lock().unwrap().accept_document(&head.encode().unwrap(), &dir_key).unwrap();
+        intro_b_replica
+            .lock()
+            .unwrap()
+            .accept_document(&head.encode().unwrap(), &dir_key)
+            .unwrap();
 
         // Start a local mock SOCKS5 proxy that speaks SOCKS5 + OBQR/OBSB directly to `intro_b_replica`.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -3719,39 +5863,83 @@ mod tests {
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                 // SOCKS5 greeting
                 let mut g = [0u8; 2];
-                if stream.read_exact(&mut g).is_err() { continue; }
+                if stream.read_exact(&mut g).is_err() {
+                    continue;
+                }
                 let mut methods = vec![0u8; g[1] as usize];
-                if stream.read_exact(&mut methods).is_err() { continue; }
+                if stream.read_exact(&mut methods).is_err() {
+                    continue;
+                }
                 // Choose username/password auth (method 2) to exercise IsolateSOCKSAuth path.
                 let _ = stream.write_all(&[5, 2]);
                 let mut u_hdr = [0u8; 2];
-                if stream.read_exact(&mut u_hdr).is_err() { continue; }
+                if stream.read_exact(&mut u_hdr).is_err() {
+                    continue;
+                }
                 let mut user = vec![0u8; u_hdr[1] as usize];
-                if stream.read_exact(&mut user).is_err() { continue; }
+                if stream.read_exact(&mut user).is_err() {
+                    continue;
+                }
                 let mut p_len = [0u8; 1];
-                if stream.read_exact(&mut p_len).is_err() { continue; }
+                if stream.read_exact(&mut p_len).is_err() {
+                    continue;
+                }
                 let mut pass = vec![0u8; p_len[0] as usize];
-                if stream.read_exact(&mut pass).is_err() { continue; }
+                if stream.read_exact(&mut pass).is_err() {
+                    continue;
+                }
                 let _ = stream.write_all(&[1, 0]);
                 // SOCKS5 CONNECT
                 let mut req = [0u8; 5];
-                if stream.read_exact(&mut req).is_err() { continue; }
+                if stream.read_exact(&mut req).is_err() {
+                    continue;
+                }
                 let mut host = vec![0u8; req[4] as usize];
-                if stream.read_exact(&mut host).is_err() { continue; }
+                if stream.read_exact(&mut host).is_err() {
+                    continue;
+                }
                 let mut port = [0u8; 2];
-                if stream.read_exact(&mut port).is_err() { continue; }
+                if stream.read_exact(&mut port).is_err() {
+                    continue;
+                }
                 let _ = stream.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 80]);
 
                 // Directory frame: OBQR or OBSB
                 let mut magic = [0u8; 4];
-                if stream.read_exact(&mut magic).is_err() { continue; }
+                if stream.read_exact(&mut magic).is_err() {
+                    continue;
+                }
                 let mut vh = [0u8; 2];
-                if stream.read_exact(&mut vh).is_err() { continue; }
+                if stream.read_exact(&mut vh).is_err() {
+                    continue;
+                }
                 let kind = vh[1];
                 if &magic == tormail::QUERY_MAGIC {
                     let mut id = [0u8; 32];
-                    if stream.read_exact(&mut id).is_err() { continue; }
-                    let reply = rep_srv.lock().unwrap().answer(kind, &id);
+                    if stream.read_exact(&mut id).is_err() {
+                        continue;
+                    }
+                    let request_body = if tormail::query_kind_has_body(kind) {
+                        let mut lb = [0u8; 4];
+                        if stream.read_exact(&mut lb).is_err() {
+                            continue;
+                        }
+                        let len = u32::from_le_bytes(lb) as usize;
+                        if len > tormail::MAX_QUERY_LEN {
+                            continue;
+                        }
+                        let mut body = vec![0u8; len];
+                        if len > 0 && stream.read_exact(&mut body).is_err() {
+                            continue;
+                        }
+                        body
+                    } else {
+                        Vec::new()
+                    };
+                    let reply = rep_srv
+                        .lock()
+                        .unwrap()
+                        .answer_with_body(kind, &id, &request_body);
                     match reply {
                         Some(body) => {
                             let _ = stream.write_all(&[0]);
@@ -3764,15 +5952,21 @@ mod tests {
                     }
                 } else if &magic == tormail::SUBMIT_MAGIC {
                     let mut lb = [0u8; 4];
-                    if stream.read_exact(&mut lb).is_err() { continue; }
+                    if stream.read_exact(&mut lb).is_err() {
+                        continue;
+                    }
                     let len = u32::from_le_bytes(lb) as usize;
                     let mut body = vec![0u8; len];
-                    if len > 0 && stream.read_exact(&mut body).is_err() { continue; }
+                    if len > 0 && stream.read_exact(&mut body).is_err() {
+                        continue;
+                    }
                     let mut rep = rep_srv.lock().unwrap();
                     let ok = match kind {
                         tormail::SUBMIT_STORE => rep.accept_store(&body).is_ok(),
                         tormail::SUBMIT_ADMISSION => rep.accept_admission(&body).is_ok(),
-                        tormail::SUBMIT_ADMISSION_INDEX => rep.accept_admission_index(&body, &dir_key).is_ok(),
+                        tormail::SUBMIT_ADMISSION_INDEX => {
+                            rep.accept_admission_index(&body, &dir_key).is_ok()
+                        }
                         _ => false,
                     };
                     let _ = stream.write_all(&[if ok { 0 } else { 1 }]);
@@ -3786,22 +5980,58 @@ mod tests {
         let addr = store_fee_address(&dir_key, &id, NetworkMode::Testnet4.bitcoin()).unwrap();
         let tx = pay_fee_tx(&chain, addr.script_pubkey(), FEE_SATS, 10);
         chain.mine();
-        let admit = Admission::sign(id, tx.compute_txid().to_byte_array(), 0, chain.tip(), &seller_secret).unwrap();
+        let admit = Admission::sign(
+            id,
+            tx.compute_txid().to_byte_array(),
+            0,
+            chain.tip(),
+            &seller_secret,
+        )
+        .unwrap();
 
         // Simulate vendor submitting store + admission through SOCKS5 proxy (no Arti tor-client created).
         let vendor_state = TempDir::new();
-        assert!(submit_record(&vendor_state.0, &onion_b, Some(&proxy_url), tormail::SUBMIT_STORE, &store.encode().unwrap()).unwrap());
-        assert!(submit_record(&vendor_state.0, &onion_b, Some(&proxy_url), tormail::SUBMIT_ADMISSION, &admit.encode().unwrap()).unwrap());
-        assert!(!vendor_state.0.join("state").exists(), "SOCKS5 path must not open Arti");
+        assert!(submit_record(
+            &vendor_state.0,
+            &onion_b,
+            Some(&proxy_url),
+            tormail::SUBMIT_STORE,
+            &store.encode().unwrap()
+        )
+        .unwrap());
+        assert!(submit_record(
+            &vendor_state.0,
+            &onion_b,
+            Some(&proxy_url),
+            tormail::SUBMIT_ADMISSION,
+            &admit.encode().unwrap()
+        )
+        .unwrap());
+        assert!(
+            !vendor_state.0.join("state").exists(),
+            "SOCKS5 path must not open Arti"
+        );
 
         // intro_a receives admission, auto-issues OBAX seq 1, and propagates to intro_b via SOCKS5.
-        intro_a.seed_replica.lock().unwrap().accept_admission(&admit.encode().unwrap()).unwrap();
+        intro_a
+            .seed_replica
+            .lock()
+            .unwrap()
+            .accept_admission(&admit.encode().unwrap())
+            .unwrap();
         let (seq, obax_bytes) = intro_a
             .try_issue_admission_index_with(&dir_secret, &dir_key)
             .unwrap()
             .expect("intro_a issues OBAX seq 1");
         assert_eq!(seq, 1);
-        assert!(submit_record(&intro_a_dir.0, &onion_b, Some(&proxy_url), tormail::SUBMIT_ADMISSION_INDEX, &obax_bytes).unwrap());
+        assert!(submit_record(
+            &intro_a_dir.0,
+            &onion_b,
+            Some(&proxy_url),
+            tormail::SUBMIT_ADMISSION_INDEX,
+            &obax_bytes
+        )
+        .unwrap());
 
         // Moderator pulls from intro_b via SOCKS5 and sees the seller admitted!
         let source_b = Introduction {
@@ -3812,8 +6042,14 @@ mod tests {
         let mut moderator = Replica::open(&mod_dir.0).unwrap();
         moderator.pull(&[&source_b], &dir_key, [0u8; 32]).unwrap();
         assert_eq!(moderator.admission_index_sequence(), 1);
-        assert!(moderator.snapshot_names(&id), "moderator received OBAX naming the seller");
-        assert!(moderator.stores.contains_key(&id), "moderator fetched the seller's store record");
+        assert!(
+            moderator.snapshot_names(&id),
+            "moderator received OBAX naming the seller"
+        );
+        assert!(
+            moderator.stores.contains_key(&id),
+            "moderator fetched the seller's store record"
+        );
 
         stop.store(true, Ordering::Relaxed);
         server.join().unwrap();
@@ -3825,24 +6061,52 @@ mod tests {
         let dir_key = xonly(&dir_secret);
         let (store_secret, store) = shop("snapshot-listings-shop", "Cedar Workshop");
         let listing = goods(&store, &store_secret, "Cedar bowl", 4_200);
-        let head = SeedDocument::sign(4, vec![onion('a')], DirectoryTerms::standard(dir_key), None, &dir_secret).unwrap();
-        let snapshot = AdmissionIndex::sign(1, 20261128, 4, vec![*store.id.as_bytes()], &dir_secret).unwrap();
+        let head = SeedDocument::sign(
+            4,
+            vec![onion('a')],
+            DirectoryTerms::standard(dir_key),
+            None,
+            &dir_secret,
+        )
+        .unwrap();
+        let snapshot =
+            AdmissionIndex::sign(1, 20261128, 4, vec![*store.id.as_bytes()], &dir_secret).unwrap();
 
         let intro_dir = TempDir::new();
         let mut intro = Replica::open(&intro_dir.0).unwrap();
-        intro.accept_document(&head.encode().unwrap(), &dir_key).unwrap();
+        intro
+            .accept_document(&head.encode().unwrap(), &dir_key)
+            .unwrap();
         intro.accept_store(&store.encode().unwrap()).unwrap();
         intro.accept_listing(&listing.encode().unwrap()).unwrap();
-        intro.accept_admission_index(&snapshot.encode().unwrap(), &dir_key).unwrap();
+        intro
+            .accept_admission_index(&snapshot.encode().unwrap(), &dir_key)
+            .unwrap();
 
         let peer_dir = TempDir::new();
         let mut peer = Replica::open(&peer_dir.0).unwrap();
         peer.pull(&[&intro], &dir_key, [0u8; 32]).unwrap();
-        assert!(peer.listing_wanted(store.id.as_bytes(), &[0u8; 32]), "snapshot-admitted store wants listings");
-        assert_eq!(peer.listings.len(), 1, "snapshot-admitted store listings are pulled from introduction");
+        assert!(
+            peer.listing_wanted(store.id.as_bytes(), &[0u8; 32]),
+            "snapshot-admitted store wants listings"
+        );
+        assert_eq!(
+            peer.listings.len(),
+            1,
+            "snapshot-admitted store listings are pulled from introduction"
+        );
 
-        let mut catalog = Catalog { stores: vec![], moderator: fixture_catalog().moderator, listings: vec![] };
-        peer.apply(&mut catalog, StoreId::from_bytes([1u8; 32]), |_| false, |_| false);
+        let mut catalog = Catalog {
+            stores: vec![],
+            moderator: fixture_catalog().moderator,
+            listings: vec![],
+        };
+        peer.apply(
+            &mut catalog,
+            StoreId::from_bytes([1u8; 32]),
+            |_| false,
+            |_| false,
+        );
         assert_eq!(catalog.stores.len(), 1);
         assert_eq!(catalog.listings.len(), 1);
         assert_eq!(catalog.listings[0].title, "Cedar bowl");
@@ -3858,14 +6122,32 @@ mod tests {
         let first_hash = *first.content_hash().unwrap().as_bytes();
         let second_hash = *second.content_hash().unwrap().as_bytes();
         let digest = store.record_digest().unwrap();
-        let index = CatalogIndex::sign(1, 20261219, digest, vec![first_hash, second_hash], &store_secret).unwrap();
-        let head = SeedDocument::sign(4, vec![onion('a')], DirectoryTerms::standard(dir_key), None, &dir_secret).unwrap();
+        let index = CatalogIndex::sign(
+            1,
+            20261219,
+            digest,
+            vec![first_hash, second_hash],
+            &store_secret,
+        )
+        .unwrap();
+        let head = SeedDocument::sign(
+            4,
+            vec![onion('a')],
+            DirectoryTerms::standard(dir_key),
+            None,
+            &dir_secret,
+        )
+        .unwrap();
 
         let intro_dir = TempDir::new();
         let mut intro = Replica::open(&intro_dir.0).unwrap();
-        intro.accept_document(&head.encode().unwrap(), &dir_key).unwrap();
+        intro
+            .accept_document(&head.encode().unwrap(), &dir_key)
+            .unwrap();
         intro.accept_store(&store.encode().unwrap()).unwrap();
-        intro.accept_catalog_index(&index.encode().unwrap()).unwrap();
+        intro
+            .accept_catalog_index(&index.encode().unwrap())
+            .unwrap();
         intro.accept_listing(&first.encode().unwrap()).unwrap();
         intro.accept_listing(&second.encode().unwrap()).unwrap();
 
@@ -3876,13 +6158,26 @@ mod tests {
         peer.accept_catalog_index(&index.encode().unwrap()).unwrap();
         peer.accept_listing(&first.encode().unwrap()).unwrap();
         assert!(peer.holds_listing(store.id.as_bytes()));
-        assert!(peer.listing_pull_needed(store.id.as_bytes()), "one listing must not skip the rest of the index");
-        assert_eq!(peer.missing_listing_hashes(store.id.as_bytes()), vec![second_hash]);
+        assert!(
+            peer.listing_pull_needed(store.id.as_bytes()),
+            "one listing must not skip the rest of the index"
+        );
+        assert_eq!(
+            peer.missing_listing_hashes(store.id.as_bytes()),
+            vec![second_hash]
+        );
 
         peer.pull(&[&intro], &dir_key, [0u8; 32]).unwrap();
         assert!(!peer.listing_pull_needed(store.id.as_bytes()));
-        let titles: BTreeSet<_> = peer.listings.values().map(|listing| listing.title.clone()).collect();
-        assert_eq!(titles, BTreeSet::from(["Cedar spoon".into(), "Maple spoon".into()]));
+        let titles: BTreeSet<_> = peer
+            .listings
+            .values()
+            .map(|listing| listing.title.clone())
+            .collect();
+        assert_eq!(
+            titles,
+            BTreeSet::from(["Cedar spoon".into(), "Maple spoon".into()])
+        );
     }
 
     #[test]
@@ -3893,45 +6188,96 @@ mod tests {
         let (store_secret, store) = shop("free-disc-shop", "Cedar Workshop");
         let listing = goods(&store, &store_secret, "Cedar spoon", 2_400);
         let hash = *listing.content_hash().unwrap().as_bytes();
-        let index = CatalogIndex::sign(1, 20261219, store.record_digest().unwrap(), vec![hash], &store_secret).unwrap();
+        let index = CatalogIndex::sign(
+            1,
+            20261219,
+            store.record_digest().unwrap(),
+            vec![hash],
+            &store_secret,
+        )
+        .unwrap();
 
         let intro_dir = TempDir::new();
         let mut intro = Replica::open(&intro_dir.0).unwrap();
         intro.accept_store(&store.encode().unwrap()).unwrap();
-        intro.accept_catalog_index(&index.encode().unwrap()).unwrap();
+        intro
+            .accept_catalog_index(&index.encode().unwrap())
+            .unwrap();
         intro.accept_listing(&listing.encode().unwrap()).unwrap();
-        assert!(!intro.discovery_inv().is_empty(), "introductions advertise unpaid stores in INV");
+        assert!(
+            !intro.discovery_inv().is_empty(),
+            "introductions advertise unpaid stores in INV"
+        );
 
         let buyer_dir = TempDir::new();
         let chain = harness::MockChain::new();
-        let buyer = harness::open_node(&buyer_dir.0, NetworkMode::Testnet4, &chain, 1, harness::unreachable_escrow());
+        let buyer = harness::open_node(
+            &buyer_dir.0,
+            NetworkMode::Testnet4,
+            &chain,
+            1,
+            harness::unreachable_escrow(),
+        );
         buyer.pull_directory(&[&intro]).unwrap();
 
         assert!(
-            buyer.discovery.lock().unwrap().get(store.id.as_bytes()).is_some(),
+            buyer
+                .discovery
+                .lock()
+                .unwrap()
+                .get(store.id.as_bytes())
+                .is_some(),
             "buyer discovery holds the unpaid store"
         );
         assert!(
-            buyer.catalog().stores.iter().any(|have| have.id == store.id),
+            buyer
+                .catalog()
+                .stores
+                .iter()
+                .any(|have| have.id == store.id),
             "refresh_market merges discovered store into the catalog"
         );
         assert!(
-            buyer.catalog().listings.iter().any(|have| have.title == "Cedar spoon"),
+            buyer
+                .catalog()
+                .listings
+                .iter()
+                .any(|have| have.title == "Cedar spoon"),
             "buyer sees the unpaid listing metadata"
         );
         assert!(
-            !buyer.seed_replica.lock().unwrap().followed.contains(store.id.as_bytes()),
+            !buyer
+                .seed_replica
+                .lock()
+                .unwrap()
+                .followed
+                .contains(store.id.as_bytes()),
             "discovery must not create a follow"
         );
         assert!(
-            !buyer.seed_replica.lock().unwrap().admissions.contains_key(store.id.as_bytes()),
+            !buyer
+                .seed_replica
+                .lock()
+                .unwrap()
+                .admissions
+                .contains_key(store.id.as_bytes()),
             "discovery must not create an admission"
         );
-        assert!(buyer.replicas().follows.is_empty(), "replicas.obv follows stay empty");
-        assert!(buyer.replicas().admitted.is_empty(), "replicas.obv admitted stays empty");
+        assert!(
+            buyer.replicas().follows.is_empty(),
+            "replicas.obv follows stay empty"
+        );
+        assert!(
+            buyer.replicas().admitted.is_empty(),
+            "replicas.obv admitted stays empty"
+        );
         let refuse = |_: &Admission| false;
         assert!(
-            !buyer.seed_replica.lock().unwrap().show_store(store.id.as_bytes(), &refuse),
+            !buyer
+                .seed_replica
+                .lock()
+                .unwrap()
+                .show_store(store.id.as_bytes(), &refuse),
             "show_store stays false so admitted_replica_urls does not widen"
         );
         assert!(
@@ -3949,16 +6295,38 @@ mod tests {
         let (store_secret, store) = shop("submit-disc-shop", "Maple Goods");
         let listing = goods(&store, &store_secret, "Maple bowl", 3_100);
         let hash = *listing.content_hash().unwrap().as_bytes();
-        let index = CatalogIndex::sign(1, 20261219, store.record_digest().unwrap(), vec![hash], &store_secret).unwrap();
+        let index = CatalogIndex::sign(
+            1,
+            20261219,
+            store.record_digest().unwrap(),
+            vec![hash],
+            &store_secret,
+        )
+        .unwrap();
 
         let dir = TempDir::new();
         let chain = harness::MockChain::new();
-        let node = harness::open_node(&dir.0, NetworkMode::Testnet4, &chain, 1, harness::unreachable_escrow());
+        let node = harness::open_node(
+            &dir.0,
+            NetworkMode::Testnet4,
+            &chain,
+            1,
+            harness::unreachable_escrow(),
+        );
         assert!(node.directory_submit(tormail::SUBMIT_STORE, &store.encode().unwrap()));
         assert!(node.directory_submit(tormail::SUBMIT_CATALOG_INDEX, &index.encode().unwrap()));
         assert!(node.directory_submit(tormail::SUBMIT_LISTING, &listing.encode().unwrap()));
-        assert!(node.discovery.lock().unwrap().get(store.id.as_bytes()).is_some());
-        assert!(node.catalog().listings.iter().any(|have| have.title == "Maple bowl"));
+        assert!(node
+            .discovery
+            .lock()
+            .unwrap()
+            .get(store.id.as_bytes())
+            .is_some());
+        assert!(node
+            .catalog()
+            .listings
+            .iter()
+            .any(|have| have.title == "Maple bowl"));
         assert!(node.admitted_replica_urls().is_empty());
     }
 }

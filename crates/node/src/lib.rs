@@ -25,9 +25,9 @@ mod buyer_orders;
 mod chain;
 mod chain_backend;
 mod chain_filters;
+mod checkout_terms;
 mod classifieds;
 mod classifieds_http;
-mod checkout_terms;
 mod coin_locks;
 mod coin_provenance;
 mod commerce_draft;
@@ -36,7 +36,8 @@ mod coupons;
 mod directory;
 mod directory_head;
 mod discovery;
-mod head_plan;
+mod discovery_journal;
+mod discovery_push;
 mod egress;
 mod escrow_bump;
 mod escrow_buyer;
@@ -54,6 +55,7 @@ mod escrow_store;
 mod escrow_tracking;
 mod escrow_vendor;
 mod fiat;
+mod head_plan;
 mod http;
 mod http_guard;
 mod http_parse;
@@ -69,7 +71,6 @@ mod lock_http;
 mod mail_drop;
 mod media;
 mod messages;
-mod return_case;
 mod moderator_http;
 mod moderator_identity;
 mod moderator_track;
@@ -92,6 +93,7 @@ mod remote;
 mod remote_orders;
 mod replicas;
 mod reputation;
+mod return_case;
 mod review_publish;
 mod reviews;
 mod reviews_http;
@@ -132,6 +134,10 @@ mod buyer_light_tests;
 #[cfg(test)]
 mod checkout_tests;
 #[cfg(test)]
+mod classifieds_tests;
+#[cfg(test)]
+mod discovery_phase2_tests;
+#[cfg(test)]
 mod fee_schedule_tests;
 #[cfg(test)]
 mod harness;
@@ -140,9 +146,9 @@ mod lock_receive_tests;
 #[cfg(test)]
 mod lock_tests;
 #[cfg(test)]
-mod multinode_durable_tests;
-#[cfg(test)]
 mod multinode_dropped_fee_tests;
+#[cfg(test)]
+mod multinode_durable_tests;
 #[cfg(test)]
 mod multinode_fee_tests;
 #[cfg(test)]
@@ -162,8 +168,6 @@ mod multinode_variant_tests;
 #[cfg(test)]
 mod offers_tests;
 #[cfg(test)]
-mod classifieds_tests;
-#[cfg(test)]
 mod own_store_tests;
 #[cfg(test)]
 mod pay_bump_tests;
@@ -174,13 +178,13 @@ mod record_magics_tests;
 #[cfg(test)]
 mod seller_store_tests;
 #[cfg(test)]
-mod wallet_send_tests;
-#[cfg(test)]
 mod stores_tests;
 #[cfg(test)]
 mod surface_tests;
 #[cfg(test)]
 mod vacation_tests;
+#[cfg(test)]
+mod wallet_send_tests;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -219,6 +223,10 @@ pub use chain_backend::ChainPlan;
 pub use chain_filters::{ChainStore, FilterChain, FilterConfig};
 pub use egress::Egress;
 pub use escrow_fixture::MODERATOR_FEE_SATS;
+pub use head_plan::{
+    describe_head, sign_admission_index, sign_head, AdmissionIndexPlan, HeadPlan, SignedHeads,
+    TermsChange,
+};
 pub use http::{http_response, serve_on};
 pub use lightning::LnFlags;
 pub use media::MAX_MEDIA;
@@ -226,18 +234,22 @@ pub use network::{resolve_vault_mode, NetworkMode, ServeOptions, VaultChoice};
 pub use onion_mail::{
     deliver_letter, letter_digest, poll_mailbox, PollMail, SendLetter, StoredLetter,
 };
-pub use head_plan::{describe_head, sign_admission_index, sign_head, AdmissionIndexPlan, HeadPlan, SignedHeads, TermsChange};
 pub use tor_socks::TorSocks;
 
 /// Fetch the directory head from `onions` into `data_dir`. Returns the
 /// sequence kept and one line per scheduled fee entry.
-pub fn pull_seed(data_dir: &std::path::Path, onions: &[String]) -> Result<(u64, Vec<String>), String> {
+pub fn pull_seed(
+    data_dir: &std::path::Path,
+    onions: &[String],
+) -> Result<(u64, Vec<String>), String> {
     directory::pull_onions(data_dir, onions)
 }
 
 /// Read `(head_sequence, next_snapshot_sequence, admitted_store_ids)` from the
 /// pulled directory replica in `data_dir`.
-pub fn replica_admission_state(data_dir: &std::path::Path) -> Result<(u64, u64, Vec<[u8; 32]>), String> {
+pub fn replica_admission_state(
+    data_dir: &std::path::Path,
+) -> Result<(u64, u64, Vec<[u8; 32]>), String> {
     directory::replica_admission_state(data_dir)
 }
 
@@ -397,6 +409,12 @@ pub struct Node {
     seed_replica: Mutex<directory::Replica>,
     /// Free-discovery metadata (unpaid stores/listings). Not follows, not admissions.
     discovery: Mutex<discovery::Discovery>,
+    /// Local catalog change journal for incremental catch-up (Phase 2).
+    discovery_journal: Mutex<discovery_journal::ChangeJournal>,
+    /// Persisted retry queue for immediate publish pushes (Phase 2).
+    discovery_push: Mutex<discovery_push::PushQueue>,
+    /// Opaque catch-up cursors persisted per peer (Phase 2).
+    discovery_cursors: Mutex<discovery_journal::PeerCursors>,
     /// What the last directory pass saw of this store's fee. Requests read it; they do not ask the chain.
     directory_fee: Mutex<Option<admission::FeeSeen>>,
     /// Optional directory operator key for automatic `OBAX` admission snapshot signing.
@@ -488,6 +506,10 @@ impl Node {
         catalog.stores.extend(own.record);
         let mut seed_replica = directory::Replica::open(&dir)?;
         let discovery = discovery::Discovery::open(&dir)?;
+        let discovery_root = dir.join("discovery");
+        let discovery_journal = discovery_journal::ChangeJournal::open(&discovery_root)?;
+        let discovery_push = discovery_push::PushQueue::open(&discovery_root)?;
+        let discovery_cursors = discovery_journal::PeerCursors::open(&discovery_root)?;
         eprintln!("ob-node: checking directory admissions");
         let live = admission::live_admissions(
             config.chain.as_ref(),
@@ -600,6 +622,9 @@ impl Node {
             advertised_onion: Mutex::new(None),
             seed_replica: Mutex::new(seed_replica),
             discovery: Mutex::new(discovery),
+            discovery_journal: Mutex::new(discovery_journal),
+            discovery_push: Mutex::new(discovery_push),
+            discovery_cursors: Mutex::new(discovery_cursors),
             directory_fee: Mutex::new(None),
             admission_signer: Mutex::new(None),
             admission_index_pushed: Mutex::new(BTreeMap::new()),
@@ -684,14 +709,21 @@ impl Node {
 
     /// `--fixed-rates`: price orders from these dollar figures for 1 BTC, 1 ZEC,
     /// and optionally 1 XMR instead of a rate server's. Refused on any network but testnet4.
-    pub fn set_fixed_rates(&self, btc_usd: u32, zec_usd: u32, xmr_usd: Option<u32>) -> Result<(), String> {
+    pub fn set_fixed_rates(
+        &self,
+        btc_usd: u32,
+        zec_usd: u32,
+        xmr_usd: Option<u32>,
+    ) -> Result<(), String> {
         if self.network != NetworkMode::Testnet4 {
             return Err("fixed rates are for testnet4 only".to_string());
         }
         *self.rates.fixed.lock().unwrap() = Some([("USD".to_string(), f64::from(btc_usd))].into());
         *self.zec.rate.fixed.lock().unwrap() =
             openbazaar_zec::amount::sats_per_zec(f64::from(zec_usd), f64::from(btc_usd));
-        self.xmr.rate.set_fixed(xmr_usd.map(|xmr| u64::from(xmr) * 100_000_000 / u64::from(btc_usd)));
+        self.xmr
+            .rate
+            .set_fixed(xmr_usd.map(|xmr| u64::from(xmr) * 100_000_000 / u64::from(btc_usd)));
         Ok(())
     }
 

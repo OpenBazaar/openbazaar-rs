@@ -6,14 +6,18 @@ use futures::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use futures::Stream;
 use futures::StreamExt;
 use tor_cell::relaycell::msg::{Connected, End, EndReason};
-use tor_hsservice::{handle_rend_requests, HsNickname, OnionServiceConfig, RendRequest, RunningOnionService, StreamRequest};
+use tor_hsservice::{
+    handle_rend_requests, HsNickname, OnionServiceConfig, RendRequest, RunningOnionService,
+    StreamRequest,
+};
 use tor_proto::stream::IncomingStreamRequest;
 use tor_rtcompat::Runtime;
 
 use crate::mailbox::Mailbox;
 use crate::onion::{OnionAddress, ORDER_PORT};
 use crate::transport::{
-    read_exact, read_letter, read_query_after_magic, read_submit_after_magic, write_query_reply, QUERY_MAGIC, SUBMIT_MAGIC, STORED_ACK,
+    read_exact, read_letter, read_query_after_magic, read_query_body, read_submit_after_magic,
+    write_query_reply, QUERY_MAGIC, STORED_ACK, SUBMIT_MAGIC,
 };
 use crate::Error;
 use crate::LetterId;
@@ -67,7 +71,10 @@ impl OnionListener {
     /// A public shop request on that port is not a letter. The store secret
     /// is not used here.
     pub async fn accept_letter(&mut self, mailbox: &Mailbox) -> Result<LetterId, Error> {
-        match self.accept_next(mailbox, None, |_, _| None, |_, _| false).await? {
+        match self
+            .accept_next(mailbox, None, |_, _, _| None, |_, _| false)
+            .await?
+        {
             Arrival::Letter(id) => Ok(id),
             Arrival::Shop => Err(Error::Listener("shop request with no sale gate")),
             Arrival::Query => Err(Error::Listener("directory query with no answer")),
@@ -76,8 +83,9 @@ impl OnionListener {
 
     /// Accept one stream. `shop` is the sale gate. An HTTP preface is relayed
     /// there and is not stored. `OBML` is a sealed letter. `OBQR` is a
-    /// directory query answered with `answer`. `OBSB` is a signed record;
-    /// `ingest` keeps it and the reply is one byte, 0 kept or 1 refused.
+    /// directory query answered with `answer` (`kind`, `id`, optional body).
+    /// `OBSB` is a signed record; `ingest` keeps it and the reply is one byte,
+    /// 0 kept or 1 refused.
     pub async fn accept_next<F, G>(
         &mut self,
         mailbox: &Mailbox,
@@ -86,7 +94,7 @@ impl OnionListener {
         ingest: G,
     ) -> Result<Arrival, Error>
     where
-        F: FnOnce(u8, [u8; 32]) -> Option<Vec<u8>>,
+        F: FnOnce(u8, [u8; 32], &[u8]) -> Option<Vec<u8>>,
         G: FnOnce(u8, &[u8]) -> bool,
     {
         let rend = self.requests.next().await.ok_or(Error::ListenerClosed)?;
@@ -137,7 +145,7 @@ pub async fn serve_request<F, G>(
     ingest: G,
 ) -> Result<Arrival, Error>
 where
-    F: FnOnce(u8, [u8; 32]) -> Option<Vec<u8>>,
+    F: FnOnce(u8, [u8; 32], &[u8]) -> Option<Vec<u8>>,
     G: FnOnce(u8, &[u8]) -> bool,
 {
     let request = incoming.0;
@@ -172,7 +180,12 @@ where
     }
     if preface == *QUERY_MAGIC {
         let (kind, id) = read_query_after_magic(&mut stream).await?;
-        write_query_reply(&mut stream, answer(kind, id).as_deref()).await?;
+        let body = if crate::transport::query_kind_has_body(kind) {
+            read_query_body(&mut stream).await?
+        } else {
+            Vec::new()
+        };
+        write_query_reply(&mut stream, answer(kind, id, &body).as_deref()).await?;
         stream.flush().await?;
         return Ok(Arrival::Query);
     }
@@ -244,7 +257,10 @@ fn http_request_complete(bytes: &[u8]) -> bool {
             continue;
         };
         if name.eq_ignore_ascii_case(b"content-length") {
-            length = std::str::from_utf8(trim_ascii(value)).ok().and_then(|text| text.parse().ok()).unwrap_or(0);
+            length = std::str::from_utf8(trim_ascii(value))
+                .ok()
+                .and_then(|text| text.parse().ok())
+                .unwrap_or(0);
         }
     }
     bytes.len() >= end + 4 + length
@@ -256,8 +272,15 @@ fn split_once_byte(bytes: &[u8], needle: u8) -> Option<(&[u8], &[u8])> {
 }
 
 fn trim_ascii(bytes: &[u8]) -> &[u8] {
-    let start = bytes.iter().position(|byte| !byte.is_ascii_whitespace()).unwrap_or(bytes.len());
-    let end = bytes.iter().rposition(|byte| !byte.is_ascii_whitespace()).map(|index| index + 1).unwrap_or(start);
+    let start = bytes
+        .iter()
+        .position(|byte| !byte.is_ascii_whitespace())
+        .unwrap_or(bytes.len());
+    let end = bytes
+        .iter()
+        .rposition(|byte| !byte.is_ascii_whitespace())
+        .map(|index| index + 1)
+        .unwrap_or(start);
     &bytes[start..end]
 }
 
@@ -287,7 +310,11 @@ impl RunningMailbox {
     pub fn start(state_dir: &std::path::Path) -> Result<Self, Error> {
         let client = crate::client::open_client(state_dir)?;
         let listener = start_onion_listener(&client, ORDER_NICKNAME)?;
-        Ok(Self { listener, client, shop: None })
+        Ok(Self {
+            listener,
+            client,
+            shop: None,
+        })
     }
 
     /// Public shop requests on this onion are relayed to `gate`. The gate
@@ -304,12 +331,19 @@ impl RunningMailbox {
     }
 
     /// Read one sealed letter, relay one public shop request, or answer one directory query.
-    pub async fn accept_letter<F, G>(&mut self, mailbox: &Mailbox, answer: F, ingest: G) -> Result<Arrival, Error>
+    pub async fn accept_letter<F, G>(
+        &mut self,
+        mailbox: &Mailbox,
+        answer: F,
+        ingest: G,
+    ) -> Result<Arrival, Error>
     where
-        F: FnOnce(u8, [u8; 32]) -> Option<Vec<u8>>,
+        F: FnOnce(u8, [u8; 32], &[u8]) -> Option<Vec<u8>>,
         G: FnOnce(u8, &[u8]) -> bool,
     {
-        self.listener.accept_next(mailbox, self.shop, answer, ingest).await
+        self.listener
+            .accept_next(mailbox, self.shop, answer, ingest)
+            .await
     }
 
     /// See [`OnionListener::take_requests`].
@@ -326,7 +360,10 @@ impl RunningMailbox {
     /// Without it the descriptor is never published and clients hear that
     /// the onion service was not found.
     pub async fn bootstrap(&self) -> Result<(), Error> {
-        self.client.bootstrap().await.map_err(|err| Error::Arti(err.to_string()))
+        self.client
+            .bootstrap()
+            .await
+            .map_err(|err| Error::Arti(err.to_string()))
     }
 
     pub fn status_summary(&self) -> String {

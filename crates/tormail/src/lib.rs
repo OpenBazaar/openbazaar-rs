@@ -50,7 +50,10 @@ pub use forward::{
 };
 pub use guard::{ReplayGuard, SenderPins};
 pub use letter::{MessageId, Opened, SenderId, SenderKey};
-pub use listen::{is_shop_preface, serve_request, start_onion_listener, Arrival, Incoming, OnionListener, RunningMailbox};
+pub use listen::{
+    is_shop_preface, serve_request, start_onion_listener, Arrival, Incoming, OnionListener,
+    RunningMailbox,
+};
 pub use mailbox::{LetterId, Mailbox};
 pub use onion::{HsIdParseError, OnionAddress, ORDER_PORT};
 pub use order::{ListingHash, Order, OrderTerms, PaymentRail, TermsLine, NO_SERVICE};
@@ -61,11 +64,12 @@ pub use seal::{
     LETTER_BUCKETS, MAX_MESSAGE_LEN, MAX_REPLY_LEN, REPLY_BUCKETS,
 };
 pub use transport::{
-    ask_directory, submit_directory, ArtiOrderTransport, MemoryTransport, OrderTransport,
-    MAX_QUERY_LEN, QUERY_ADMISSION_INDEX, QUERY_ADMISSIONS, QUERY_CATALOG_INDEX, QUERY_DISCOVERY_INV,
-    QUERY_HEAD, QUERY_INBOX, QUERY_LISTINGS, QUERY_MAGIC, QUERY_SEED, QUERY_STORE, SUBMIT_ADMISSION,
-    SUBMIT_ADMISSION_INDEX, SUBMIT_CATALOG_INDEX, SUBMIT_DOCUMENT, SUBMIT_LISTING, SUBMIT_MAGIC,
-    SUBMIT_STORE,
+    ask_directory, ask_directory_with_body, query_kind_has_body, submit_directory,
+    ArtiOrderTransport, MemoryTransport, OrderTransport, MAX_QUERY_LEN, QUERY_ADMISSIONS,
+    QUERY_ADMISSION_INDEX, QUERY_CATALOG_INDEX, QUERY_DISCOVERY_INV, QUERY_GET_INDEX,
+    QUERY_GET_RECORDS, QUERY_HEAD, QUERY_INBOX, QUERY_JOURNAL_SINCE, QUERY_LISTINGS, QUERY_MAGIC,
+    QUERY_SEED, QUERY_STORE, SUBMIT_ADMISSION, SUBMIT_ADMISSION_INDEX, SUBMIT_CATALOG_INDEX,
+    SUBMIT_DOCUMENT, SUBMIT_LISTING, SUBMIT_MAGIC, SUBMIT_STORE,
 };
 
 pub use tor_hscrypto::pk::HsId;
