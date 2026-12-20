@@ -1543,9 +1543,11 @@ impl Node {
             | tormail::QUERY_CATALOG_INDEX
             | tormail::QUERY_ADMISSION_INDEX => from_replica,
             tormail::QUERY_DISCOVERY_INV => {
-                if from_replica.as_ref().is_some_and(|bytes| !bytes.is_empty()) {
-                    return from_replica;
-                }
+                // Always serve the free-discovery collection. Preferring the seed
+                // replica INV shadows mesh-replicated unpaid stores whenever the
+                // replica already holds this node's own store (true after boot),
+                // so multi-hop peers never see catalog rows that only live in
+                // `discovery/` (Seller → Replica A → Replica B → Buyer).
                 Some(self.discovery_inv_page_bytes(id))
             }
             _ => None,

@@ -441,3 +441,78 @@ fn pull_discovery_skips_leaseless_inv_and_still_refreshes_catalog() {
         "leaseless store must not be kept under require_pow"
     );
 }
+
+/// Regression: DISCOVERY_INV must advertise mesh discovery stores even when the
+/// seed replica already holds the node's own store (non-empty replica INV).
+#[test]
+fn discovery_inv_query_includes_mesh_stores_not_only_seed_replica() {
+    use openbazaar_protocol::CatalogIndex;
+
+    let data = TempDir::new();
+    let chain = harness::MockChain::new();
+    let mut local = LocalConfig::headless();
+    local.discovery_abuse = AbusePolicy::test();
+    let node = Node::open_local(
+        &data.0,
+        harness::test_catalog(NetworkMode::Testnet4),
+        NodeConfig {
+            network: NetworkMode::Testnet4,
+            confirmations: 1,
+            public_server: false,
+            chain: Box::new(chain.clone()),
+            escrow: harness::unreachable_escrow(),
+        },
+        local,
+    )
+    .unwrap();
+    harness::unlock(&node);
+
+    let (own_secret, own_store) = shop("phase4-inv-own", "My store");
+    // Seed the replica with the node's own store so replica INV is non-empty —
+    // the old handler preferred that INV and hid mesh discovery rows.
+    node.seed_replica
+        .lock()
+        .unwrap()
+        .accept_store(&own_store.encode().unwrap())
+        .unwrap();
+    assert!(
+        !node.seed_replica.lock().unwrap().discovery_inv().is_empty(),
+        "precondition: seed replica INV is non-empty"
+    );
+
+    let (secret, store) = shop("phase4-inv-mesh", "Cedar Mesh Shop");
+    let lease = PublishingLease::mint(
+        &secret,
+        TEST_DIFFICULTY,
+        TEST_EPOCH_SECS,
+        unix_now(),
+    )
+    .unwrap();
+    let listing = goods(&store, &secret, "Cedar spoon", 15_000);
+    let hash = *listing.content_hash().unwrap().as_bytes();
+    let index = CatalogIndex::sign(
+        1,
+        20261220,
+        store.record_digest().unwrap(),
+        vec![hash],
+        &secret,
+    )
+    .unwrap();
+    assert!(node.directory_submit(tormail::SUBMIT_POW_LEASE, &lease.encode().unwrap()));
+    assert!(node.directory_submit(tormail::SUBMIT_STORE, &store.encode().unwrap()));
+    assert!(node.directory_submit(tormail::SUBMIT_CATALOG_INDEX, &index.encode().unwrap()));
+    assert!(node.directory_submit(tormail::SUBMIT_LISTING, &listing.encode().unwrap()));
+
+    let inv = node
+        .directory_reply(tormail::QUERY_DISCOVERY_INV, &[0u8; 32], &[])
+        .expect("DISCOVERY_INV reply");
+    let entries = crate::discovery::parse_inv(&inv);
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.store_id == *store.id.as_bytes()),
+        "mesh discovery store must appear in DISCOVERY_INV, got {} entries",
+        entries.len()
+    );
+    let _ = own_secret;
+}
