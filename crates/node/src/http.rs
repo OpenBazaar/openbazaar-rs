@@ -246,6 +246,10 @@ fn route(node: &Node, request: &Request<'_>, client: Client, origin: Option<&str
             None => crate::xmr::catalog_response(node, origin),
         },
         ("GET", "/catalog") => crate::xmr::catalog_response(node, origin),
+        ("GET", "/catalog/revision") => {
+            let value = serde_json::json!({ "revision": node.catalog_revision() });
+            json_body("200 OK", &value, origin)
+        },
         (_, path) if path.starts_with("/xmr/") => crate::xmr::response(node, client, head, method, path, body, origin),
         (_, path) if path.starts_with("/zec/") => crate::zec::response(node, client, head, method, path, body, origin),
         (_, path) if path.starts_with("/ln/") => crate::lightning::response(node, client, head, method, path, body, origin),

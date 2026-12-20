@@ -180,17 +180,15 @@ test('4-node mesh discovers an unpaid store and completes a real BTC purchase', 
   await expect(buyerPage.getByRole('heading', { name: 'Followed stores' })).toBeVisible()
   await expect(buyerPage.getByText(STORE)).toHaveCount(0)
 
-  // Marketplace caches /catalog for minutes; reload so Products search sees the
-  // mesh-discovered listing that arrived after the first page load.
-  await buyerPage.goto(buyer.ui)
-  await expect(buyerPage.getByLabel('Search stores and listings', { exact: true })).toBeVisible({
-    timeout: 60_000
-  })
+  // Live /catalog/revision polling should surface the mesh-discovered listing
+  // without a manual page reload.
+  const uiSearchStarted = Date.now()
   await buyerPage.getByRole('button', { name: 'Products', exact: true }).click()
   await buyerPage.getByLabel('Search stores and listings', { exact: true }).fill(LISTING)
   await expect(buyerPage.getByRole('button', { name: `View ${LISTING}`, exact: true })).toBeVisible({
     timeout: 60_000
   })
+  report.buyerUiVisibleMs = Date.now() - uiSearchStarted
   await buyerPage.screenshot({ path: join(ARTIFACTS, '02-buyer-auto-discovery.png'), fullPage: true })
   expect(await followedUrls(buyer)).toEqual([])
 
@@ -210,6 +208,7 @@ test('4-node mesh discovers an unpaid store and completes a real BTC purchase', 
   const orderId = checkoutJson.orders?.[0]?.orderId as string
   expect(orderId).toBeTruthy()
   report.orderId = orderId
+  const checkoutStarted = Date.now()
 
   const payment = buyerPage.getByRole('region', { name: `Payment for ${STORE}` })
   // Order mail crosses Tor; seller must answer with terms.
@@ -233,6 +232,7 @@ test('4-node mesh discovers an unpaid store and completes a real BTC purchase', 
     .poll(async () => (await seller.api('GET', '/sales')).sales[0]?.status, { timeout: 180_000 })
     .toMatch(/paid/i)
   await expect(payment).toContainText(/Paid/, { timeout: 180_000 })
+  report.checkoutToPaidMs = Date.now() - checkoutStarted
 
   const sellerPage = await context.newPage()
   await sellerPage.goto(seller.ui)

@@ -1,6 +1,6 @@
 import { WalletPage } from "./WalletPage";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { afterShopPair, fetchCatalog, fetchLabelers, fetchRates, hasNodeHost, NodeOfflineError, type LabelerState, type BuyerOrder, type CurrencyCode, type ListingHeader, type RateTable, type ShopCatalog } from "../catalog";
+import { afterShopPair, fetchCatalog, fetchCatalogRevision, fetchLabelers, fetchRates, hasNodeHost, NodeOfflineError, type LabelerState, type BuyerOrder, type CurrencyCode, type ListingHeader, type RateTable, type ShopCatalog } from "../catalog";
 import { clearListingImages, fetchHostStore, fetchPublicCatalog, NOT_A_STORE, PAYMENT_NOTE, setDirectBrowse, setListingImages, STORE_KEY, storeBase, storeFromLocation } from "../directStore";
 import { hasLiveAndDemoListings, isDemoListing, isDemoStore, sortListingsLiveFirst } from "../demoStores";
 import { loadPublicMarket } from "../publicMarket";
@@ -412,6 +412,46 @@ export default function Marketplace() {
     }
   }
   useEffect(() => { void load(); document.title = "OpenBazaar"; }, []);
+  // Live catalog: poll a cheap revision fingerprint so mesh-discovered listings
+  // appear without a manual refresh (and without re-downloading /catalog every tick).
+  useEffect(() => {
+    if (!nodeAvailable || guest || loading) return;
+    let active = true;
+    let last = "";
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const visible = () => typeof document === "undefined" || document.visibilityState !== "hidden";
+    const tick = async (forceCatalog = false) => {
+      if (!active || !visible()) return;
+      try {
+        const revision = await fetchCatalogRevision();
+        if (!active) return;
+        if (!last) {
+          last = revision;
+        } else if (revision && revision !== last) {
+          last = revision;
+          forceCatalog = true;
+        }
+        if (forceCatalog) {
+          const next = await fetchCatalog();
+          if (active) setCatalog(next);
+        }
+      } catch { /* keep the last good snapshot while the node is briefly busy */ }
+      if (!active || !visible()) return;
+      timer = setTimeout(() => void tick(), 3_000);
+    };
+    const onVisible = () => {
+      clearTimeout(timer);
+      // Tab focus: re-check revision; only fetch /catalog when it changed.
+      void tick(false);
+    };
+    void tick(false);
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [nodeAvailable, guest, loading]);
   useEffect(() => { if (!nodeAvailable) return; let active = true; const pull = () => { void fetchRates().then(r => { if (active) setRates(r); }); }; pull(); const timer = setInterval(pull, 300000); return () => { active = false; clearInterval(timer); }; }, [nodeAvailable]);
   useEffect(() => { try { localStorage.setItem("ob-shop-saved", JSON.stringify(saved)); } catch {} }, [saved]);
   useEffect(() => { try { localStorage.setItem("ob-price-watched", JSON.stringify(watched)); } catch {} }, [watched]);
@@ -584,14 +624,15 @@ export default function Marketplace() {
     if (direct || publicMode) return;
     try {
       // A store the node dropped (unfollowed, or no longer admitted) is not in its shop, so it is not asked for.
-      if (!catalog?.stores.some(store => store.key === storeId)) {
-        const fresh = await fetchCatalog();
-        setCatalog(fresh);
-        if (!fresh.stores.some(store => store.key === storeId)) { setToast("That store is no longer in your shop. Follow it to see its goods."); return; }
+      let nextCatalog = catalog;
+      if (!nextCatalog?.stores.some(store => store.key === storeId)) {
+        nextCatalog = await fetchCatalog();
+        setCatalog(nextCatalog);
+        if (!nextCatalog.stores.some(store => store.key === storeId)) { setToast("That store is no longer in your shop. Follow it to see its goods."); return; }
       }
       const shop = await fetchStore(storeId);
       setOpenedShop({ id: storeId, listings: shop.listings });
-      setCatalog(await fetchCatalog());
+      // Avoid a second full /catalog round-trip when we already have a fresh snapshot.
     } catch (error) { setToast(error instanceof Error ? error.message : "This store could not be opened."); }
   }
   async function startSelling() { try { profile.update(await setRole("seller")); navigate("store"); } catch (e) { setToast(e instanceof Error ? e.message : "Your node could not open a store."); } }

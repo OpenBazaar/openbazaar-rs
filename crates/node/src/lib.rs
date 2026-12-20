@@ -439,6 +439,12 @@ pub struct Node {
     pub(crate) discovery_peers: Mutex<discovery_peers::PeerTable>,
     /// Shared Arti / SOCKS5 directory dialer, opened on first use (Phase 3).
     directory_transport: OnceLock<Arc<discovery_transport::DirectoryTransport>>,
+    /// Set when a seller publish or replica ingest should wake mesh/intro early.
+    discovery_nudge: AtomicBool,
+    /// Background PoW lease mint result (HTTP never blocks on grinding).
+    pending_pow_lease: Arc<Mutex<Option<openbazaar_protocol::PublishingLease>>>,
+    /// True while a background PoW mint thread is running (or finished pending apply).
+    pow_mint_inflight: Arc<AtomicBool>,
     /// What the last directory pass saw of this store's fee. Requests read it; they do not ask the chain.
     directory_fee: Mutex<Option<admission::FeeSeen>>,
     /// Optional directory operator key for automatic `OBAX` admission snapshot signing.
@@ -654,6 +660,9 @@ impl Node {
             discovery_cursors: Mutex::new(discovery_cursors),
             discovery_peers: Mutex::new(discovery_peers),
             directory_transport: OnceLock::new(),
+            discovery_nudge: AtomicBool::new(false),
+            pending_pow_lease: Arc::new(Mutex::new(None)),
+            pow_mint_inflight: Arc::new(AtomicBool::new(false)),
             directory_fee: Mutex::new(None),
             admission_signer: Mutex::new(None),
             admission_index_pushed: Mutex::new(BTreeMap::new()),
@@ -822,6 +831,13 @@ impl Node {
             if self.local.discovery_mesh.enabled {
                 scope.spawn(|| self.run_discovery_mesh(&stop));
             }
+            // Pre-mint the own PoW lease off the HTTP thread so first store /
+            // listing saves never stall the single-threaded request loop.
+            scope.spawn(|| {
+                if let Err(err) = self.ensure_own_publishing_lease_blocking() {
+                    eprintln!("ob-node: publishing lease pre-mint: {err}");
+                }
+            });
             if self
                 .onion_dir
                 .lock()

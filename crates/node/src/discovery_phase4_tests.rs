@@ -538,13 +538,15 @@ fn own_publishing_lease_is_reused_and_served_without_a_discovery_row() {
     .unwrap();
     harness::unlock(&node);
 
-    node.ensure_own_publishing_lease().unwrap();
+    // First mint may run on a background thread; wait until the outbox is written.
+    node.ensure_own_publishing_lease_blocking().unwrap();
     let first = node
         .seed_replica
         .lock()
         .unwrap()
         .read_outbox("pow-lease")
         .expect("first mint writes the outbox");
+    // Subsequent calls must reuse without reminting (and without blocking HTTP).
     node.ensure_own_publishing_lease().unwrap();
     let second = node
         .seed_replica
