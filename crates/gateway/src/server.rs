@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use crate::browse::HomeQuery;
 use crate::catalog::CatalogCache;
 use crate::deep_link::{deep_link_listing, deep_link_store};
 use crate::html::{render_home, render_listing, render_not_found, render_store};
@@ -15,7 +16,7 @@ use crate::slug::listing_slug;
 use crate::verify::to_hex;
 
 const MAX_HEAD: usize = 16 * 1024;
-const SECURITY: &str = "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n";
+const SECURITY: &str = "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'\r\n";
 
 /// Serve until `stop` is set (or forever when `stop` is never set).
 pub fn serve(cache: CatalogCache, stop: Option<Arc<AtomicBool>>) -> std::io::Result<()> {
@@ -65,14 +66,21 @@ fn handle_client(mut stream: TcpStream, cache: &CatalogCache) -> std::io::Result
     let request_line = head.lines().next().unwrap_or("");
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("");
-    let path = parts.next().unwrap_or("/");
-    let path = path.split('?').next().unwrap_or(path);
-    let response = route(method, path, cache);
+    let target = parts.next().unwrap_or("/");
+    let (path, query) = split_target(target);
+    let response = route(method, path, query, cache);
     stream.write_all(&response)?;
     Ok(())
 }
 
-fn route(method: &str, path: &str, cache: &CatalogCache) -> Vec<u8> {
+fn split_target(target: &str) -> (&str, &str) {
+    match target.split_once('?') {
+        Some((path, query)) => (path, query),
+        None => (target, ""),
+    }
+}
+
+fn route(method: &str, path: &str, query: &str, cache: &CatalogCache) -> Vec<u8> {
     if method == "OPTIONS" {
         return response("204 No Content", "text/plain", b"", true);
     }
@@ -83,7 +91,13 @@ fn route(method: &str, path: &str, cache: &CatalogCache) -> Vec<u8> {
     match path {
         "/" | "/index.html" => {
             let stores = cache.stores();
-            html_response(&render_home(&origin, &stores))
+            let home = HomeQuery::parse(query);
+            html_response(&render_home(
+                &origin,
+                &stores,
+                &home,
+                &cache.config().network,
+            ))
         }
         "/health" | "/api/health" => json_ok(&json!({ "ok": true, "stores": cache.stores().len() })),
         "/api/stores" => {
@@ -279,18 +293,80 @@ mod tests {
             public_origin: "https://shop.openbazaar.org".into(),
             refresh: Duration::from_secs(3600),
             listen: "127.0.0.1:0".into(),
+            network: "mainnet".into(),
         });
         cache.replace(vec![verified]);
 
-        let html = String::from_utf8(route("GET", &format!("/store/{id}"), &cache)).unwrap();
+        let html = String::from_utf8(route("GET", &format!("/store/{id}"), "", &cache)).unwrap();
         assert!(html.contains("200 OK"));
         assert!(html.contains(&store.name));
         assert!(html.contains("og:title"));
         assert!(html.contains("openbazaar://store/"));
 
-        let api = String::from_utf8(route("GET", &format!("/api/store/{id}"), &cache)).unwrap();
+        let api = String::from_utf8(route("GET", &format!("/api/store/{id}"), "", &cache)).unwrap();
         assert!(api.contains("200 OK"));
         assert!(api.contains(&id));
         assert!(api.contains("deepLink"));
+    }
+
+    #[test]
+    fn home_supports_search_category_stores_and_empty() {
+        let catalog = fixture_catalog();
+        let stores: Vec<VerifiedStore> = catalog
+            .stores
+            .iter()
+            .map(|store| {
+                let listings = catalog
+                    .listings
+                    .iter()
+                    .filter(|l| l.store_id == store.id)
+                    .map(|l| VerifiedListing {
+                        listing: l.clone(),
+                        hash: *l.content_hash().unwrap().as_bytes(),
+                    })
+                    .collect();
+                VerifiedStore {
+                    store: store.clone(),
+                    listings,
+                }
+            })
+            .collect();
+        let cache = CatalogCache::new(GatewayConfig {
+            node_url: "http://127.0.0.1:9".into(),
+            public_origin: "https://shop.openbazaar.org".into(),
+            refresh: Duration::from_secs(3600),
+            listen: "127.0.0.1:0".into(),
+            network: "mainnet".into(),
+        });
+        cache.replace(stores);
+
+        let home = String::from_utf8(route("GET", "/", "", &cache)).unwrap();
+        assert!(home.contains("200 OK"));
+        assert!(home.contains("Marketplace"));
+        assert!(home.contains("Search marketplace"));
+        assert!(home.contains("Mainnet"));
+        assert!(home.contains("Read-only web preview"));
+
+        let search = String::from_utf8(route("GET", "/", "q=socks&category=Clothing", &cache)).unwrap();
+        assert!(search.to_lowercase().contains("socks"));
+        assert!(search.contains("Clothing"));
+
+        let stores_view = String::from_utf8(route("GET", "/", "view=stores", &cache)).unwrap();
+        assert!(stores_view.contains("Stores"));
+        assert!(stores_view.contains(&catalog.stores[0].name));
+
+        let xss = String::from_utf8(route(
+            "GET",
+            "/",
+            "q=%3Cscript%3Ealert(1)%3C%2Fscript%3E",
+            &cache,
+        ))
+        .unwrap();
+        assert!(xss.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(!xss.contains("<script>alert(1)</script>"));
+
+        cache.replace(vec![]);
+        let empty = String::from_utf8(route("GET", "/", "", &cache)).unwrap();
+        assert!(empty.contains("No stores have been discovered"));
     }
 }

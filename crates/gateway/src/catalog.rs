@@ -21,6 +21,8 @@ pub struct GatewayConfig {
     pub refresh: Duration,
     /// TCP listen address (e.g. `0.0.0.0:8080`).
     pub listen: String,
+    /// Network badge shown on the homepage (`mainnet` or `testnet4`).
+    pub network: String,
 }
 
 impl Default for GatewayConfig {
@@ -31,7 +33,19 @@ impl Default for GatewayConfig {
                 .unwrap_or_else(|_| "https://shop.openbazaar.org".into()),
             refresh: Duration::from_secs(60),
             listen: std::env::var("OB_GATEWAY_LISTEN").unwrap_or_else(|_| "0.0.0.0:8080".into()),
+            network: normalize_network(
+                &std::env::var("OB_GATEWAY_NETWORK")
+                    .or_else(|_| std::env::var("OB_NETWORK"))
+                    .unwrap_or_else(|_| "mainnet".into()),
+            ),
         }
+    }
+}
+
+fn normalize_network(value: &str) -> String {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "testnet4" | "testnet" => "testnet4".into(),
+        _ => "mainnet".into(),
     }
 }
 

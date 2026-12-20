@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+mod browse;
 mod catalog;
 mod deep_link;
 mod html;
@@ -14,6 +15,7 @@ mod server;
 mod slug;
 mod verify;
 
+pub use browse::{categories, filtered_stores, listing_cards, HomeQuery, HomeView};
 pub use catalog::{CatalogCache, GatewayConfig, VerifiedListing, VerifiedStore};
 pub use deep_link::{deep_link_listing, deep_link_store, parse_deep_link, DeepLink};
 pub use html::{render_home, render_listing, render_not_found, render_store};
