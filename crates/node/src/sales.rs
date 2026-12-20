@@ -505,6 +505,9 @@ impl Node {
         if body["kind"] == "contact" {
             return self.receive_contact(&opened.sender.0, &body);
         }
+        if body["kind"] == "dm" {
+            return self.receive_dm(&opened.sender.0, &body);
+        }
         let id = body["sale"].as_str().unwrap_or("");
         let sender = hex(&opened.sender.0);
         let Some(sale) = self.sales().get(id).cloned() else {

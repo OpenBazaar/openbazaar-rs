@@ -7,7 +7,7 @@ import { MessageThread } from "./MessageThread";
 import { ReturnCase } from "./ReturnCase";
 
 /** Delivery and seller replies for an order to a store on another node. */
-export function RemoteOrderStatus({ order, onChange }: { order: BuyerOrder; onChange: () => void }) {
+export function RemoteOrderStatus({ order, onChange, onOpenChat }: { order: BuyerOrder; onChange: () => void; onOpenChat?: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const remote = order.remote;
@@ -37,6 +37,7 @@ export function RemoteOrderStatus({ order, onChange }: { order: BuyerOrder; onCh
       {sent.content && <p className="ob-sale-content">{sent.content}</p>}
     </div>}
     <ReturnCase viewer="buyer" status={order.status} policy={remote.returnPolicy} returnCase={remote.returnCase} allowShipment={!!sent && !sent.content} onRequest={async text => { await requestReturn(order.id, text); onChange(); }} onShip={async shipment => { await shipReturn(order.id, shipment); onChange(); }}/>
+    {onOpenChat && <div className="ob-chat-inline-actions"><button type="button" className="ob-secondary ob-message-store" onClick={onOpenChat}>Open in Chat</button></div>}
     <MessageThread messages={remote.messages} viewer="buyer" otherLabel={order.seller} onSend={async text => { await sendOrderMessage(order.id, text); onChange(); }}/>
     {order.status === "Shipped" && <button className="ob-primary" disabled={busy} onClick={() => void complete()}>{busy ? "Confirming…" : "Confirm it arrived"}</button>}
     {order.status === "Completed" && <p className="ob-page-intro">You confirmed this order arrived. It is complete.</p>}
