@@ -288,3 +288,156 @@ fn node_with_test_pow_policy_accepts_lease_submit() {
     assert!(discovery.get(store.id.as_bytes()).is_some());
     assert!(discovery.get(store.id.as_bytes()).unwrap().lease.is_some());
 }
+
+/// Regression: one INV row without a PoW lease must not block merging other
+/// successfully pulled discovery stores into the HTTP catalog.
+#[test]
+fn pull_discovery_skips_leaseless_inv_and_still_refreshes_catalog() {
+    use crate::directory::Source;
+    use crate::discovery::{encode_inv, encode_records, RECORD_LEASE};
+    use openbazaar_protocol::CatalogIndex;
+    use std::collections::BTreeMap;
+
+    struct MeshSource {
+        inv: Vec<u8>,
+        stores: BTreeMap<[u8; 32], Vec<u8>>,
+        indexes: BTreeMap<[u8; 32], Vec<u8>>,
+        listings: BTreeMap<[u8; 32], Vec<u8>>,
+        leases: BTreeMap<[u8; 32], Vec<u8>>,
+    }
+
+    impl Source for MeshSource {
+        fn seed_bytes(&self) -> Result<Vec<u8>, String> {
+            Ok(Vec::new())
+        }
+        fn store_bytes(&self, id: &[u8; 32]) -> Result<Option<Vec<u8>>, String> {
+            Ok(self.stores.get(id).cloned())
+        }
+        fn listing_bytes(&self, id: &[u8; 32]) -> Result<Vec<Vec<u8>>, String> {
+            Ok(self.listings.get(id).cloned().into_iter().collect())
+        }
+        fn catalog_index_bytes(&self, id: &[u8; 32]) -> Result<Option<Vec<u8>>, String> {
+            Ok(self.indexes.get(id).cloned())
+        }
+        fn discovery_inv_page(&self, cursor: &[u8; 32]) -> Result<Option<Vec<u8>>, String> {
+            let _ = cursor;
+            Ok(Some(self.inv.clone()))
+        }
+        fn get_records_bytes(&self, hashes: &[[u8; 32]]) -> Result<Option<Vec<u8>>, String> {
+            let mut records = Vec::new();
+            for hash in hashes {
+                if let Some(bytes) = self.leases.get(hash) {
+                    records.push((RECORD_LEASE, bytes.clone()));
+                }
+                if let Some(bytes) = self.listings.get(hash) {
+                    records.push((crate::discovery::RECORD_LISTING, bytes.clone()));
+                }
+            }
+            if records.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(encode_records(&records)))
+            }
+        }
+    }
+
+    let (good_secret, good_store) = shop("phase4-good-mesh", "Cedar Mesh Shop");
+    let good_listing = goods(&good_store, &good_secret, "Cedar spoon", 15_000);
+    let good_hash = *good_listing.content_hash().unwrap().as_bytes();
+    let good_index = CatalogIndex::sign(
+        1,
+        20261220,
+        good_store.record_digest().unwrap(),
+        vec![good_hash],
+        &good_secret,
+    )
+    .unwrap();
+    let good_lease = PublishingLease::mint(
+        &good_secret,
+        TEST_DIFFICULTY,
+        TEST_EPOCH_SECS,
+        unix_now(),
+    )
+    .unwrap();
+
+    let (bad_secret, bad_store) = shop("phase4-bad-mesh", "Leaseless Peer");
+    let bad_index = CatalogIndex::sign(
+        1,
+        20261220,
+        bad_store.record_digest().unwrap(),
+        vec![],
+        &bad_secret,
+    )
+    .unwrap();
+
+    let inv = encode_inv([
+        (good_store.id.as_bytes(), Some(&good_index)),
+        (bad_store.id.as_bytes(), Some(&bad_index)),
+    ]);
+    let source = MeshSource {
+        inv,
+        stores: BTreeMap::from([
+            (*good_store.id.as_bytes(), good_store.encode().unwrap()),
+            (*bad_store.id.as_bytes(), bad_store.encode().unwrap()),
+        ]),
+        indexes: BTreeMap::from([
+            (*good_store.id.as_bytes(), good_index.encode().unwrap()),
+            (*bad_store.id.as_bytes(), bad_index.encode().unwrap()),
+        ]),
+        listings: BTreeMap::from([(good_hash, good_listing.encode().unwrap())]),
+        leases: BTreeMap::from([(
+            *good_store.id.as_bytes(),
+            good_lease.encode().unwrap(),
+        )]),
+    };
+
+    let data = TempDir::new();
+    let chain = harness::MockChain::new();
+    let mut local = LocalConfig::headless();
+    local.discovery_abuse = AbusePolicy::test();
+    let buyer = Node::open_local(
+        &data.0,
+        harness::test_catalog(NetworkMode::Testnet4),
+        NodeConfig {
+            network: NetworkMode::Testnet4,
+            confirmations: 1,
+            public_server: false,
+            chain: Box::new(chain.clone()),
+            escrow: harness::unreachable_escrow(),
+        },
+        local,
+    )
+    .unwrap();
+
+    let pull = buyer.pull_discovery_only(&[&source as &dyn Source]);
+    assert!(
+        pull.is_err(),
+        "leaseless INV row should still surface as a soft error"
+    );
+    assert!(
+        buyer
+            .discovery
+            .lock()
+            .unwrap()
+            .get(good_store.id.as_bytes())
+            .is_some(),
+        "leased store must be kept despite a sibling INV failure"
+    );
+    assert!(
+        buyer
+            .catalog()
+            .listings
+            .iter()
+            .any(|listing| listing.title == "Cedar spoon"),
+        "refresh_market must run even when pull_discovery returns Err"
+    );
+    assert!(
+        buyer
+            .discovery
+            .lock()
+            .unwrap()
+            .get(bad_store.id.as_bytes())
+            .is_none(),
+        "leaseless store must not be kept under require_pow"
+    );
+}

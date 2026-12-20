@@ -2264,20 +2264,24 @@ impl Node {
         let tip = self.chain.tip_height().ok();
         pull_into(&self.seed_replica, sources, &DOCUMENT_KEY, own, tip)?;
         self.recheck_admissions();
-        self.pull_discovery(sources)?;
+        let pull = self.pull_discovery(sources);
         self.refresh_market();
-        Ok(())
+        pull
     }
 
     /// Pull free-discovery metadata only. Mesh peers use this without a directory pass.
+    /// Always merges discovery into the catalog, even when some INV entries fail
+    /// (e.g. a peer advertises an unpaid store without a live PoW lease).
     pub(crate) fn pull_discovery_only(&self, sources: &[&dyn Source]) -> Result<(), String> {
-        self.pull_discovery(sources)?;
+        let pull = self.pull_discovery(sources);
         self.refresh_market();
-        Ok(())
+        pull
     }
 
     /// Pull free-discovery INV + missing store/index/listing metadata.
     /// Does not create follows, admissions, or HTTP image replication.
+    /// Per-entry failures are logged and skipped so one leaseless INV row cannot
+    /// block merging successfully pulled stores into the catalog.
     fn pull_discovery(&self, sources: &[&dyn Source]) -> Result<(), String> {
         let mut best: BTreeMap<[u8; 32], crate::discovery::InvEntry> = BTreeMap::new();
         for source in sources {
@@ -2306,10 +2310,20 @@ impl Node {
                 break;
             }
         }
+        let mut first_err: Option<String> = None;
         for entry in best.values() {
-            self.pull_discovery_entry(sources, entry)?;
+            if let Err(err) = self.pull_discovery_entry(sources, entry) {
+                eprintln!(
+                    "ob-node: discovery mesh: skip store {}: {err}",
+                    hex(&entry.store_id)
+                );
+                first_err.get_or_insert(err);
+            }
         }
-        Ok(())
+        match first_err {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
     }
 
     fn pull_discovery_entry(
@@ -2647,6 +2661,28 @@ impl Node {
         entry: &crate::discovery_journal::JournalEntry,
     ) {
         if entry.store_changed {
+            // Lease before store: keep_store refuses new stores without a live lease.
+            let require_pow = self
+                .discovery
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .policy()
+                .require_pow;
+            if require_pow {
+                if let Ok(Some(bytes)) = source.get_records_bytes(&[entry.store_id]) {
+                    if let Ok(records) = crate::discovery::parse_records(&bytes) {
+                        let mut discovery =
+                            self.discovery.lock().unwrap_or_else(|err| err.into_inner());
+                        for (tag, payload) in records {
+                            if tag == crate::discovery::RECORD_LEASE {
+                                if let Ok(lease) = PublishingLease::decode(&payload) {
+                                    let _ = discovery.keep_lease(lease);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if let Ok(Some(bytes)) = source.store_bytes(&entry.store_id) {
                 if let Ok(store) = Store::decode(&bytes) {
                     if store.verify().is_ok() {
@@ -2697,8 +2733,14 @@ impl Node {
 
     /// INV page over discovery + the own store's catalog index, for nodes that
     /// are not holding introduction replicas of foreign stores.
+    /// When PoW leases are required, the own store is advertised only if a live
+    /// lease is held — otherwise peers fail `keep_store` and used to abort the
+    /// whole mesh pull before `refresh_market`.
     fn discovery_inv_page_bytes(&self, cursor: &[u8; 32]) -> Vec<u8> {
         let discovery = self.discovery.lock().unwrap_or_else(|err| err.into_inner());
+        let require_pow = discovery.policy().require_pow;
+        let now = crate::discovery_quota::unix_now();
+        let min_difficulty = discovery.policy().min_difficulty;
         let mut rows: Vec<([u8; 32], Option<CatalogIndex>)> = discovery
             .stores()
             .iter()
@@ -2707,14 +2749,20 @@ impl Node {
         if let Some(store) = self.own_record() {
             let id = *store.id.as_bytes();
             if !rows.iter().any(|(have, _)| have == &id) {
-                let index = self
-                    .seed_replica
-                    .lock()
-                    .unwrap_or_else(|err| err.into_inner())
-                    .catalog_indexes
-                    .get(&id)
-                    .cloned();
-                rows.push((id, index));
+                let lease_ok = !require_pow
+                    || discovery.get(&id).and_then(|have| have.lease.as_ref()).is_some_and(
+                        |lease| lease.verify_for(&id, min_difficulty, now).is_ok(),
+                    );
+                if lease_ok {
+                    let index = self
+                        .seed_replica
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner())
+                        .catalog_indexes
+                        .get(&id)
+                        .cloned();
+                    rows.push((id, index));
+                }
             }
         }
         crate::discovery::encode_inv_after(
