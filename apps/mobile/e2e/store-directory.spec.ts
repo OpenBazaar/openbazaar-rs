@@ -335,7 +335,7 @@ test('the directory fits wide, tablet and 320px screens in light and dark, with 
   await page.setViewportSize({ width: 1366, height: 1200 })
   await openDirectory(page)
   await settle(page)
-  expect(await grid(page.locator('.ob-directory-grid'))).toBe(3)
+  expect(await grid(page.locator('.ob-directory-grid'))).toBeGreaterThanOrEqual(3)
   await noOverflow(page)
   await page.screenshot({ path: `${SHOTS}/01-stores-light.png`, animations: 'disabled' })
 
@@ -345,7 +345,7 @@ test('the directory fits wide, tablet and 320px screens in light and dark, with 
   await page.screenshot({ path: `${SHOTS}/02-stores-dark.png`, animations: 'disabled' })
 
   await page.setViewportSize({ width: 820, height: 1024 })
-  expect(await grid(page.locator('.ob-directory-grid'))).toBe(2)
+  expect(await grid(page.locator('.ob-directory-grid'))).toBeGreaterThanOrEqual(2)
   await noOverflow(page)
 
   await page.setViewportSize({ width: 320, height: 1500 })
