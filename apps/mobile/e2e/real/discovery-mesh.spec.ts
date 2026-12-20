@@ -166,9 +166,17 @@ test('4-node mesh discovers an unpaid store and completes a real BTC purchase', 
   await expect(buyerPage.getByRole('heading', { name: 'Followed stores' })).toBeVisible()
   await expect(buyerPage.getByText(STORE)).toHaveCount(0)
 
+  // Marketplace caches /catalog for minutes; reload so Products search sees the
+  // mesh-discovered listing that arrived after the first page load.
+  await buyerPage.goto(buyer.ui)
+  await expect(buyerPage.getByLabel('Search stores and listings', { exact: true })).toBeVisible({
+    timeout: 60_000
+  })
   await buyerPage.getByRole('button', { name: 'Products', exact: true }).click()
   await buyerPage.getByLabel('Search stores and listings', { exact: true }).fill(LISTING)
-  await expect(buyerPage.getByRole('button', { name: `View ${LISTING}`, exact: true })).toBeVisible({ timeout: 60_000 })
+  await expect(buyerPage.getByRole('button', { name: `View ${LISTING}`, exact: true })).toBeVisible({
+    timeout: 60_000
+  })
   await buyerPage.screenshot({ path: join(ARTIFACTS, '02-buyer-auto-discovery.png'), fullPage: true })
   expect(await followedUrls(buyer)).toEqual([])
 
