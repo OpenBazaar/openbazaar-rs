@@ -47,9 +47,12 @@ ENTRYPOINT ["vendor"]
 # The node and its gateway listen on loopback inside the container; remote
 # devices reach it only through its onion service, so no port is published.
 # --tor runs Tor inside the node (state in /data/<network>/tor-socks), so the
-# image needs no tor package; Monero (the node's stagenet onion daemons) and
-# Lightning (Mutinynet) go through it, as in the desktop app.
-CMD ["serve", "8787", "--remote", "--web-dir", "/usr/share/openbazaar/web", "--data-dir", "/data", "--vault", "passphrase", "--tor", "--xmr-daemon", "default", "--lightning"]
+# image needs no tor package. Mainnet is the default. Test coins:
+# `--network testnet4` (or `OB_NETWORK=testnet4` in the desktop app). On
+# testnet4, add `--xmr-daemon default --lightning` for stagenet Monero and
+# Mutinynet Lightning. Mainnet Lightning and Monero need explicit daemon,
+# chain, and LSP flags; they stay off unless you add them.
+CMD ["serve", "8787", "--remote", "--web-dir", "/usr/share/openbazaar/web", "--data-dir", "/data", "--vault", "passphrase", "--tor", "--network", "mainnet"]
 
 FROM base AS release
 ARG TARGETARCH

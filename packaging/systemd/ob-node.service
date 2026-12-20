@@ -15,8 +15,10 @@
 # use Tor only.
 #
 # --tor runs Tor inside ob-node, so no tor package is needed and a system Tor
-# is left alone. Monero (the node's stagenet onion daemons) and Lightning
-# (Mutinynet) go through it, as in the desktop app.
+# is left alone. The unit starts on Bitcoin mainnet. Test coins: pass
+# `--network testnet4`. Stagenet Monero (`--xmr-daemon default`) and Mutinynet
+# Lightning (`--lightning`) are for `--network testnet4` only. Mainnet Monero
+# and Lightning need explicit daemon, chain, and LSP flags.
 #
 # See docs/home-node.md.
 
@@ -31,7 +33,7 @@ Type=simple
 User=openbazaar
 Group=openbazaar
 EnvironmentFile=/etc/openbazaar/ob-node.env
-ExecStart=/opt/openbazaar/ob-node serve 8787 --remote --lan --web-dir /opt/openbazaar/web --data-dir /var/lib/openbazaar --vault passphrase --tor --xmr-daemon default --lightning
+ExecStart=/opt/openbazaar/ob-node serve 8787 --remote --lan --web-dir /opt/openbazaar/web --data-dir /var/lib/openbazaar --vault passphrase --tor --network mainnet
 Restart=on-failure
 RestartSec=10
 StateDirectory=openbazaar
