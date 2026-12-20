@@ -267,7 +267,7 @@ fn set_automatic_updates(app: AppHandle, enabled: bool) -> Result<updates::Updat
     updates::apply_automatic(&app, enabled)
 }
 
-pub(crate) fn app_data_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+pub(crate) fn app_data_dir<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<std::path::PathBuf, String> {
     if let Some(dir) = separate_profile() {
         return Ok(dir);
     }
