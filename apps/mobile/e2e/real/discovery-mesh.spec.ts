@@ -6,6 +6,9 @@
  *
  * BTC: shared simulated testnet4 Esplora (`e2e/chain.mjs`) — real serialized
  * transactions and wallets, same harness as pay-onchain.spec.ts.
+ *
+ * Default `playwright.real.config.ts` skips this spec. Run it with
+ * `OB_E2E_MESH=1 npx playwright test -c playwright.real.config.ts --project=real e2e/real/discovery-mesh.spec.ts`.
  */
 import { test, expect, PASSPHRASE, photos, protectWallet, type Chain, type TestNode } from './harness.ts'
 import { readFile, writeFile } from 'node:fs/promises'

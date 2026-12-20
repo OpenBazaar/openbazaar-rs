@@ -9,7 +9,13 @@ export default defineConfig({
   expect: { timeout: 10000 },
   reporter: process.env.CI ? [['list'], ['html', { open: 'never' }], ['github']] : [['list'], ['html', { open: 'never' }]],
   projects: [
-    { name: 'real', testDir: './e2e/real' },
+    {
+      name: 'real',
+      testDir: './e2e/real',
+      // The 4-node Tor mesh needs a long timeout and a quiet machine. Default
+      // CI runs the rest of the real suite; set OB_E2E_MESH=1 to include it.
+      testIgnore: process.env.OB_E2E_MESH === '1' ? [] : ['**/discovery-mesh.spec.ts']
+    },
     { name: 'crawl', testDir: './e2e/crawl', timeout: 20 * 60000 }
   ],
   use: {

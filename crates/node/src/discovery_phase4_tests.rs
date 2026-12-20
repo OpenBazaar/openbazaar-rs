@@ -516,3 +516,70 @@ fn discovery_inv_query_includes_mesh_stores_not_only_seed_replica() {
     );
     let _ = own_secret;
 }
+
+#[test]
+fn own_publishing_lease_is_reused_and_served_without_a_discovery_row() {
+    let data = TempDir::new();
+    let chain = harness::MockChain::new();
+    let mut local = LocalConfig::headless();
+    local.discovery_abuse = AbusePolicy::test();
+    let node = Node::open_local(
+        &data.0,
+        harness::test_catalog(NetworkMode::Testnet4),
+        NodeConfig {
+            network: NetworkMode::Testnet4,
+            confirmations: 1,
+            public_server: false,
+            chain: Box::new(chain.clone()),
+            escrow: harness::unreachable_escrow(),
+        },
+        local,
+    )
+    .unwrap();
+    harness::unlock(&node);
+
+    node.ensure_own_publishing_lease().unwrap();
+    let first = node
+        .seed_replica
+        .lock()
+        .unwrap()
+        .read_outbox("pow-lease")
+        .expect("first mint writes the outbox");
+    node.ensure_own_publishing_lease().unwrap();
+    let second = node
+        .seed_replica
+        .lock()
+        .unwrap()
+        .read_outbox("pow-lease")
+        .expect("reuse keeps the outbox");
+    assert_eq!(first, second, "a live own lease must not be reminted");
+
+    let own_id = *node.own_store.as_bytes();
+    assert!(
+        node.discovery
+            .lock()
+            .unwrap()
+            .get(&own_id)
+            .is_none(),
+        "precondition: own store is not a discovered-store row"
+    );
+    let reply = node
+        .directory_reply(tormail::QUERY_GET_RECORDS, &[0u8; 32], &own_id)
+        .expect("GET_RECORDS reply");
+    let records = crate::discovery::parse_records(&reply).unwrap();
+    assert!(
+        records
+            .iter()
+            .any(|(tag, bytes)| *tag == crate::discovery::RECORD_LEASE && bytes == &first),
+        "peers must be able to fetch the own publishing lease"
+    );
+
+    let inv = node
+        .directory_reply(tormail::QUERY_DISCOVERY_INV, &[0u8; 32], &[])
+        .expect("DISCOVERY_INV reply");
+    let entries = crate::discovery::parse_inv(&inv);
+    assert!(
+        entries.iter().any(|entry| entry.store_id == own_id),
+        "own store with a live lease must appear in DISCOVERY_INV"
+    );
+}

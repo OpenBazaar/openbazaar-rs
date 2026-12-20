@@ -1488,10 +1488,17 @@ impl Node {
         if kind == tormail::QUERY_GET_RECORDS {
             let hashes = crate::discovery::parse_record_hashes(body).ok()?;
             let from_replica = self.seed_replica.lock().ok()?.get_records(&hashes);
-            if !from_replica.is_empty() {
-                return Some(from_replica);
+            let mut records = crate::discovery::parse_records(&from_replica).unwrap_or_default();
+            if let Some(extra) = self.discovery_get_records(&hashes) {
+                if let Ok(more) = crate::discovery::parse_records(&extra) {
+                    for record in more {
+                        if !records.iter().any(|have| have == &record) {
+                            records.push(record);
+                        }
+                    }
+                }
             }
-            return self.discovery_get_records(&hashes);
+            return Some(crate::discovery::encode_records(&records));
         }
         if tormail::query_kind_has_body(kind) {
             return self
@@ -2752,9 +2759,9 @@ impl Node {
             let id = *store.id.as_bytes();
             if !rows.iter().any(|(have, _)| have == &id) {
                 let lease_ok = !require_pow
-                    || discovery.get(&id).and_then(|have| have.lease.as_ref()).is_some_and(
-                        |lease| lease.verify_for(&id, min_difficulty, now).is_ok(),
-                    );
+                    || discovery.live_lease(&id).is_some_and(|lease| {
+                        lease.verify_for(&id, min_difficulty, now).is_ok()
+                    });
                 if lease_ok {
                     let index = self
                         .seed_replica
@@ -2833,7 +2840,13 @@ impl Node {
                 }
             }
             if !matched {
-                let _ = hash;
+                // Own-store leases live on disk even when the store is not in
+                // the discovered-store map, so peers can still fetch RECORD_LEASE.
+                if let Some(lease) = discovery.live_lease(hash) {
+                    if let Ok(bytes) = lease.encode() {
+                        records.push((crate::discovery::RECORD_LEASE, bytes));
+                    }
+                }
             }
         }
         Some(crate::discovery::encode_records(&records))
@@ -2854,20 +2867,26 @@ impl Node {
             return Ok(());
         };
         let own_id = *self.own_store.as_bytes();
-        let now = crate::discovery_quota::unix_now();
-        {
-            let discovery = self.discovery.lock().unwrap_or_else(|err| err.into_inner());
-            if let Some(have) = discovery.get(&own_id) {
-                if let Some(lease) = &have.lease {
-                    if lease
-                        .verify_for(&own_id, policy.min_difficulty, now)
-                        .is_ok()
-                    {
-                        return Ok(());
-                    }
-                }
+        let existing = self
+            .discovery
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .live_lease(&own_id);
+        if let Some(lease) = existing {
+            // keep_lease writes the lease file even when the own store is not in
+            // the discovery map. Reuse that lease instead of reminting on every
+            // catalog publish (20-bit PoW stalls the single-threaded HTTP server).
+            let bytes = lease.encode().map_err(|err| err.to_string())?;
+            let replica = self
+                .seed_replica
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            if replica.read_outbox("pow-lease").as_deref() != Some(bytes.as_slice()) {
+                replica.write_outbox("pow-lease", &bytes)?;
             }
+            return Ok(());
         }
+        let now = crate::discovery_quota::unix_now();
         let lease = PublishingLease::mint(
             &secret,
             policy.min_difficulty,
