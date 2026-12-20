@@ -2502,6 +2502,10 @@ impl Node {
         retracted: &[[u8; 32]],
         store_changed: bool,
     ) -> Result<(), String> {
+        // Mint before enqueue so mesh peers can GET RECORD_LEASE while pulling.
+        if let Err(err) = self.ensure_own_publishing_lease() {
+            eprintln!("ob-node: publishing lease: {err}");
+        }
         let index_hash = crate::discovery::index_hash(index)?;
         let changed_hashes: Vec<[u8; 32]> = changed_listings
             .iter()
@@ -2548,6 +2552,11 @@ impl Node {
     }
 
     pub(crate) fn flush_discovery_push(&self) {
+        // Mesh publish must mint the PoW lease even when introductions are off:
+        // flush_outbox (which also mints) only runs inside run_introductions.
+        if let Err(err) = self.ensure_own_publishing_lease() {
+            eprintln!("ob-node: publishing lease: {err}");
+        }
         let transport = match self.directory_transport() {
             Ok(transport) => transport,
             Err(err) => {
@@ -2555,6 +2564,11 @@ impl Node {
                 return;
             }
         };
+        let pow_lease = self
+            .seed_replica
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .read_outbox("pow-lease");
         let due = self
             .discovery_push
             .lock()
@@ -2564,6 +2578,11 @@ impl Node {
             let id = job.id.clone();
             let onion = job.onion.clone();
             let mut ok = true;
+            // Lease before store: keep_store refuses new stores without a live lease.
+            if let Some(bytes) = &pow_lease {
+                ok &= submit_record(&transport, &onion, tormail::SUBMIT_POW_LEASE, bytes).ok()
+                    == Some(true);
+            }
             if let Some(bytes) = &job.store {
                 ok &= submit_record(&transport, &onion, tormail::SUBMIT_STORE, bytes).ok()
                     == Some(true);

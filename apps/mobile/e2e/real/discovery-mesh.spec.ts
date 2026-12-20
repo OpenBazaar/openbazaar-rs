@@ -35,9 +35,14 @@ async function waitTorBootstrapped(node: TestNode, timeoutMs = 480_000) {
   while (Date.now() < until) {
     try {
       const log = await readFile(node.logFile, 'utf8')
-      if (/tor bootstrapped/i.test(log)) return
+      if (/tor bootstrapped/i.test(log)) {
+        // Onion descriptor / intro points often need another minute after the
+        // bootstrap line before peer dials succeed (see market_flow Tor test).
+        await new Promise(r => setTimeout(r, 90_000))
+        return
+      }
     } catch {}
-    await new Promise(r => setTimeout(r, 1000))
+    await new Promise(r => setTimeout(r, 2000))
   }
   throw new Error(`${node.name}: Tor did not bootstrap (log: ${node.logFile})`)
 }
