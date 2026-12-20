@@ -152,16 +152,39 @@ impl Node {
 
     /// Advertise `onion` as this node's letter address. The loopback shop URL
     /// is left alone. The file is how another process learns the address.
+    ///
+    /// Also binds the onion into `store-profile.json` so the next signed store
+    /// record carries it. Free-discovered buyers (no private follow) check out
+    /// via [`crate::Node::directory_sale_url`], which reads that field.
     pub(crate) fn publish_onion(&self, onion: &OnionAddress) -> Result<(), String> {
         let path = self.data_dir.join("onion.address");
         let tmp = self.data_dir.join("onion.address.tmp");
         fs::write(&tmp, format!("{onion}\n")).map_err(|err| err.to_string())?;
         fs::rename(&tmp, &path).map_err(|err| err.to_string())?;
+        let onion = onion.to_string();
         *self
             .advertised_onion
             .lock()
-            .unwrap_or_else(|err| err.into_inner()) = Some(onion.to_string());
+            .unwrap_or_else(|err| err.into_inner()) = Some(onion.clone());
+        self.bind_store_onion(&onion);
         Ok(())
+    }
+
+    /// Keep the own store's signed onion in sync with the live letter/shop onion.
+    fn bind_store_onion(&self, onion: &str) {
+        let Ok(mut profile) = crate::own_store::read_profile(&self.data_dir) else {
+            return;
+        };
+        if profile.get("onion").and_then(|value| value.as_str()) == Some(onion) {
+            return;
+        }
+        profile["onion"] = serde_json::json!(onion);
+        if crate::own_store::write_profile(&self.data_dir, &profile).is_err() {
+            return;
+        }
+        // Resign when keys are available; otherwise the next unlock / profile
+        // save picks the onion up from the profile file.
+        let _ = self.refresh_own_store();
     }
 
     pub(crate) fn run_onion(&self, stop: &AtomicBool) {
@@ -600,6 +623,15 @@ mod tests {
         node.publish_onion(&onion).unwrap();
         let text = fs::read_to_string(dir.0.join("onion.address")).unwrap();
         assert_eq!(text.trim(), TEST_ONION);
+        let profile: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(dir.0.join(crate::own_store::PROFILE_FILE)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            profile["onion"].as_str(),
+            Some(TEST_ONION),
+            "live onion must land in the store profile for free-discovery checkout"
+        );
         let response = dispatch(&node, raw);
         let body = std::str::from_utf8(&response).unwrap();
         let json: serde_json::Value =
