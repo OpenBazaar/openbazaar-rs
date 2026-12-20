@@ -325,7 +325,7 @@ fn open_external_url(url: String) -> Result<(), String> {
     }
 }
 
-pub(crate) fn app_data_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+pub(crate) fn app_data_dir<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<std::path::PathBuf, String> {
     if let Some(dir) = separate_profile() {
         return Ok(dir);
     }
