@@ -12,7 +12,7 @@ use ob_node::{
     VaultChoice, VaultMode,
 };
 
-const USAGE: &str = "ob-node [print | --version | pair [port] [--network N] [--data-dir DIR] [--lan-page] | devices [port] [--remove ID [--rotate] | --remove-all --rotate] | serve [port] [--remote] [--lan] [--lan-listen ADDR] [--remote-listen 127.0.0.1:PORT] [--web-dir DIR] [--web-listen ADDR --web-origin https://HOST] [--local-shop DIR] [--push-gateway http://ONION] [--network testnet4|mainnet] [--data-dir DIR] [--peer HOST:PORT[,...] | --esplora URL[,URL...]] [--public-fallback | --no-public-fallback] [--confirmations N] [--poll-secs S] [--escrow-vendor SELLER=URL] [--moderator URL] [--moderate] [--vault keystore|passphrase|file] [--shop-origin URL] [--no-pair-codes] [--proxy socks5h://HOST:PORT | --tor] [--no-rates] [--fixed-rates BTCUSD=N,ZECUSD=N[,XMRUSD=N]] [--no-introductions] [--tracking aftership] [--xmr-daemon URL[,URL...]|default] [--zec-indexer URL[,URL...]] [--onion] [--lightning [--ln-network signet|testnet4|regtest] [--ln-chain esplora:URL|electrum:URL|bitcoind:USER:PASS@HOST:PORT] [--lsp NODE_ID@HOST:PORT [--lsp-token T] | --no-lsp] [--lsp-max-fee-sats N] [--ln-rgs URL | --ln-p2p-gossip] [--ln-listen HOST:PORT]] | send-letter --to ONION|http://127.0.0.1:PORT --file FILE [--data-dir DIR] [--network testnet4|mainnet] [--timeout SECS] | poll-mail [--data-dir DIR] [--network testnet4|mainnet] [--expect SHA256] | sign-seed --key FILE --sequence N [--introductions ONION,ONION] --out FILE | sign-admission-index --key FILE [--data-dir DIR] [--head-sequence N] [--sequence N] [--stores ID[,ID...]] [--out FILE] [--to ONION[,ONION...]] | fetch-seed --data-dir DIR --from ONION [--from ONION...]]
+const USAGE: &str = "ob-node [print | --version | pair [port] [--network N] [--data-dir DIR] [--lan-page] | devices [port] [--remove ID [--rotate] | --remove-all --rotate] | serve [port] [--remote] [--lan] [--lan-listen ADDR] [--remote-listen 127.0.0.1:PORT] [--web-dir DIR] [--web-listen ADDR --web-origin https://HOST] [--local-shop DIR] [--push-gateway http://ONION] [--network testnet4|mainnet] [--data-dir DIR] [--peer HOST:PORT[,...] | --esplora URL[,URL...]] [--public-fallback | --no-public-fallback] [--confirmations N] [--poll-secs S] [--escrow-vendor SELLER=URL] [--moderator URL] [--moderate] [--vault keystore|passphrase|file] [--shop-origin URL] [--no-pair-codes] [--proxy socks5h://HOST:PORT | --tor] [--no-rates] [--fixed-rates BTCUSD=N,ZECUSD=N[,XMRUSD=N]] [--no-introductions] [--discovery-replica] [--bootstrap-replica ONION] [--discovery-warm N] [--tracking aftership] [--xmr-daemon URL[,URL...]|default] [--zec-indexer URL[,URL...]] [--onion] [--lightning [--ln-network signet|testnet4|regtest] [--ln-chain esplora:URL|electrum:URL|bitcoind:USER:PASS@HOST:PORT] [--lsp NODE_ID@HOST:PORT [--lsp-token T] | --no-lsp] [--lsp-max-fee-sats N] [--ln-rgs URL | --ln-p2p-gossip] [--ln-listen HOST:PORT]] | send-letter --to ONION|http://127.0.0.1:PORT --file FILE [--data-dir DIR] [--network testnet4|mainnet] [--timeout SECS] | poll-mail [--data-dir DIR] [--network testnet4|mainnet] [--expect SHA256] | sign-seed --key FILE --sequence N [--introductions ONION,ONION] --out FILE | sign-admission-index --key FILE [--data-dir DIR] [--head-sequence N] [--sequence N] [--stores ID[,ID...]] [--out FILE] [--to ONION[,ONION...]] | fetch-seed --data-dir DIR --from ONION [--from ONION...]]
 
 Chain data comes from BIP 157/158 compact block filters by default.
 --peer uses only your own node (bitcoind with blockfilterindex=1 and peerblockfilters=1).
@@ -22,6 +22,7 @@ Chain data comes from BIP 157/158 compact block filters by default.
 --tor runs Tor inside the node (Arti, with state in <data dir>/tor-socks) and uses it as --proxy on a free loopback port, so no Tor daemon is needed. It does not use a Tor already running on this machine.
 --fixed-rates prices orders from the dollar figures you give for 1 BTC and 1 ZEC, in whole dollars, and asks no rate server, as with --no-rates. Monero has no price. It is for tests on testnet4 and is refused on mainnet.
 --no-introductions does not ask the introductions for the directory, and does not open the Tor client that reaches them. The node learns no stores or listings from the directory, does not announce its own store there, and pays no directory fee. A store followed by its address still works.
+--discovery-replica keeps a warm catalog-discovery mesh: this node answers INV / GET / PEX and exchanges journal catch-up with ~4–8 peers. --bootstrap-replica ONION names an independent replica to join (repeatable; not a compiled introduction). --discovery-warm N sets the warm-peer target (4–8, default 6). Follow lists stay local.
 --tracking aftership lets a seller's node look up shipped tracking numbers with AfterShip, and a moderator's node look a disputed shipment up first-hand (docs/tracking.md). OB_TRACKING_API_KEY names the key (it is never taken from the command line, stored with a sale, sent to a buyer, or logged). Only the seller's and a moderator's node ask, only for carrier + tracking number, and only through --proxy: without --proxy the provider is not contacted at all. AfterShip therefore learns that node's tracking numbers and that it uses OpenBazaar; buyers' nodes never contact it. Checkpoint street addresses, coordinates, and signer names are discarded before anything is stored or sent on.
 --xmr-daemon turns on Monero direct pay through monerod RPC: your own node (loopback or LAN, direct), or a remote node through --proxy (required for .onion and for any public daemon). On testnet4, `default` names three public stagenet onion daemons and, after those fail, node.monerodevs.org:38089 through Tor; mainnet has no default node. Testnet4 pays on Monero stagenet.
 --zec-indexer turns on Zcash direct pay from compact blocks: your own Zebra and Zaino (loopback or LAN, direct), or a remote Zaino or lightwalletd through --proxy (required for .onion and for any public server). http:// is plaintext gRPC (port 9067 if none is given), https:// is gRPC over TLS. There is no default server. The server must speak lightwallet-protocol 0.5.0 or later, which carries Ironwood; an older one is refused. Testnet4 pays on Zcash testnet.
@@ -241,6 +242,11 @@ fn serve(args: &[String]) -> ExitCode {
         pair_codes: options.pair_codes,
         egress: options.egress(),
         introductions: options.introductions,
+        discovery_mesh: ob_node::MeshConfig {
+            enabled: options.discovery_replica,
+            bootstraps: options.bootstrap_replicas.clone(),
+            warm_peers: options.discovery_warm,
+        },
         local_shop: options.local_shop.clone(),
     };
     let node = match ob_node::Node::open_local(options.data_dir(), catalog, config, local) {
@@ -329,11 +335,12 @@ fn serve(args: &[String]) -> ExitCode {
     if options.onion {
         node.listen_onion(options.data_dir().join("tor"));
     }
-    let admission_key_text = if let Some(path) = options
-        .admission_key
-        .clone()
-        .or_else(|| env::var(ADMISSION_KEY_FILE_ENV).ok().filter(|v| !v.trim().is_empty()).map(PathBuf::from))
-    {
+    let admission_key_text = if let Some(path) = options.admission_key.clone().or_else(|| {
+        env::var(ADMISSION_KEY_FILE_ENV)
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .map(PathBuf::from)
+    }) {
         match fs::read_to_string(&path) {
             Ok(text) => Some(text),
             Err(err) => {
@@ -342,7 +349,9 @@ fn serve(args: &[String]) -> ExitCode {
             }
         }
     } else {
-        env::var(ADMISSION_KEY_ENV).ok().filter(|v| !v.trim().is_empty())
+        env::var(ADMISSION_KEY_ENV)
+            .ok()
+            .filter(|v| !v.trim().is_empty())
     };
     if let Some(key_text) = admission_key_text {
         let Some(secret) = unhex32(key_text.trim()) else {
@@ -589,7 +598,11 @@ fn sign_admission_index(args: &[String]) -> ExitCode {
             },
             "--stores" => {
                 stores_given = true;
-                for part in value.split(',').map(str::trim).filter(|part| !part.is_empty()) {
+                for part in value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|part| !part.is_empty())
+                {
                     match unhex32(part) {
                         Some(id) => stores.push(id),
                         None => {
@@ -601,7 +614,11 @@ fn sign_admission_index(args: &[String]) -> ExitCode {
             }
             "--out" => out = Some(value.to_string()),
             "--to" => {
-                for onion in value.split(',').map(str::trim).filter(|onion| !onion.is_empty()) {
+                for onion in value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|onion| !onion.is_empty())
+                {
                     targets.push(onion.to_string());
                 }
             }
@@ -622,7 +639,11 @@ fn sign_admission_index(args: &[String]) -> ExitCode {
         eprintln!("ob-node: sign-admission-index needs --out FILE and/or --to ONION");
         return ExitCode::from(2);
     }
-    let dir = network.data_dir(data_dir.as_deref().unwrap_or_else(|| std::path::Path::new("data")));
+    let dir = network.data_dir(
+        data_dir
+            .as_deref()
+            .unwrap_or_else(|| std::path::Path::new("data")),
+    );
     let need_replica = head_sequence.is_none() || sequence.is_none() || !stores_given;
     if need_replica && data_dir.is_some() {
         match ob_node::replica_admission_state(&dir) {
@@ -714,11 +735,7 @@ fn unhex32(text: &str) -> Option<[u8; 32]> {
 
 fn vault_mode(options: &ServeOptions, stdin_is_terminal: bool) -> Result<VaultMode, String> {
     let env_passphrase = env::var(PASSPHRASE_ENV).ok();
-    let resolved = resolve_vault_mode(
-        options.vault,
-        env_passphrase.as_deref(),
-        stdin_is_terminal,
-    )?;
+    let resolved = resolve_vault_mode(options.vault, env_passphrase.as_deref(), stdin_is_terminal)?;
     match resolved {
         Some(mode @ VaultMode::File) => {
             if options.vault == VaultChoice::Passphrase {

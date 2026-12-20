@@ -30,6 +30,8 @@ pub const QUERY_GET_INDEX: u8 = 10;
 pub const QUERY_GET_RECORDS: u8 = 11;
 /// Incremental journal catch-up: body = opaque cursor (empty = start).
 pub const QUERY_JOURNAL_SINCE: u8 = 12;
+/// Bounded replica peer exchange: body = advertised peer onions; reply = peers.
+pub const QUERY_PEX: u8 = 13;
 pub const SUBMIT_MAGIC: &[u8; 4] = b"OBSB";
 pub const SUBMIT_STORE: u8 = 1;
 pub const SUBMIT_LISTING: u8 = 2;
@@ -44,7 +46,16 @@ pub(crate) const STORED_ACK: u8 = 1;
 pub fn query_kind_has_body(kind: u8) -> bool {
     matches!(
         kind,
-        QUERY_GET_INDEX | QUERY_GET_RECORDS | QUERY_JOURNAL_SINCE
+        QUERY_GET_INDEX | QUERY_GET_RECORDS | QUERY_JOURNAL_SINCE | QUERY_PEX
+    )
+}
+
+/// Directory / discovery query kinds that share the inbound onion budget with
+/// ordinary letters and shop traffic. Callers may cap concurrent answers.
+pub fn is_discovery_query(kind: u8) -> bool {
+    matches!(
+        kind,
+        QUERY_DISCOVERY_INV | QUERY_GET_INDEX | QUERY_GET_RECORDS | QUERY_JOURNAL_SINCE | QUERY_PEX
     )
 }
 
@@ -241,8 +252,8 @@ where
 /// that store's listings (3), the inbox (4), one page of admissions (5),
 /// the version 3 directory head (6), one store's catalog index (7), the
 /// directory admission snapshot (8), discovery INV (9), get-index (10),
-/// get-records (11), or journal catch-up (12). An introduction older than
-/// kind 6 answers a newer kind with `Ok(None)`.
+/// get-records (11), journal catch-up (12), or peer exchange (13). An
+/// introduction older than kind 6 answers a newer kind with `Ok(None)`.
 /// The 32-byte id is the store id, admission/INV cursor, or unused zeros.
 /// Kinds that [`query_kind_has_body`] should use [`ask_directory_with_body`].
 /// `Ok(None)` means the introduction answered and does not have it. An error
@@ -259,7 +270,7 @@ where
     ask_directory_with_body(client, onion, kind, id, &[]).await
 }
 
-/// Like [`ask_directory`], with an optional request body for kinds 10–12.
+/// Like [`ask_directory`], with an optional request body for kinds 10–13.
 pub async fn ask_directory_with_body<R>(
     client: &arti_client::TorClient<R>,
     onion: &OnionAddress,
@@ -380,7 +391,7 @@ where
     Ok((head[1], id))
 }
 
-/// Read the optional request body that follows the id for kinds 10–12.
+/// Read the optional request body that follows the id for kinds 10–13.
 pub(crate) async fn read_query_body<R>(reader: &mut R) -> Result<Vec<u8>, Error>
 where
     R: AsyncRead + Unpin,
@@ -455,6 +466,10 @@ where
 mod tests {
     use super::read_query_reply;
     use super::write_query_reply;
+    use super::{
+        is_discovery_query, query_kind_has_body, QUERY_DISCOVERY_INV, QUERY_GET_INDEX,
+        QUERY_GET_RECORDS, QUERY_JOURNAL_SINCE, QUERY_PEX, QUERY_SEED, QUERY_STORE,
+    };
 
     #[test]
     fn a_directory_reply_round_trips_and_a_missing_one_is_empty() {
@@ -478,6 +493,20 @@ mod tests {
             let mut cursor = futures::io::Cursor::new(missing);
             assert!(read_query_reply(&mut cursor).await.unwrap().is_none());
         });
+    }
+
+    #[test]
+    fn discovery_kinds_9_through_13_frame_bodies_correctly() {
+        assert!(query_kind_has_body(QUERY_GET_INDEX));
+        assert!(query_kind_has_body(QUERY_GET_RECORDS));
+        assert!(query_kind_has_body(QUERY_JOURNAL_SINCE));
+        assert!(query_kind_has_body(QUERY_PEX));
+        assert!(!query_kind_has_body(QUERY_DISCOVERY_INV));
+        assert!(!query_kind_has_body(QUERY_SEED));
+        assert!(!query_kind_has_body(QUERY_STORE));
+        assert!(is_discovery_query(QUERY_DISCOVERY_INV));
+        assert!(is_discovery_query(QUERY_PEX));
+        assert!(!is_discovery_query(QUERY_SEED));
     }
 }
 

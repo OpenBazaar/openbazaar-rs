@@ -178,6 +178,12 @@ pub struct ServeOptions {
     pub fixed_xmr_usd: Option<u32>,
     /// False with `--no-introductions`: the directory's introductions are not asked.
     pub introductions: bool,
+    /// `--discovery-replica`: keep a warm discovery mesh and answer replica queries.
+    pub discovery_replica: bool,
+    /// `--bootstrap-replica ONION`: independent replica onions used to join the mesh.
+    pub bootstrap_replicas: Vec<String>,
+    /// `--discovery-warm N`: target warm peers (4–8).
+    pub discovery_warm: usize,
     /// `--tracking aftership`: seller-side shipment tracking. The API key is
     /// read from `OB_TRACKING_API_KEY`, never from the command line.
     pub tracking_aftership: bool,
@@ -227,6 +233,9 @@ impl ServeOptions {
         let mut fixed_xmr_usd = None;
         let mut tracking_aftership = false;
         let mut introductions = true;
+        let mut discovery_replica = false;
+        let mut bootstrap_replicas: Vec<String> = Vec::new();
+        let mut discovery_warm = crate::discovery_peers::WARM_PEERS_DEFAULT;
         let mut xmr_daemons: Vec<String> = Vec::new();
         let mut zec_indexers: Vec<String> = Vec::new();
         let mut lightning = crate::LnFlags::default();
@@ -328,6 +337,25 @@ impl ServeOptions {
                     fixed_xmr_usd = xmr;
                 }
                 "--no-introductions" => introductions = false,
+                "--discovery-replica" => discovery_replica = true,
+                "--bootstrap-replica" => {
+                    let onion = value("--bootstrap-replica")?;
+                    tormail::OnionAddress::parse(&onion).map_err(|err| err.to_string())?;
+                    bootstrap_replicas.push(onion);
+                }
+                "--discovery-warm" => {
+                    let text = value("--discovery-warm")?;
+                    let parsed: usize = text
+                        .parse()
+                        .map_err(|_| "--discovery-warm must be a number".to_string())?;
+                    if !(crate::discovery_peers::WARM_PEERS_MIN
+                        ..=crate::discovery_peers::WARM_PEERS_MAX)
+                        .contains(&parsed)
+                    {
+                        return Err("--discovery-warm must be between 4 and 8".to_string());
+                    }
+                    discovery_warm = parsed;
+                }
                 "--tracking" => {
                     tracking_aftership = match value("--tracking")?.as_str() {
                         "aftership" => true,
@@ -429,6 +457,9 @@ impl ServeOptions {
             fixed_xmr_usd,
             tracking_aftership,
             introductions,
+            discovery_replica,
+            bootstrap_replicas,
+            discovery_warm,
             xmr_daemons,
             zec_indexers,
             lightning,
@@ -876,7 +907,9 @@ mod tests {
         );
         let onions = &DEFAULT_STAGENET_XMR_DAEMONS[..DEFAULT_STAGENET_XMR_DAEMONS.len() - 1];
         assert!(
-            onions.iter().all(|url| url.starts_with("http://") && url.contains(".onion:")),
+            onions
+                .iter()
+                .all(|url| url.starts_with("http://") && url.contains(".onion:")),
             "onions are tried before the clearnet fallback"
         );
         assert_eq!(
@@ -927,10 +960,21 @@ mod tests {
         );
         assert_eq!(ServeOptions::parse(&[]).unwrap().fixed_rates, None);
         assert_eq!(options.fixed_xmr_usd, None);
-        let with_xmr = ServeOptions::parse(&args(&["--fixed-rates", "BTCUSD=100000,ZECUSD=50,XMRUSD=300"])).unwrap();
-        assert_eq!((with_xmr.fixed_rates, with_xmr.fixed_xmr_usd), (Some((100_000, 50)), Some(300)));
-        assert!(ServeOptions::parse(&args(&["--fixed-rates", "BTCUSD=1,ZECUSD=1,XMRUSD=0"])).is_err());
-        assert!(ServeOptions::parse(&args(&["--fixed-rates", "BTCUSD=1,ZECUSD=1,ETHUSD=2"])).is_err());
+        let with_xmr = ServeOptions::parse(&args(&[
+            "--fixed-rates",
+            "BTCUSD=100000,ZECUSD=50,XMRUSD=300",
+        ]))
+        .unwrap();
+        assert_eq!(
+            (with_xmr.fixed_rates, with_xmr.fixed_xmr_usd),
+            (Some((100_000, 50)), Some(300))
+        );
+        assert!(
+            ServeOptions::parse(&args(&["--fixed-rates", "BTCUSD=1,ZECUSD=1,XMRUSD=0"])).is_err()
+        );
+        assert!(
+            ServeOptions::parse(&args(&["--fixed-rates", "BTCUSD=1,ZECUSD=1,ETHUSD=2"])).is_err()
+        );
 
         let err =
             ServeOptions::parse(&args(&[fixed, &["--network", "mainnet"]].concat())).unwrap_err();
@@ -1250,8 +1294,12 @@ mod tests {
 
     #[test]
     fn admission_key_flag_parses() {
-        let options = ServeOptions::parse(&args(&["--admission-key", "/data/seed-document.key"])).unwrap();
-        assert_eq!(options.admission_key, Some(PathBuf::from("/data/seed-document.key")));
+        let options =
+            ServeOptions::parse(&args(&["--admission-key", "/data/seed-document.key"])).unwrap();
+        assert_eq!(
+            options.admission_key,
+            Some(PathBuf::from("/data/seed-document.key"))
+        );
         assert!(ServeOptions::parse(&args(&["--admission-key"])).is_err());
     }
 }

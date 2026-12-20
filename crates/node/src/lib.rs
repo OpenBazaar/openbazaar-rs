@@ -37,7 +37,10 @@ mod directory;
 mod directory_head;
 mod discovery;
 mod discovery_journal;
+mod discovery_mesh;
+mod discovery_peers;
 mod discovery_push;
+mod discovery_transport;
 mod egress;
 mod escrow_bump;
 mod escrow_buyer;
@@ -138,6 +141,8 @@ mod classifieds_tests;
 #[cfg(test)]
 mod discovery_phase2_tests;
 #[cfg(test)]
+mod discovery_phase3_tests;
+#[cfg(test)]
 mod fee_schedule_tests;
 #[cfg(test)]
 mod harness;
@@ -192,7 +197,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
 
 use rand::rngs::StdRng;
@@ -221,6 +226,7 @@ pub use buyer_light::{
 pub use chain::{AddressTx, ChainSource, ChainStatus, EsploraChain, OfflineChain, WalletRequest};
 pub use chain_backend::ChainPlan;
 pub use chain_filters::{ChainStore, FilterChain, FilterConfig};
+pub use discovery_mesh::MeshConfig;
 pub use egress::Egress;
 pub use escrow_fixture::MODERATOR_FEE_SATS;
 pub use head_plan::{
@@ -308,6 +314,8 @@ pub struct LocalConfig {
     pub egress: Egress,
     /// Ask the directory's introductions. `--no-introductions` turns this off.
     pub introductions: bool,
+    /// Warm discovery replica mesh (`--discovery-replica`).
+    pub discovery_mesh: discovery_mesh::MeshConfig,
     /// `--local-shop`: the web export a browser on this machine loads.
     /// Remote browsers keep using `--web-dir` on the onion gateway.
     pub local_shop: Option<PathBuf>,
@@ -323,6 +331,7 @@ impl LocalConfig {
             pair_codes: true,
             egress: Egress::default(),
             introductions: true,
+            discovery_mesh: discovery_mesh::MeshConfig::default(),
             local_shop: None,
         }
     }
@@ -406,7 +415,7 @@ pub struct Node {
     /// v3 address published by the onion listener. Absent until it has an identity.
     advertised_onion: Mutex<Option<String>>,
     /// Signed seed document and the store records replicated from introductions.
-    seed_replica: Mutex<directory::Replica>,
+    pub(crate) seed_replica: Mutex<directory::Replica>,
     /// Free-discovery metadata (unpaid stores/listings). Not follows, not admissions.
     discovery: Mutex<discovery::Discovery>,
     /// Local catalog change journal for incremental catch-up (Phase 2).
@@ -415,6 +424,10 @@ pub struct Node {
     discovery_push: Mutex<discovery_push::PushQueue>,
     /// Opaque catch-up cursors persisted per peer (Phase 2).
     discovery_cursors: Mutex<discovery_journal::PeerCursors>,
+    /// Bounded warm-replica peer table (Phase 3).
+    pub(crate) discovery_peers: Mutex<discovery_peers::PeerTable>,
+    /// Shared Arti / SOCKS5 directory dialer, opened on first use (Phase 3).
+    directory_transport: OnceLock<Arc<discovery_transport::DirectoryTransport>>,
     /// What the last directory pass saw of this store's fee. Requests read it; they do not ask the chain.
     directory_fee: Mutex<Option<admission::FeeSeen>>,
     /// Optional directory operator key for automatic `OBAX` admission snapshot signing.
@@ -510,6 +523,7 @@ impl Node {
         let discovery_journal = discovery_journal::ChangeJournal::open(&discovery_root)?;
         let discovery_push = discovery_push::PushQueue::open(&discovery_root)?;
         let discovery_cursors = discovery_journal::PeerCursors::open(&discovery_root)?;
+        let discovery_peers = discovery_peers::PeerTable::open(&discovery_root)?;
         eprintln!("ob-node: checking directory admissions");
         let live = admission::live_admissions(
             config.chain.as_ref(),
@@ -625,6 +639,8 @@ impl Node {
             discovery_journal: Mutex::new(discovery_journal),
             discovery_push: Mutex::new(discovery_push),
             discovery_cursors: Mutex::new(discovery_cursors),
+            discovery_peers: Mutex::new(discovery_peers),
+            directory_transport: OnceLock::new(),
             directory_fee: Mutex::new(None),
             admission_signer: Mutex::new(None),
             admission_index_pushed: Mutex::new(BTreeMap::new()),
@@ -789,6 +805,9 @@ impl Node {
             scope.spawn(|| self.run_replicas(poll.min(Duration::from_secs(30)), &stop));
             if self.local.introductions {
                 scope.spawn(|| self.run_introductions(&stop));
+            }
+            if self.local.discovery_mesh.enabled {
+                scope.spawn(|| self.run_discovery_mesh(&stop));
             }
             if self
                 .onion_dir
