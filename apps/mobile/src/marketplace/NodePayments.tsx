@@ -48,6 +48,8 @@ import { FiatEstimate } from './FiatEstimate'
 import { isLocked, lockWallet, quotePayment, type LockStatus, type Quote, type Ticket } from '../walletLock'
 import { RailMark } from './RailMark'
 import { Dialog, SpendConfirmDialog, UnlockDialog, WalletLockPanel, useLockState } from './WalletLock'
+import { CheckoutOnrampBridge, OnrampPanel } from './OnrampPanel'
+import { fetchLnStatus } from '../lightning'
 import { ShieldedPay } from './ShieldedPay'
 import { PageHeading } from './PageHeading'
 import { onThisComputer, pairShop, shopPairingMessage } from '../catalog'
@@ -232,6 +234,7 @@ export function WalletPanel({ currency, onOrders, embedded = false }: {
 }) {
   const { wallet, network, rates, lock } = usePairedNode()
   const orders = useNodeResource(fetchOrders, 15000, !!onOrders)
+  const lightning = useNodeResource(fetchLnStatus, 20000)
   const [busy, setBusy] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [checkedAt, setCheckedAt] = useState<number | null>(null)
@@ -347,7 +350,16 @@ export function WalletPanel({ currency, onOrders, embedded = false }: {
               <button className='ob-text-link' type='button' disabled={busy || receiveBlocked} onClick={() => void nextAddress()}>{busy ? 'Creating address…' : 'New address'}</button>
             </div>
           </div> : <p className='ob-wallet-note'>The receive address is unavailable until your node connects.</p>}
-          {current?.network === 'testnet4' && <p className='ob-wallet-faucet'>Need test coins? <a className='ob-inline-link' href='https://mempool.space/testnet4/faucet' target='_blank' rel='noreferrer'>Open testnet4 faucet ↗</a><small>Opens an external website.</small></p>}
+          {current?.network && address && !mismatch && !pairing && (
+            <OnrampPanel
+              mode='wallet'
+              network={current.network}
+              address={address}
+              lightning={lightning.data}
+              currency={currency}
+              btcRate={rates.data?.btc}
+            />
+          )}
         </aside>
       </div>
       {network.data && <ConnectionCard info={network.data} />}
@@ -382,7 +394,9 @@ export function OrderPayment({
   initial: BuyerOrder | SellerOrder
   hideStatus?: boolean
 }) {
-  const { network, wallet, lock, onWallet } = usePairedNode()
+  const { network, wallet, rates, lock, onWallet } = usePairedNode()
+  const [onrampAddress, setOnrampAddress] = useState<string | null>(null)
+  const [onrampBusy, setOnrampBusy] = useState(false)
   const [error, setError] = useState(''),
     [sending, setSending] = useState(false),
     [step, setStep] = useState<
@@ -700,6 +714,26 @@ export function OrderPayment({
                         : 'Open wallet'}
                     </button>
                   </p>
+                )}
+                {view.balance?.kind === 'short' && (orderNetwork ?? net) && (
+                  <CheckoutOnrampBridge
+                    network={orderNetwork ?? net!}
+                    address={onrampAddress ?? wallet.data?.receiveAddress ?? null}
+                    dueSats={due}
+                    spendableSats={wallet.data?.balance.spendableSats ?? 0}
+                    currency={'USD'}
+                    btcRate={rates.data?.btc}
+                    onFreshAddress={() => {
+                      if (onrampBusy) return
+                      setOnrampBusy(true)
+                      void newWalletAddress()
+                        .then(fresh => setOnrampAddress(fresh.address))
+                        .catch(() => {})
+                        .finally(() => setOnrampBusy(false))
+                    }}
+                    onRefreshWallet={() => void wallet.refresh()}
+                    onReadyToPay={() => void wallet.refresh()}
+                  />
                 )}
                 {wallet.data?.syncError && (
                   <p className='ob-pay-note is-blocking'>

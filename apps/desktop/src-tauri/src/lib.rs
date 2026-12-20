@@ -47,7 +47,8 @@ pub fn run() {
             check_for_updates,
             install_available_update,
             cancel_update_download,
-            set_automatic_updates
+            set_automatic_updates,
+            open_external_url
         ])
         .menu(build::menu)
         .on_menu_event(|app, event| {
@@ -210,6 +211,25 @@ fn cancel_update_download(app: AppHandle) -> updates::UpdateStatus {
 #[tauri::command]
 fn set_automatic_updates(app: AppHandle, enabled: bool) -> Result<updates::UpdateStatus, String> {
     updates::apply_automatic(&app, enabled)
+}
+
+/// Open an http(s) URL in the system browser. Required for non-custodial
+/// on-ramps (Coinbase Onramp blocks WebViews). Rejects other schemes.
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    let parsed: tauri::Url = trimmed
+        .parse()
+        .map_err(|_| "That is not a valid link.".to_string())?;
+    match parsed.scheme() {
+        "http" | "https" => {
+            if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                return Err("That link is not safe to open.".into());
+            }
+            node::open_url(trimmed)
+        }
+        _ => Err("Only http(s) links can be opened in the system browser.".into()),
+    }
 }
 
 pub(crate) fn app_data_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {

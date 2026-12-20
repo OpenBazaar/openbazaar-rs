@@ -6750,3 +6750,47 @@ body:has(.ob-sales-detail-dialog[open]) .ob-content { overflow:hidden; }
     font-size: 16px !important;
   }
 }
+
+/* Non-custodial fiat→crypto on-ramp (Wallet + Checkout) */
+.ob-onramp { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--ob-line); display: grid; gap: 14px; }
+.ob-onramp.is-checkout { margin-top: 12px; padding: 14px; border: 1px solid var(--ob-line); border-radius: 10px; background: var(--ob-paper); }
+.ob-onramp > h3 { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.4; }
+.ob-onramp-shortfall p { margin: 0; font-size: 14px; line-height: 1.55; }
+.ob-onramp-tabs,
+.ob-onramp-receive-modes { display: flex; flex-wrap: wrap; gap: 8px; }
+.ob-onramp-tabs > button,
+.ob-onramp-receive-modes > button {
+  appearance: none; border: 1px solid var(--ob-line); background: var(--ob-surface); color: var(--ob-secondary);
+  border-radius: 8px; padding: 8px 12px; font: inherit; font-size: 13px; line-height: 1.3; cursor: pointer;
+}
+.ob-onramp-tabs > button.is-active,
+.ob-onramp-receive-modes > button.is-active {
+  color: var(--ob-ink); border-color: var(--ob-ink); background: var(--ob-paper);
+}
+.ob-onramp-disclosure,
+.ob-onramp-note,
+.ob-onramp-guidance { margin: 0; font-size: 13px; line-height: 1.55; color: var(--ob-secondary); }
+.ob-onramp-disclosure { padding: 10px 12px; border-radius: 8px; background: var(--ob-paper); border: 1px solid var(--ob-line); }
+.ob-onramp-destination { display: grid; gap: 12px; }
+.ob-onramp-receive { display: grid; gap: 12px; }
+.ob-onramp-receive .ob-field { display: grid; gap: 6px; font-size: 13px; color: var(--ob-secondary); }
+.ob-onramp-receive .ob-field input {
+  font: inherit; font-size: 15px; color: var(--ob-ink); padding: 10px 12px;
+  border: 1px solid var(--ob-line); border-radius: 8px; background: var(--ob-surface);
+}
+.ob-onramp-providers { display: grid; gap: 12px; }
+.ob-onramp-provider {
+  display: grid; gap: 8px; padding: 14px; border: 1px solid var(--ob-line);
+  border-radius: 10px; background: var(--ob-surface);
+}
+.ob-onramp-provider > header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; }
+.ob-onramp-provider > header strong { font-size: 14px; font-weight: 600; }
+.ob-onramp-provider > header span,
+.ob-onramp-provider > p { margin: 0; font-size: 13px; line-height: 1.5; color: var(--ob-secondary); }
+.ob-onramp-provider-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.ob-onramp-watching,
+.ob-onramp-ready { margin: 0; font-size: 14px; line-height: 1.5; }
+.ob-onramp-watching { color: var(--ob-secondary); }
+.ob-onramp-ready { color: var(--ob-ink); font-weight: 600; }
+.ob-checkout-onramp { display: grid; gap: 10px; margin-top: 10px; }
+.ob-wallet-receive-panel .ob-onramp { border-top-color: var(--ob-line); }
