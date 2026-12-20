@@ -49,6 +49,7 @@ import {
   unlockWallet,
   type Quote
 } from './walletLock'
+import { fiatView } from './walletFiat'
 import { usePairedNode } from './marketplace/NodePayments'
 import {
   fetchXmrWallet,
@@ -206,7 +207,11 @@ export function NativeNetworkBadge() {
   return (
     <Text
       accessibilityLiveRegion='polite'
-      style={[s.badge, network.data?.network === 'testnet4' && s.testnet]}
+      style={[
+        s.badge,
+        network.data?.network === 'testnet4' && s.testnet,
+        network.data?.network === 'mainnet' && s.mainnet
+      ]}
     >
       {network.error
         ? 'Network unavailable · payments disabled'
@@ -274,6 +279,10 @@ export function NativeWallet({
   const current = wallet.data,
     mismatch =
       current && network.data && current.network !== network.data.network
+  const needsBackup =
+    !!lock.data && (lock.data.state === 'setup' || !lock.data.backupConfirmed)
+  const receiveBlocked =
+    current?.network === 'mainnet' && needsBackup
   const address =
     fresh?.network === current?.network
       ? fresh?.address
@@ -325,6 +334,10 @@ export function NativeWallet({
           </Text>
           {mismatch ? (
             <Text style={s.error}>Wallet and node networks do not match.</Text>
+          ) : receiveBlocked ? (
+            <Text style={s.error}>
+              Confirm your recovery phrase backup before receiving real bitcoin.
+            </Text>
           ) : address ? (
             <>
               <Qr value={bitcoinUri(address)} />
@@ -633,7 +646,7 @@ export function NativeOrderPayment({
   initial: BuyerOrder | SellerOrder
 }) {
   const id = 'id' in initial ? initial.id : initial.orderId
-  const { network, wallet, lock: walletLock, onWallet } = usePairedNode()
+  const { network, wallet, lock: walletLock, rates, onWallet } = usePairedNode()
   const resource = useNodeResource(
     () => fetchOrder(id),
     12000,
@@ -659,6 +672,15 @@ export function NativeOrderPayment({
     [step, setStep] = useState<'unlock' | Quote | null>(null),
     [passphrase, setPassphrase] = useState('')
   const lock = useRef(false)
+  const spendFiat =
+    step && step !== 'unlock' && step.network === 'mainnet'
+      ? fiatView({
+          coins: step.amountSats / 1e8,
+          rate: rates.data?.btc,
+          currency: 'USD',
+          testCoins: false
+        })
+      : null
   const view = paymentStatusView({
     network: orderNet ?? net ?? 'testnet4',
     status: order.status,
@@ -897,6 +919,9 @@ export function NativeOrderPayment({
                     Pay {step.amountSats.toLocaleString()} sats (
                     {bitcoinAmount(step.amountSats)} BTC) to {order.seller}.
                     Network fee at most {step.feeCapSats.toLocaleString()} sats.
+                    {spendFiat
+                      ? ` Estimated value ${spendFiat.estimate ?? spendFiat.note ?? 'Price unavailable'}.`
+                      : ''}
                   </Text>
                   <Copy label='Payment address' value={step.address} />
                   <Text style={s.body}>
@@ -979,6 +1004,7 @@ const s = StyleSheet.create({
     padding: 10
   },
   testnet: { color: '#714b0a', backgroundColor: '#fff0c9' },
+  mainnet: { color: '#1f5c45', backgroundColor: '#eef6f1' },
   error: { color: '#9f2f2f', fontSize: 15, lineHeight: 23, marginVertical: 12 },
   copy: { gap: 8, marginVertical: 12 },
   input: {

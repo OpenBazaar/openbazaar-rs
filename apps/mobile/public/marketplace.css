@@ -3221,6 +3221,18 @@ svg {
 .ob-network-pill > summary:hover { border-color: var(--ob-line-hover, #374151); color: var(--ob-ink); }
 .ob-network-pill.is-offline > summary .ob-status-dot { background: #b97761; }
 .ob-network-pill.is-loading > summary .ob-status-dot { background: #c1a76e; }
+.ob-network-pill.is-testnet > summary { color: #6b4a0e; background: #fbf4e2; border-color: #efe3c4; }
+.ob-network-pill.is-testnet > summary .ob-status-dot { background: #c08a2a; }
+.ob-network-pill.is-testnet > summary:hover { border-color: #e0c98a; color: #5a3d0c; }
+.ob-network-pill.is-mainnet > summary { color: #1f5c45; background: #eef6f1; border-color: #cfe0d6; }
+.ob-network-pill.is-mainnet > summary .ob-status-dot { background: #3d8f6e; }
+.ob-network-pill.is-mainnet > summary:hover { border-color: #b7d0c3; color: #174a37; }
+:root[data-ob-theme="dark"] .ob-network-pill.is-testnet > summary { color: #eed29a; background: #231f17; border-color: #3a3121; }
+:root[data-ob-theme="dark"] .ob-network-pill.is-testnet > summary .ob-status-dot { background: #e0ab4c; }
+:root[data-ob-theme="dark"] .ob-network-pill.is-testnet > summary:hover { border-color: #5a4a2c; color: #f3ddb0; }
+:root[data-ob-theme="dark"] .ob-network-pill.is-mainnet > summary { color: #b7dccb; background: #17241e; border-color: #2a4036; }
+:root[data-ob-theme="dark"] .ob-network-pill.is-mainnet > summary .ob-status-dot { background: #6fbf9a; }
+:root[data-ob-theme="dark"] .ob-network-pill.is-mainnet > summary:hover { border-color: #3d5c4d; color: #d4eee3; }
 .ob-network-pill-panel {
   position: absolute;
   right: 0;
