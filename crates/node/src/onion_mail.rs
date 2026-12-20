@@ -11,7 +11,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bitcoin::hashes::{sha256, Hash};
@@ -219,23 +220,42 @@ impl Node {
         });
         let gate = running.shop();
         let requests = running.take_requests();
+        let discovery_in_flight = Arc::new(AtomicUsize::new(0));
         let serve = serve_concurrently(
             requests,
             ONION_IN_FLIGHT,
             ONION_REQUEST_TIMEOUT,
-            |incoming| async move {
-                let result = tormail::serve_request(
-                    incoming,
-                    &self.mailbox,
-                    gate,
-                    |kind, id, body| self.directory_reply(kind, &id, body),
-                    |kind, body| self.directory_submit(kind, body),
-                )
-                .await;
-                match result {
-                    Ok(tormail::Arrival::Letter(id)) => eprintln!("ob-node: stored letter {id}"),
-                    Ok(tormail::Arrival::Shop) | Ok(tormail::Arrival::Query) => {}
-                    Err(err) => eprintln!("ob-node: {err}"),
+            |incoming| {
+                let discovery_in_flight = Arc::clone(&discovery_in_flight);
+                async move {
+                    let result = tormail::serve_request(
+                        incoming,
+                        &self.mailbox,
+                        gate,
+                        |kind, id, body| {
+                            if tormail::is_discovery_query(kind) {
+                                let current = discovery_in_flight.fetch_add(1, Ordering::Relaxed);
+                                if current >= ONION_DISCOVERY_BUDGET {
+                                    discovery_in_flight.fetch_sub(1, Ordering::Relaxed);
+                                    return None;
+                                }
+                                let reply = self.directory_reply(kind, &id, body);
+                                discovery_in_flight.fetch_sub(1, Ordering::Relaxed);
+                                reply
+                            } else {
+                                self.directory_reply(kind, &id, body)
+                            }
+                        },
+                        |kind, body| self.directory_submit(kind, body),
+                    )
+                    .await;
+                    match result {
+                        Ok(tormail::Arrival::Letter(id)) => {
+                            eprintln!("ob-node: stored letter {id}")
+                        }
+                        Ok(tormail::Arrival::Shop) | Ok(tormail::Arrival::Query) => {}
+                        Err(err) => eprintln!("ob-node: {err}"),
+                    }
                 }
             },
         );
@@ -257,6 +277,8 @@ impl Node {
 /// Streams served at once on the onion, so one slow client does not hold up
 /// the rest.
 const ONION_IN_FLIGHT: usize = 32;
+/// Concurrent inbound discovery answers, so INV/GET/PEX cannot starve letters.
+const ONION_DISCOVERY_BUDGET: usize = 8;
 /// A client still unanswered after this is dropped to free its slot.
 const ONION_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 

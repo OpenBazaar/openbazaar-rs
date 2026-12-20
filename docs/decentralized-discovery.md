@@ -1,6 +1,6 @@
 # Decentralized Catalog Replication Network
 
-Status: **Phases 1–2 implemented** (free discovery + market merge; incremental INV/GET replication, journal cursors, immediate publish push). Phases 3–4 (warm Arti replica mesh / peer exchange; PoW leases) are specified here for rollout.
+Status: **Phases 1–3 implemented** (free discovery + market merge; incremental INV/GET replication, journal cursors, immediate publish push; reusable Tor transport, warm replica mesh, bounded PEX). Phase 4 (PoW leases / abuse resistance) remains specified here for rollout.
 
 This document is the technical specification for permissionless store and listing discovery in `openbazaar-rs`. Paths, structs, and behaviors are grounded in the current `main` tree unless marked as Phase 3+.
 
@@ -87,7 +87,7 @@ Sellers already queue store + listings + `OBCX` via `Node::queue_catalog_index` 
 
 ### Transport
 
-`crates/tormail` `OBQR` / `OBSB` framing on the order onion port. Existing query kinds: seed, store, listings, inbox, admissions, head, catalog index, admission index. Phase 1 adds discovery INV. Phase 2 adds selective GET and journal catch-up (below).
+`crates/tormail` `OBQR` / `OBSB` framing on the order onion port. Existing query kinds: seed, store, listings, inbox, admissions, head, catalog index, admission index. Phase 1 adds discovery INV. Phase 2 adds selective GET and journal catch-up (below). Phase 3 adds bounded peer exchange (`QUERY_PEX`).
 
 ---
 
@@ -149,13 +149,16 @@ Local modules:
 - `crates/node/src/discovery_journal.rs` — append-only change journal + opaque cursors (`OBCJ`) with bounded retention and expired-cursor snapshot fallback
 - `crates/node/src/discovery_push.rs` — persisted immediate-publish retry queue (store + `OBCX` + changed listings) to ~3 introduction/replica peers without waiting on the 60s directory loop
 
-### Phase 3: warm replica mesh (specified, not implemented)
+### Phase 3: warm replica mesh (implemented)
 
-Any node may opt in as a persistent replica (no operator gate):
+Any node may opt in as a persistent replica with `--discovery-replica` (no operator gate):
 
-- Maintain ~4–8 warm peer connections over `crates/tormail`.
-- Exchange INV / journal catch-up among mesh peers (Phase 2 messages).
-- Peer exchange / discovery of warm replicas beyond introduction hosts.
+- Reuse one Arti client (or configured external Tor SOCKS5) across discovery dials via `discovery_transport.rs`.
+- Maintain ~4–8 warm peers (`--discovery-warm`, default 6) with backoff / health in `discovery_peers.rs`.
+- Exchange INV / journal catch-up among mesh peers (Phase 2 messages) from `discovery_mesh.rs`.
+- Bounded peer exchange (`QUERY_PEX` = 13) and independent `--bootstrap-replica` seeds (persisted peer table; eclipse-resistant ingest).
+- Sellers push to up to 3 healthy peers from the peer table (fallback: capped introduction hosts).
+- Inbound discovery answers share the onion listener but are capped (`ONION_DISCOVERY_BUDGET`) so they cannot starve letters/shop traffic.
 
 Follow lists remain local and sealed; mesh messages never carry follow edges.
 
@@ -270,10 +273,16 @@ Phase 1: if a catalog index is held for the store, pull again when any index has
 |---|---|
 | **1 — Free discovery** | Spec; `discovery` module; INV query; market merge; publish decoupling; listing reconciliation; tests |
 | **2 — Incremental replication** (this PR) | Paginated INV; `GET_INDEX` / `GET_RECORDS`; journal + opaque cursors; immediate publish push + retry queue; tests |
-| **3 — Warm replica mesh** | Persistent warm Arti replica mode; peer set / exchange; mesh INV + cursor catch-up |
+| **3 — Warm replica mesh** (this PR) | Persistent warm Arti/SOCKS transport; peer set / PEX; mesh INV + cursor catch-up; push to ~3 peers |
 | **4 — Abuse resistance** | PoW leases, budgets, quotas, retention; bonds for ranking only |
 
 ---
+
+## Test plan (Phase 3)
+
+1. `cargo test -p ob-node --lib discovery_phase3` — independent replica mesh without seed intros (Seller→A→B→Buyer), eclipse-bounded PEX, peer persistence, reusable Arti/SOCKS transport, push-target cap, Phase 1–2 privacy intact.
+2. `cargo test -p tormail --lib` — framing for kinds 9–13 (`QUERY_PEX`) and discovery-kind helpers.
+3. `cargo test -p ob-node --lib discovery_phase2` — Phase 2 regressions.
 
 ## Test plan (Phase 2)
 
@@ -300,10 +309,13 @@ Phase 1: if a catalog index is held for the store, pull again when any index has
 | Path | Role |
 |---|---|
 | `docs/decentralized-discovery.md` | This spec |
-| `crates/tormail/src/transport.rs` | `QUERY_DISCOVERY_INV`, `QUERY_GET_INDEX`, `QUERY_GET_RECORDS`, `QUERY_JOURNAL_SINCE` |
+| `crates/tormail/src/transport.rs` | `QUERY_DISCOVERY_INV`, `QUERY_GET_INDEX`, `QUERY_GET_RECORDS`, `QUERY_JOURNAL_SINCE`, `QUERY_PEX` |
 | `crates/node/src/discovery.rs` | Discovered-store collection; INV / record codecs |
 | `crates/node/src/discovery_journal.rs` | Change journal + opaque cursors |
 | `crates/node/src/discovery_push.rs` | Immediate publish retry queue |
+| `crates/node/src/discovery_transport.rs` | Reusable Arti / SOCKS5 directory dialer |
+| `crates/node/src/discovery_peers.rs` | Bounded peer table, PEX codec, eclipse bounds |
+| `crates/node/src/discovery_mesh.rs` | Warm mesh worker + bootstrap seeding |
 | `crates/node/src/directory.rs` | INV/GET answers; selective pull; submit → discovery; push hooks |
 | `crates/node/src/admission.rs` | Fee path remains optional curation |
 | `crates/node/src/replicas.rs` | Untouched privacy boundary for follows |

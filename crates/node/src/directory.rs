@@ -17,11 +17,9 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{Read, Write};
-use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -33,96 +31,58 @@ use openbazaar_protocol::{
 use serde_json::{json, Value};
 
 use crate::directory_head::Heads;
+use crate::discovery_transport::DirectoryTransport;
 use crate::http::{json_body, json_error, local_guard, Client};
 use crate::orders::OrderError;
 use crate::seeds::DOCUMENT_KEY;
 use crate::{listing_value, Error, Node};
 
-const DIRECTORY_TIMEOUT: Duration = Duration::from_secs(60);
-const FRAME_VERSION: u8 = 1;
-static NEXT_DIR_STREAM: AtomicU64 = AtomicU64::new(0);
-
 /// One compiled introduction. A checksum that Arti refuses is "down": the
 /// pull skips it and keeps what is already stored.
 struct Introduction {
     onion: String,
-    state_dir: PathBuf,
-    proxy: Option<String>,
+    transport: Arc<DirectoryTransport>,
 }
 
 impl Source for Introduction {
     fn seed_bytes(&self) -> Result<Vec<u8>, String> {
-        ask(
-            &self.state_dir,
-            &self.onion,
-            self.proxy.as_deref(),
-            tormail::QUERY_SEED,
-            [0u8; 32],
-        )?
-        .ok_or_else(|| "introduction has no document".into())
+        self.transport
+            .ask(&self.onion, tormail::QUERY_SEED, [0u8; 32])?
+            .ok_or_else(|| "introduction has no document".into())
     }
 
     fn head_bytes(&self) -> Result<Option<Vec<u8>>, String> {
-        ask(
-            &self.state_dir,
-            &self.onion,
-            self.proxy.as_deref(),
-            tormail::QUERY_HEAD,
-            [0u8; 32],
-        )
+        self.transport
+            .ask(&self.onion, tormail::QUERY_HEAD, [0u8; 32])
     }
 
     fn store_bytes(&self, id: &[u8; 32]) -> Result<Option<Vec<u8>>, String> {
-        ask(
-            &self.state_dir,
-            &self.onion,
-            self.proxy.as_deref(),
-            tormail::QUERY_STORE,
-            *id,
-        )
+        self.transport.ask(&self.onion, tormail::QUERY_STORE, *id)
     }
 
     fn listing_bytes(&self, id: &[u8; 32]) -> Result<Vec<Vec<u8>>, String> {
-        match ask(
-            &self.state_dir,
-            &self.onion,
-            self.proxy.as_deref(),
-            tormail::QUERY_LISTINGS,
-            *id,
-        )? {
+        match self
+            .transport
+            .ask(&self.onion, tormail::QUERY_LISTINGS, *id)?
+        {
             Some(blob) => split_listings(&blob),
             None => Ok(Vec::new()),
         }
     }
 
     fn admission_bytes(&self, cursor: &[u8; 32]) -> Result<Option<Vec<u8>>, String> {
-        ask(
-            &self.state_dir,
-            &self.onion,
-            self.proxy.as_deref(),
-            tormail::QUERY_ADMISSIONS,
-            *cursor,
-        )
+        self.transport
+            .ask(&self.onion, tormail::QUERY_ADMISSIONS, *cursor)
     }
 
     fn catalog_index_bytes(&self, id: &[u8; 32]) -> Result<Option<Vec<u8>>, String> {
-        ask(
-            &self.state_dir,
-            &self.onion,
-            self.proxy.as_deref(),
-            tormail::QUERY_CATALOG_INDEX,
-            *id,
-        )
+        self.transport
+            .ask(&self.onion, tormail::QUERY_CATALOG_INDEX, *id)
     }
 
     fn admission_index_bytes(&self) -> Result<Option<Vec<u8>>, String> {
-        ask(
-            &self.state_dir,
-            &self.onion,
-            self.proxy.as_deref(),
-            tormail::QUERY_ADMISSION_INDEX,
-            [0u8; 32],
-        )
+        self.transport
+            .ask(&self.onion, tormail::QUERY_ADMISSION_INDEX, [0u8; 32])
     }
 
     fn discovery_inv_bytes(&self) -> Result<Option<Vec<u8>>, String> {
@@ -130,13 +90,8 @@ impl Source for Introduction {
     }
 
     fn discovery_inv_page(&self, cursor: &[u8; 32]) -> Result<Option<Vec<u8>>, String> {
-        ask(
-            &self.state_dir,
-            &self.onion,
-            self.proxy.as_deref(),
-            tormail::QUERY_DISCOVERY_INV,
-            *cursor,
-        )
+        self.transport
+            .ask(&self.onion, tormail::QUERY_DISCOVERY_INV, *cursor)
     }
 
     fn get_index_bytes(
@@ -147,299 +102,46 @@ impl Source for Introduction {
         let body = sequence
             .map(crate::discovery::encode_get_index_body)
             .unwrap_or([0u8; 8]);
-        ask_with_body(
-            &self.state_dir,
-            &self.onion,
-            self.proxy.as_deref(),
-            tormail::QUERY_GET_INDEX,
-            *id,
-            &body,
-        )
+        self.transport
+            .ask_with_body(&self.onion, tormail::QUERY_GET_INDEX, *id, &body)
     }
 
     fn get_records_bytes(&self, hashes: &[[u8; 32]]) -> Result<Option<Vec<u8>>, String> {
-        let body: Vec<u8> = hashes.iter().flat_map(|hash| hash.iter().copied()).collect();
-        ask_with_body(
-            &self.state_dir,
-            &self.onion,
-            self.proxy.as_deref(),
-            tormail::QUERY_GET_RECORDS,
-            [0u8; 32],
-            &body,
-        )
+        let body: Vec<u8> = hashes
+            .iter()
+            .flat_map(|hash| hash.iter().copied())
+            .collect();
+        self.transport
+            .ask_with_body(&self.onion, tormail::QUERY_GET_RECORDS, [0u8; 32], &body)
     }
 
     fn journal_since_bytes(&self, cursor: &[u8]) -> Result<Option<Vec<u8>>, String> {
-        ask_with_body(
-            &self.state_dir,
-            &self.onion,
-            self.proxy.as_deref(),
-            tormail::QUERY_JOURNAL_SINCE,
-            [0u8; 32],
-            cursor,
-        )
-    }
-}
-
-fn socks5_connect(
-    proxy: &str,
-    host: &str,
-    port: u16,
-    timeout: Duration,
-) -> Result<TcpStream, String> {
-    let addr = crate::egress::proxy_addr(proxy)?;
-    let mut stream = TcpStream::connect_timeout(&addr, timeout).map_err(|err| err.to_string())?;
-    stream
-        .set_read_timeout(Some(timeout))
-        .map_err(|err| err.to_string())?;
-    stream
-        .set_write_timeout(Some(timeout))
-        .map_err(|err| err.to_string())?;
-
-    // Offer no-auth (0) and username/password (2) so Tor's IsolateSOCKSAuth gives a fresh circuit.
-    stream
-        .write_all(&[5, 2, 0, 2])
-        .map_err(|err| err.to_string())?;
-    let mut method = [0u8; 2];
-    stream
-        .read_exact(&mut method)
-        .map_err(|err| err.to_string())?;
-    if method[0] != 5 {
-        return Err("not a SOCKS5 proxy".into());
-    }
-    if method[1] == 2 {
-        let id = NEXT_DIR_STREAM.fetch_add(1, Ordering::Relaxed);
-        let user = format!("ob-dir-{}-{id}", std::process::id());
-        let pass = b"x";
-        let mut auth = Vec::with_capacity(3 + user.len() + pass.len());
-        auth.push(1);
-        auth.push(u8::try_from(user.len()).map_err(|_| "SOCKS5 username too long".to_string())?);
-        auth.extend_from_slice(user.as_bytes());
-        auth.push(pass.len() as u8);
-        auth.extend_from_slice(pass);
-        stream.write_all(&auth).map_err(|err| err.to_string())?;
-        let mut reply = [0u8; 2];
-        stream
-            .read_exact(&mut reply)
-            .map_err(|err| err.to_string())?;
-        if reply[1] != 0 {
-            return Err("SOCKS5 auth rejected".into());
-        }
-    } else if method[1] != 0 {
-        return Err(format!(
-            "SOCKS5 proxy chose unsupported auth method {}",
-            method[1]
-        ));
-    }
-
-    let host_bytes = host.as_bytes();
-    let host_len = u8::try_from(host_bytes.len()).map_err(|_| "onion host too long".to_string())?;
-    let mut cmd = Vec::with_capacity(7 + host_bytes.len());
-    cmd.extend_from_slice(&[5, 1, 0, 3, host_len]);
-    cmd.extend_from_slice(host_bytes);
-    cmd.push((port >> 8) as u8);
-    cmd.push(port as u8);
-    stream.write_all(&cmd).map_err(|err| err.to_string())?;
-
-    let mut hdr = [0u8; 4];
-    stream.read_exact(&mut hdr).map_err(|err| err.to_string())?;
-    if hdr[0] != 5 || hdr[1] != 0 {
-        return Err(format!("SOCKS5 CONNECT failed with code {}", hdr[1]));
-    }
-    match hdr[3] {
-        1 => {
-            let mut skip = [0u8; 6];
-            stream
-                .read_exact(&mut skip)
-                .map_err(|err| err.to_string())?;
-        }
-        3 => {
-            let mut len = [0u8; 1];
-            stream.read_exact(&mut len).map_err(|err| err.to_string())?;
-            let mut skip = vec![0u8; len[0] as usize + 2];
-            stream
-                .read_exact(&mut skip)
-                .map_err(|err| err.to_string())?;
-        }
-        4 => {
-            let mut skip = [0u8; 18];
-            stream
-                .read_exact(&mut skip)
-                .map_err(|err| err.to_string())?;
-        }
-        other => return Err(format!("SOCKS5 unknown address type {other}")),
-    }
-    Ok(stream)
-}
-
-fn submit_via_socks5(
-    proxy: &str,
-    onion: &tormail::OnionAddress,
-    kind: u8,
-    body: &[u8],
-) -> Result<bool, String> {
-    if body.len() > tormail::MAX_QUERY_LEN {
-        return Err("directory submission too large".into());
-    }
-    let len =
-        u32::try_from(body.len()).map_err(|_| "directory submission too large".to_string())?;
-    let mut stream = socks5_connect(
-        proxy,
-        onion.as_str(),
-        tormail::ORDER_PORT,
-        DIRECTORY_TIMEOUT,
-    )?;
-    stream
-        .write_all(tormail::SUBMIT_MAGIC)
-        .map_err(|err| err.to_string())?;
-    stream
-        .write_all(&[FRAME_VERSION, kind])
-        .map_err(|err| err.to_string())?;
-    stream
-        .write_all(&len.to_le_bytes())
-        .map_err(|err| err.to_string())?;
-    stream.write_all(body).map_err(|err| err.to_string())?;
-    stream.flush().map_err(|err| err.to_string())?;
-    let mut status = [0u8; 1];
-    stream
-        .read_exact(&mut status)
-        .map_err(|err| err.to_string())?;
-    match status[0] {
-        0 => Ok(true),
-        1 => Ok(false),
-        _ => Err("malformed directory submission reply".into()),
-    }
-}
-
-fn ask_via_socks5(
-    proxy: &str,
-    onion: &tormail::OnionAddress,
-    kind: u8,
-    id: [u8; 32],
-    request_body: &[u8],
-) -> Result<Option<Vec<u8>>, String> {
-    if !request_body.is_empty() && !tormail::query_kind_has_body(kind) {
-        return Err("unexpected directory query body".into());
-    }
-    if request_body.len() > tormail::MAX_QUERY_LEN {
-        return Err("directory query body too large".into());
-    }
-    let mut stream = socks5_connect(
-        proxy,
-        onion.as_str(),
-        tormail::ORDER_PORT,
-        DIRECTORY_TIMEOUT,
-    )?;
-    stream
-        .write_all(tormail::QUERY_MAGIC)
-        .map_err(|err| err.to_string())?;
-    stream
-        .write_all(&[FRAME_VERSION, kind])
-        .map_err(|err| err.to_string())?;
-    stream.write_all(&id).map_err(|err| err.to_string())?;
-    if tormail::query_kind_has_body(kind) {
-        let len =
-            u32::try_from(request_body.len()).map_err(|_| "directory query body too large".to_string())?;
-        stream
-            .write_all(&len.to_le_bytes())
-            .map_err(|err| err.to_string())?;
-        if !request_body.is_empty() {
-            stream
-                .write_all(request_body)
-                .map_err(|err| err.to_string())?;
-        }
-    }
-    stream.flush().map_err(|err| err.to_string())?;
-    let mut status = [0u8; 1];
-    stream
-        .read_exact(&mut status)
-        .map_err(|err| err.to_string())?;
-    let mut len_bytes = [0u8; 4];
-    stream
-        .read_exact(&mut len_bytes)
-        .map_err(|err| err.to_string())?;
-    let len = u32::from_le_bytes(len_bytes) as usize;
-    if len > tormail::MAX_QUERY_LEN {
-        return Err("directory reply too large".into());
-    }
-    let mut body = vec![0u8; len];
-    if len > 0 {
-        stream
-            .read_exact(&mut body)
-            .map_err(|err| err.to_string())?;
-    }
-    match status[0] {
-        0 => Ok(Some(body)),
-        1 => Ok(None),
-        _ => Err("malformed directory query reply".into()),
+        self.transport
+            .ask_with_body(&self.onion, tormail::QUERY_JOURNAL_SINCE, [0u8; 32], cursor)
     }
 }
 
 fn submit_record(
-    state_dir: &Path,
+    transport: &DirectoryTransport,
     onion: &str,
-    proxy: Option<&str>,
     kind: u8,
     body: &[u8],
 ) -> Result<bool, String> {
-    let onion = tormail::OnionAddress::parse(onion).map_err(|err| err.to_string())?;
-    if let Some(proxy) = proxy {
-        return submit_via_socks5(proxy, &onion, kind, body);
-    }
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|err| err.to_string())?;
-    runtime
-        .block_on(async {
-            let client = tormail::open_client(state_dir)?;
-            tokio::time::timeout(
-                DIRECTORY_TIMEOUT,
-                tormail::submit_directory(&client, &onion, kind, body),
-            )
-            .await
-            .map_err(|_| tormail::Error::Transport("introduction timed out"))?
-        })
-        .map_err(|err| err.to_string())
+    transport.submit(onion, kind, body)
 }
 
 fn ask(
-    state_dir: &Path,
+    transport: &DirectoryTransport,
     onion: &str,
-    proxy: Option<&str>,
     kind: u8,
     id: [u8; 32],
 ) -> Result<Option<Vec<u8>>, String> {
-    ask_with_body(state_dir, onion, proxy, kind, id, &[])
+    transport.ask(onion, kind, id)
 }
 
-fn ask_with_body(
-    state_dir: &Path,
-    onion: &str,
-    proxy: Option<&str>,
-    kind: u8,
-    id: [u8; 32],
-    body: &[u8],
-) -> Result<Option<Vec<u8>>, String> {
-    let onion = tormail::OnionAddress::parse(onion).map_err(|err| err.to_string())?;
-    if let Some(proxy) = proxy {
-        return ask_via_socks5(proxy, &onion, kind, id, body);
-    }
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|err| err.to_string())?;
-    runtime
-        .block_on(async {
-            let client = tormail::open_client(state_dir)?;
-            tokio::time::timeout(
-                DIRECTORY_TIMEOUT,
-                tormail::ask_directory_with_body(&client, &onion, kind, id, body),
-            )
-            .await
-            .map_err(|_| tormail::Error::Transport("introduction timed out"))?
-        })
-        .map_err(|err| err.to_string())
+/// Split a length-prefixed listing blob. Mesh peers reuse the same codec.
+pub(crate) fn split_listings_for_mesh(blob: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+    split_listings(blob)
 }
 
 fn split_listings(blob: &[u8]) -> Result<Vec<Vec<u8>>, String> {
@@ -805,7 +507,11 @@ impl Replica {
     }
 
     /// Held catalog index when it meets `min_sequence`.
-    pub(crate) fn get_index(&self, store_id: &[u8; 32], min_sequence: Option<u64>) -> Option<CatalogIndex> {
+    pub(crate) fn get_index(
+        &self,
+        store_id: &[u8; 32],
+        min_sequence: Option<u64>,
+    ) -> Option<CatalogIndex> {
         let index = self.catalog_indexes.get(store_id)?;
         if let Some(min) = min_sequence {
             if index.sequence < min {
@@ -901,7 +607,8 @@ impl Replica {
         match kind {
             tormail::QUERY_GET_INDEX => {
                 let min = crate::discovery::parse_get_index_body(body);
-                self.get_index(id, min).and_then(|index| index.encode().ok())
+                self.get_index(id, min)
+                    .and_then(|index| index.encode().ok())
             }
             tormail::QUERY_GET_RECORDS => {
                 let hashes = crate::discovery::parse_record_hashes(body).ok()?;
@@ -1763,8 +1470,28 @@ fn names_destination(value: &Value) -> bool {
 impl Node {
     /// Ask each compiled introduction. One that does not answer is skipped.
     pub(crate) fn directory_reply(&self, kind: u8, id: &[u8; 32], body: &[u8]) -> Option<Vec<u8>> {
+        if kind == tormail::QUERY_PEX {
+            return self.discovery_pex_reply(body);
+        }
         if kind == tormail::QUERY_JOURNAL_SINCE {
             return self.discovery_journal_reply(body);
+        }
+        if kind == tormail::QUERY_GET_INDEX {
+            let min = crate::discovery::parse_get_index_body(body);
+            if let Ok(replica) = self.seed_replica.lock() {
+                if let Some(index) = replica.get_index(id, min) {
+                    return index.encode().ok();
+                }
+            }
+            return self.discovery_get_index(id, min);
+        }
+        if kind == tormail::QUERY_GET_RECORDS {
+            let hashes = crate::discovery::parse_record_hashes(body).ok()?;
+            let from_replica = self.seed_replica.lock().ok()?.get_records(&hashes);
+            if !from_replica.is_empty() {
+                return Some(from_replica);
+            }
+            return self.discovery_get_records(&hashes);
         }
         if tormail::query_kind_has_body(kind) {
             return self
@@ -1780,12 +1507,16 @@ impl Node {
                 if from_replica.is_some() {
                     return from_replica;
                 }
-                self.catalog()
+                if let Some(bytes) = self
+                    .catalog()
                     .stores
                     .iter()
-                    .find(|store| store.id.as_bytes() == id)?
-                    .encode()
-                    .ok()
+                    .find(|store| store.id.as_bytes() == id)
+                    .and_then(|store| store.encode().ok())
+                {
+                    return Some(bytes);
+                }
+                self.discovery_store_bytes(id)
             }
             tormail::QUERY_LISTINGS => {
                 if from_replica.as_ref().is_some_and(|bytes| !bytes.is_empty()) {
@@ -1802,11 +1533,10 @@ impl Node {
                     out.extend_from_slice(&len.to_le_bytes());
                     out.extend_from_slice(&bytes);
                 }
-                if out.is_empty() {
-                    None
-                } else {
-                    Some(out)
+                if !out.is_empty() {
+                    return Some(out);
                 }
+                self.discovery_listing_bytes(id)
             }
             tormail::QUERY_ADMISSIONS
             | tormail::QUERY_INBOX
@@ -1816,7 +1546,7 @@ impl Node {
                 if from_replica.as_ref().is_some_and(|bytes| !bytes.is_empty()) {
                     return from_replica;
                 }
-                Some(self.discovery_inv_bytes())
+                Some(self.discovery_inv_page_bytes(id))
             }
             _ => None,
         }
@@ -1857,7 +1587,29 @@ impl Node {
         })
     }
 
-    fn own_onions(&self) -> Vec<String> {
+    /// Shared directory dialer. Opens one Arti client, or reuses the configured SOCKS5 proxy.
+    pub(crate) fn directory_transport(&self) -> Result<Arc<DirectoryTransport>, String> {
+        if let Some(have) = self.directory_transport.get() {
+            return Ok(Arc::clone(have));
+        }
+        let transport = DirectoryTransport::open(
+            &self.data_dir.join("tor-client"),
+            self.directory_proxy().as_deref(),
+        )?;
+        eprintln!(
+            "ob-node: directory transport {:?} arti_opens={}",
+            transport.kind(),
+            transport.arti_opens()
+        );
+        let _ = self.directory_transport.set(Arc::clone(&transport));
+        Ok(self
+            .directory_transport
+            .get()
+            .map(Arc::clone)
+            .unwrap_or(transport))
+    }
+
+    pub(crate) fn own_onions(&self) -> Vec<String> {
         let mut onions = Vec::new();
         if let Some(onion) = self.advertised_onion() {
             onions.push(onion);
@@ -2311,9 +2063,8 @@ impl Node {
         for source in sources {
             if let Some(bytes) = &store {
                 if let Err(err) = submit_record(
-                    &source.state_dir,
+                    &source.transport,
                     &source.onion,
-                    source.proxy.as_deref(),
                     tormail::SUBMIT_STORE,
                     bytes,
                 ) {
@@ -2322,9 +2073,8 @@ impl Node {
             }
             if let Some(bytes) = &admission {
                 if let Err(err) = submit_record(
-                    &source.state_dir,
+                    &source.transport,
                     &source.onion,
-                    source.proxy.as_deref(),
                     tormail::SUBMIT_ADMISSION,
                     bytes,
                 ) {
@@ -2333,9 +2083,8 @@ impl Node {
             }
             if let Some(bytes) = &catalog_index {
                 if let Err(err) = submit_record(
-                    &source.state_dir,
+                    &source.transport,
                     &source.onion,
-                    source.proxy.as_deref(),
                     tormail::SUBMIT_CATALOG_INDEX,
                     bytes,
                 ) {
@@ -2355,9 +2104,8 @@ impl Node {
             let mut kept = false;
             for source in sources {
                 if submit_record(
-                    &source.state_dir,
+                    &source.transport,
                     &source.onion,
-                    source.proxy.as_deref(),
                     tormail::SUBMIT_LISTING,
                     bytes,
                 )
@@ -2409,9 +2157,8 @@ impl Node {
                 continue;
             }
             match submit_record(
-                &source.state_dir,
+                &source.transport,
                 &source.onion,
-                source.proxy.as_deref(),
                 tormail::SUBMIT_ADMISSION_INDEX,
                 &bytes,
             ) {
@@ -2454,17 +2201,16 @@ impl Node {
         if peers.is_empty() {
             return;
         }
-        let state_dir = self.data_dir.join("tor-client");
-        let proxy = self.directory_proxy();
+        let transport = match self.directory_transport() {
+            Ok(transport) => transport,
+            Err(err) => {
+                eprintln!("ob-node: propagate OBAX seq {seq}: {err}");
+                return;
+            }
+        };
         thread::spawn(move || {
             for onion in peers {
-                match submit_record(
-                    &state_dir,
-                    &onion,
-                    proxy.as_deref(),
-                    tormail::SUBMIT_ADMISSION_INDEX,
-                    &bytes,
-                ) {
+                match submit_record(&transport, &onion, tormail::SUBMIT_ADMISSION_INDEX, &bytes) {
                     Ok(true) => eprintln!("ob-node: propagated OBAX seq {seq} to {onion}"),
                     Ok(false) => eprintln!("ob-node: {onion} rejected OBAX seq {seq}"),
                     Err(err) => eprintln!("ob-node: propagate OBAX seq {seq} to {onion}: {err}"),
@@ -2478,6 +2224,13 @@ impl Node {
         let tip = self.chain.tip_height().ok();
         pull_into(&self.seed_replica, sources, &DOCUMENT_KEY, own, tip)?;
         self.recheck_admissions();
+        self.pull_discovery(sources)?;
+        self.refresh_market();
+        Ok(())
+    }
+
+    /// Pull free-discovery metadata only. Mesh peers use this without a directory pass.
+    pub(crate) fn pull_discovery_only(&self, sources: &[&dyn Source]) -> Result<(), String> {
         self.pull_discovery(sources)?;
         self.refresh_market();
         Ok(())
@@ -2659,12 +2412,21 @@ impl Node {
 
     fn discovery_push_peers(&self) -> Vec<String> {
         let own = self.own_onions();
+        let from_table = self
+            .discovery_peers
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .push_targets(&own);
+        if !from_table.is_empty() {
+            return from_table;
+        }
         self.seed_replica
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .introduction_hosts()
             .into_iter()
             .filter(|onion| !own.iter().any(|mine| mine == onion))
+            .take(3)
             .collect()
     }
 
@@ -2679,12 +2441,7 @@ impl Node {
         let index_hash = crate::discovery::index_hash(index)?;
         let changed_hashes: Vec<[u8; 32]> = changed_listings
             .iter()
-            .filter_map(|listing| {
-                listing
-                    .content_hash()
-                    .ok()
-                    .map(|hash| *hash.as_bytes())
-            })
+            .filter_map(|listing| listing.content_hash().ok().map(|hash| *hash.as_bytes()))
             .collect();
         {
             let mut journal = self
@@ -2711,7 +2468,10 @@ impl Node {
             .filter_map(|listing| listing.encode().ok())
             .collect();
         let peers = self.discovery_push_peers();
-        let push = self.discovery_push.lock().unwrap_or_else(|err| err.into_inner());
+        let push = self
+            .discovery_push
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         for onion in peers {
             push.enqueue(
                 &onion,
@@ -2724,8 +2484,13 @@ impl Node {
     }
 
     pub(crate) fn flush_discovery_push(&self) {
-        let state_dir = self.data_dir.join("tor-client");
-        let proxy = self.directory_proxy();
+        let transport = match self.directory_transport() {
+            Ok(transport) => transport,
+            Err(err) => {
+                eprintln!("ob-node: discovery push: {err}");
+                return;
+            }
+        };
         let due = self
             .discovery_push
             .lock()
@@ -2736,36 +2501,15 @@ impl Node {
             let onion = job.onion.clone();
             let mut ok = true;
             if let Some(bytes) = &job.store {
-                ok &= submit_record(
-                    &state_dir,
-                    &onion,
-                    proxy.as_deref(),
-                    tormail::SUBMIT_STORE,
-                    bytes,
-                )
-                .ok()
+                ok &= submit_record(&transport, &onion, tormail::SUBMIT_STORE, bytes).ok()
                     == Some(true);
             }
             if let Some(bytes) = &job.index {
-                ok &= submit_record(
-                    &state_dir,
-                    &onion,
-                    proxy.as_deref(),
-                    tormail::SUBMIT_CATALOG_INDEX,
-                    bytes,
-                )
-                .ok()
+                ok &= submit_record(&transport, &onion, tormail::SUBMIT_CATALOG_INDEX, bytes).ok()
                     == Some(true);
             }
             for bytes in &job.listings {
-                ok &= submit_record(
-                    &state_dir,
-                    &onion,
-                    proxy.as_deref(),
-                    tormail::SUBMIT_LISTING,
-                    bytes,
-                )
-                .ok()
+                ok &= submit_record(&transport, &onion, tormail::SUBMIT_LISTING, bytes).ok()
                     == Some(true);
             }
             let queue = self
@@ -2781,6 +2525,10 @@ impl Node {
     }
 
     fn catch_up_from_source(&self, peer: &str, source: &dyn Source) {
+        self.catch_up_from_named_source(peer, source);
+    }
+
+    pub(crate) fn catch_up_from_named_source(&self, peer: &str, source: &dyn Source) {
         let cursor = self
             .discovery_cursors
             .lock()
@@ -2861,14 +2609,12 @@ impl Node {
     fn discovery_journal_reply(&self, body: &[u8]) -> Option<Vec<u8>> {
         let journal = self.discovery_journal.lock().ok()?;
         let catch = journal.since(body).ok()?;
-        Some(crate::discovery_journal::ChangeJournal::encode_catch_up_reply(
-            &catch,
-        ))
+        Some(crate::discovery_journal::ChangeJournal::encode_catch_up_reply(&catch))
     }
 
-    /// INV over discovery + the own store's catalog index, for nodes that are
-    /// not holding introduction replicas of foreign stores.
-    fn discovery_inv_bytes(&self) -> Vec<u8> {
+    /// INV page over discovery + the own store's catalog index, for nodes that
+    /// are not holding introduction replicas of foreign stores.
+    fn discovery_inv_page_bytes(&self, cursor: &[u8; 32]) -> Vec<u8> {
         let discovery = self.discovery.lock().unwrap_or_else(|err| err.into_inner());
         let mut rows: Vec<([u8; 32], Option<CatalogIndex>)> = discovery
             .stores()
@@ -2888,7 +2634,62 @@ impl Node {
                 rows.push((id, index));
             }
         }
-        crate::discovery::encode_inv(rows.iter().map(|(id, index)| (id, index.as_ref())))
+        crate::discovery::encode_inv_after(
+            rows.iter().map(|(id, index)| (id, index.as_ref())),
+            cursor,
+        )
+    }
+
+    fn discovery_store_bytes(&self, id: &[u8; 32]) -> Option<Vec<u8>> {
+        self.discovery
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .get(id)
+            .and_then(|have| have.store.encode().ok())
+    }
+
+    fn discovery_listing_bytes(&self, id: &[u8; 32]) -> Option<Vec<u8>> {
+        let discovery = self.discovery.lock().unwrap_or_else(|err| err.into_inner());
+        let have = discovery.get(id)?;
+        let mut out = Vec::new();
+        for listing in have.listings.values() {
+            let bytes = listing.encode().ok()?;
+            let len = u32::try_from(bytes.len()).ok()?;
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&bytes);
+        }
+        if out.is_empty() {
+            None
+        } else {
+            Some(out)
+        }
+    }
+
+    fn discovery_get_index(&self, id: &[u8; 32], min_sequence: Option<u64>) -> Option<Vec<u8>> {
+        let discovery = self.discovery.lock().unwrap_or_else(|err| err.into_inner());
+        let index = discovery.get(id)?.index.as_ref()?;
+        if let Some(min) = min_sequence {
+            if index.sequence < min {
+                return None;
+            }
+        }
+        index.encode().ok()
+    }
+
+    fn discovery_get_records(&self, hashes: &[[u8; 32]]) -> Option<Vec<u8>> {
+        let discovery = self.discovery.lock().unwrap_or_else(|err| err.into_inner());
+        let mut records = Vec::new();
+        for hash in hashes {
+            for have in discovery.stores().values() {
+                if let Some(listing) = have.listings.get(hash) {
+                    if let Ok(bytes) = listing.encode() {
+                        records.push((crate::discovery::RECORD_LISTING, bytes));
+                    }
+                    break;
+                }
+            }
+        }
+        Some(crate::discovery::encode_records(&records))
     }
 
     /// Follow a store. A record this node already holds goes back in the shop
@@ -2927,20 +2728,18 @@ impl Node {
                 .and_then(|store| store.details.as_ref())
                 .map(|details| details.onion.clone())
         };
-        let state_dir = self.data_dir.join("tor-client");
-        let proxy = self.directory_proxy();
+        let transport = match self.directory_transport() {
+            Ok(transport) => transport,
+            Err(err) => return Err(err),
+        };
         let primary = match onion.as_deref() {
-            Some(onion) if !onion.is_empty() => match ask(
-                &state_dir,
-                onion,
-                proxy.as_deref(),
-                tormail::QUERY_LISTINGS,
-                id,
-            ) {
-                Ok(Some(blob)) => split_listings(&blob),
-                Ok(None) => Ok(Vec::new()),
-                Err(err) => Err(err),
-            },
+            Some(onion) if !onion.is_empty() => {
+                match ask(&transport, onion, tormail::QUERY_LISTINGS, id) {
+                    Ok(Some(blob)) => split_listings(&blob),
+                    Ok(None) => Ok(Vec::new()),
+                    Err(err) => Err(err),
+                }
+            }
             _ => Err("the store record has no onion".into()),
         };
         let fallback = self.introduction_listings(id);
@@ -2957,19 +2756,13 @@ impl Node {
     /// Take a catalog index from the store onion, or from one introduction when
     /// that answer does not verify. A miss leaves the listings unchecked.
     fn keep_opened_index(&self, id: [u8; 32], onion: Option<&str>) {
-        let proxy = self.directory_proxy();
         let from_store = match onion {
             Some(onion) if !onion.is_empty() => {
-                let state_dir = self.data_dir.join("tor-client");
-                ask(
-                    &state_dir,
-                    onion,
-                    proxy.as_deref(),
-                    tormail::QUERY_CATALOG_INDEX,
-                    id,
-                )
-                .ok()
-                .flatten()
+                self.directory_transport().ok().and_then(|transport| {
+                    ask(&transport, onion, tormail::QUERY_CATALOG_INDEX, id)
+                        .ok()
+                        .flatten()
+                })
             }
             _ => None,
         };
@@ -3001,16 +2794,9 @@ impl Node {
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .introduction_hosts();
-        let state_dir = self.data_dir.join("tor-client");
-        let proxy = self.directory_proxy();
+        let transport = self.directory_transport().ok()?;
         for onion in hosts.iter().take(PASS_ATTEMPTS) {
-            if let Ok(Some(bytes)) = ask(
-                &state_dir,
-                onion,
-                proxy.as_deref(),
-                tormail::QUERY_CATALOG_INDEX,
-                id,
-            ) {
+            if let Ok(Some(bytes)) = ask(&transport, onion, tormail::QUERY_CATALOG_INDEX, id) {
                 return Some(bytes);
             }
         }
@@ -3026,17 +2812,10 @@ impl Node {
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .introduction_hosts();
-        let state_dir = self.data_dir.join("tor-client");
-        let proxy = self.directory_proxy();
+        let transport = self.directory_transport()?;
         let mut last = String::from("no introduction answered");
         for onion in hosts.iter().take(PASS_ATTEMPTS) {
-            match ask(
-                &state_dir,
-                onion,
-                proxy.as_deref(),
-                tormail::QUERY_LISTINGS,
-                id,
-            ) {
+            match ask(&transport, onion, tormail::QUERY_LISTINGS, id) {
                 Ok(Some(blob)) => return split_listings(&blob),
                 Ok(None) => return Ok(Vec::new()),
                 Err(err) => last = err,
@@ -3046,8 +2825,13 @@ impl Node {
     }
 
     fn pass_introductions(&self, origin: usize) -> Vec<Introduction> {
-        let state_dir = self.data_dir.join("tor-client");
-        let proxy = self.directory_proxy();
+        let transport = match self.directory_transport() {
+            Ok(transport) => transport,
+            Err(err) => {
+                eprintln!("ob-node: introduction transport: {err}");
+                return Vec::new();
+            }
+        };
         let own = self.own_onions();
         let hosts: Vec<String> = self
             .seed_replica
@@ -3061,8 +2845,7 @@ impl Node {
             .into_iter()
             .map(|onion| Introduction {
                 onion,
-                state_dir: state_dir.clone(),
-                proxy: proxy.clone(),
+                transport: Arc::clone(&transport),
             })
             .collect()
     }
@@ -3242,13 +3025,12 @@ impl Node {
 /// drops terms is not taken here.
 pub(crate) fn pull_onions(dir: &Path, onions: &[String]) -> Result<(u64, Vec<String>), String> {
     let mut replica = Replica::open(dir).map_err(|err| err.to_string())?;
-    let state_dir = dir.join("tor-client");
+    let transport = DirectoryTransport::open(&dir.join("tor-client"), None)?;
     let sources: Vec<Introduction> = onions
         .iter()
         .map(|onion| Introduction {
             onion: onion.clone(),
-            state_dir: state_dir.clone(),
-            proxy: None,
+            transport: Arc::clone(&transport),
         })
         .collect();
     let reported: Vec<Report<'_>> = sources
@@ -3288,16 +3070,10 @@ pub(crate) fn submit_admission_index(
     index
         .verify_signer(&DOCUMENT_KEY)
         .map_err(|err| err.to_string())?;
-    let state_dir = dir.join("tor-client");
+    let transport = DirectoryTransport::open(&dir.join("tor-client"), None)?;
     let mut results = Vec::with_capacity(onions.len());
     for onion in onions {
-        let kept = submit_record(
-            &state_dir,
-            onion,
-            None,
-            tormail::SUBMIT_ADMISSION_INDEX,
-            bytes,
-        )?;
+        let kept = submit_record(&transport, onion, tormail::SUBMIT_ADMISSION_INDEX, bytes)?;
         results.push((onion.clone(), kept));
     }
     Ok(results)
@@ -5991,18 +5767,18 @@ mod tests {
 
         // Simulate vendor submitting store + admission through SOCKS5 proxy (no Arti tor-client created).
         let vendor_state = TempDir::new();
+        let vendor_transport = DirectoryTransport::open_socks5(&proxy_url).unwrap();
+        assert_eq!(vendor_transport.arti_opens(), 0);
         assert!(submit_record(
-            &vendor_state.0,
+            &vendor_transport,
             &onion_b,
-            Some(&proxy_url),
             tormail::SUBMIT_STORE,
             &store.encode().unwrap()
         )
         .unwrap());
         assert!(submit_record(
-            &vendor_state.0,
+            &vendor_transport,
             &onion_b,
-            Some(&proxy_url),
             tormail::SUBMIT_ADMISSION,
             &admit.encode().unwrap()
         )
@@ -6024,10 +5800,10 @@ mod tests {
             .unwrap()
             .expect("intro_a issues OBAX seq 1");
         assert_eq!(seq, 1);
+        let intro_transport = DirectoryTransport::open_socks5(&proxy_url).unwrap();
         assert!(submit_record(
-            &intro_a_dir.0,
+            &intro_transport,
             &onion_b,
-            Some(&proxy_url),
             tormail::SUBMIT_ADMISSION_INDEX,
             &obax_bytes
         )
@@ -6036,8 +5812,7 @@ mod tests {
         // Moderator pulls from intro_b via SOCKS5 and sees the seller admitted!
         let source_b = Introduction {
             onion: onion_b,
-            state_dir: mod_dir.0.join("tor-client"),
-            proxy: Some(proxy_url),
+            transport: DirectoryTransport::open_socks5(&proxy_url).unwrap(),
         };
         let mut moderator = Replica::open(&mod_dir.0).unwrap();
         moderator.pull(&[&source_b], &dir_key, [0u8; 32]).unwrap();
