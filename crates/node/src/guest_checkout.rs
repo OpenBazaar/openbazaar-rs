@@ -8,8 +8,9 @@
 //! (`GET /public/guest-order/{token}`).
 //!
 //! Non-custodial invariants:
-//! - This node never holds buyer funds or generates the seller receive address.
-//! - The seller's `ob-node` mints the BTC address via the normal `/mail` sale path.
+//! - This node never holds buyer funds or generates the seller receive address/invoice.
+//! - The seller's `ob-node` mints the payment target (BTC / Lightning / XMR / ZEC)
+//!   via the normal `/mail` sale path for the requested rail.
 //! - Status responses omit raw shipping addresses and contact PII.
 
 use std::collections::{BTreeMap, HashMap};
@@ -149,7 +150,12 @@ struct GuestSession {
     items_sats: u64,
     shipping_sats: u64,
     amount_sats: u64,
+    /// On-chain BTC address when `rail == "btc"`; empty for other rails.
     address: String,
+    /// `btc` | `ln` | `xmr` | `zec`
+    rail: String,
+    /// Normalized seller payment object (invoice / subaddress / zcash / bip21).
+    payment: Value,
     network: String,
     quote: Value,
     status: String,
@@ -164,12 +170,8 @@ struct GuestSession {
 
 impl GuestSession {
     fn public_json(&self) -> Value {
-        let bip21_uri = format!(
-            "bitcoin:{}?amount={}",
-            self.address,
-            format_btc_amount(self.amount_sats)
-        );
-        json!({
+        let display = payment_display(&self.rail, self.amount_sats, &self.address, &self.payment);
+        let mut out = json!({
             "token": self.token,
             "storeId": self.store_id,
             "storeName": self.store_name,
@@ -182,7 +184,15 @@ impl GuestSession {
             "shippingSats": self.shipping_sats,
             "amountSats": self.amount_sats,
             "address": self.address,
-            "bip21": bip21_uri,
+            "rail": self.rail,
+            "railLabel": rail_label(&self.rail),
+            "paymentTarget": display.target,
+            "paymentTargetLabel": display.target_label,
+            "amountPrimary": display.amount_primary,
+            "amountSecondary": display.amount_secondary,
+            "amountCopy": display.amount_copy,
+            "uri": display.uri,
+            "bip21": display.bip21,
             "network": self.network,
             "quote": self.quote,
             "status": self.status,
@@ -190,9 +200,14 @@ impl GuestSession {
             "receivedSats": self.received_sats,
             "confirmations": self.confirmations,
             "fulfillment": self.fulfillment,
+            "payment": self.payment,
             "created": self.created,
             // shipTo / email / note intentionally omitted
-        })
+        });
+        if self.rail == "ln" {
+            out["invoice"] = json!(self.payment["invoice"].as_str().unwrap_or(""));
+        }
+        out
     }
 
     fn to_disk(&self) -> Value {
@@ -211,6 +226,8 @@ impl GuestSession {
             "shippingSats": self.shipping_sats,
             "amountSats": self.amount_sats,
             "address": self.address,
+            "rail": self.rail,
+            "payment": self.payment,
             "network": self.network,
             "quote": self.quote,
             "status": self.status,
@@ -239,7 +256,9 @@ impl GuestSession {
             items_sats: value["itemsSats"].as_u64()?,
             shipping_sats: value["shippingSats"].as_u64()?,
             amount_sats: value["amountSats"].as_u64()?,
-            address: value["address"].as_str()?.to_string(),
+            address: value["address"].as_str().unwrap_or("").to_string(),
+            rail: value["rail"].as_str().unwrap_or("btc").to_ascii_lowercase(),
+            payment: value.get("payment").cloned().unwrap_or(Value::Null),
             network: value["network"].as_str()?.to_string(),
             quote: value.get("quote").cloned().unwrap_or(Value::Null),
             status: value["status"].as_str()?.to_string(),
@@ -251,6 +270,147 @@ impl GuestSession {
             sale_id: value["saleId"].as_str()?.to_string(),
             pinned_seller: value["pinnedSeller"].as_str().map(str::to_string),
         })
+    }
+}
+
+struct PaymentDisplay {
+    target: String,
+    target_label: String,
+    amount_primary: String,
+    amount_secondary: String,
+    amount_copy: String,
+    uri: String,
+    bip21: String,
+}
+
+fn payment_display(rail: &str, amount_sats: u64, address: &str, payment: &Value) -> PaymentDisplay {
+    match rail {
+        "ln" => {
+            let invoice = payment["invoice"].as_str().unwrap_or("").to_string();
+            let uri = payment["uri"]
+                .as_str()
+                .map(str::to_string)
+                .filter(|u| !u.is_empty())
+                .unwrap_or_else(|| {
+                    if invoice.is_empty() {
+                        String::new()
+                    } else {
+                        format!("lightning:{}", invoice.to_uppercase())
+                    }
+                });
+            PaymentDisplay {
+                target: invoice,
+                target_label: "Lightning invoice".into(),
+                amount_primary: format_sats_commas(amount_sats),
+                amount_secondary: format!("{} BTC", format_btc_amount(amount_sats)),
+                amount_copy: amount_sats.to_string(),
+                uri,
+                bip21: String::new(),
+            }
+        }
+        "xmr" => {
+            let sub = payment["subaddress"].as_str().unwrap_or("").to_string();
+            let amount_xmr = payment["amountXmr"].as_str().unwrap_or("").to_string();
+            let uri = payment["uri"].as_str().unwrap_or("").to_string();
+            PaymentDisplay {
+                target: sub,
+                target_label: "Monero address".into(),
+                amount_primary: if amount_xmr.is_empty() {
+                    format_sats_commas(amount_sats)
+                } else {
+                    format!("{amount_xmr} XMR")
+                },
+                amount_secondary: format_sats_commas(amount_sats),
+                amount_copy: if amount_xmr.is_empty() {
+                    amount_sats.to_string()
+                } else {
+                    amount_xmr
+                },
+                uri,
+                bip21: String::new(),
+            }
+        }
+        "zec" => {
+            let zaddr = payment["zcashAddress"].as_str().unwrap_or("").to_string();
+            let amount_zec = payment["amountZec"].as_str().unwrap_or("").to_string();
+            let uri = payment["uri"].as_str().unwrap_or("").to_string();
+            PaymentDisplay {
+                target: zaddr,
+                target_label: "Zcash address".into(),
+                amount_primary: if amount_zec.is_empty() {
+                    format_sats_commas(amount_sats)
+                } else {
+                    format!("{amount_zec} ZEC")
+                },
+                amount_secondary: format_sats_commas(amount_sats),
+                amount_copy: if amount_zec.is_empty() {
+                    amount_sats.to_string()
+                } else {
+                    amount_zec
+                },
+                uri,
+                bip21: String::new(),
+            }
+        }
+        _ => {
+            let bip21 = if address.is_empty() {
+                String::new()
+            } else {
+                format!("bitcoin:{address}?amount={}", format_btc_amount(amount_sats))
+            };
+            let uri = payment["bip21"]
+                .as_str()
+                .filter(|u| !u.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| bip21.clone());
+            PaymentDisplay {
+                target: address.to_string(),
+                target_label: "Payment address".into(),
+                amount_primary: format!("{} BTC", format_btc_amount(amount_sats)),
+                amount_secondary: format_sats_commas(amount_sats),
+                amount_copy: amount_sats.to_string(),
+                uri,
+                bip21,
+            }
+        }
+    }
+}
+
+fn rail_label(rail: &str) -> &'static str {
+    match rail {
+        "ln" => "Lightning",
+        "xmr" => "Monero",
+        "zec" => "Zcash",
+        _ => "Bitcoin",
+    }
+}
+
+fn format_sats_commas(sats: u64) -> String {
+    let digits: Vec<char> = sats.to_string().chars().collect();
+    let mut out = String::new();
+    let len = digits.len();
+    for (i, ch) in digits.into_iter().enumerate() {
+        if i > 0 && (len - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    format!("{out} sats")
+}
+
+/// Normalize guest `rail` form field: `btc` (default), `ln`, `xmr`, `zec`.
+fn parse_guest_rail(raw: Option<&Value>) -> Result<&'static str, String> {
+    let text = raw
+        .and_then(|v| v.as_str())
+        .unwrap_or("btc")
+        .trim()
+        .to_ascii_lowercase();
+    match text.as_str() {
+        "" | "btc" | "bitcoin" | "onchain" | "on-chain" => Ok("btc"),
+        "ln" | "lightning" => Ok("ln"),
+        "xmr" | "monero" => Ok("xmr"),
+        "zec" | "zcash" => Ok("zec"),
+        _ => Err("Choose a payment method: Bitcoin, Lightning, Monero, or Zcash.".into()),
     }
 }
 
@@ -509,6 +669,7 @@ impl Node {
         listing: &Listing,
         plan: GuestSealPlan,
         mailbox: &StoreKey,
+        rail: &str,
     ) -> Result<SealedLetter, String> {
         let store = *listing.store_id.as_bytes();
         let keys = seed.order_keys(checkout_id, &store);
@@ -516,6 +677,9 @@ impl Node {
         let mut options = BTreeMap::new();
         options.insert("settlement".into(), "direct".into());
         options.insert("replyMode".into(), "pull".into());
+        if rail != "btc" {
+            options.insert("rail".into(), rail.into());
+        }
         let needs_terms =
             listing.commerce.is_some() || plan.variant != VariantId::NONE || plan.service != 0;
         let order = Order::new(
@@ -595,6 +759,9 @@ impl Node {
 
         let (variant, variant_label) = parse_variant(&listing, body.get("variant")).map_err(GuestError::Refused)?;
         let (service, service_label) = parse_service(&listing, body.get("service")).map_err(GuestError::Refused)?;
+        let rail = parse_guest_rail(body.get("rail")).map_err(GuestError::Refused)?;
+        self.ensure_guest_rail(&store, rail)
+            .map_err(|e| GuestError::Refused(e.to_string()))?;
 
         let ship_to = if listing.kind == ListingKind::Physical {
             format_ship_to(body).map_err(GuestError::Refused)?
@@ -654,6 +821,7 @@ impl Node {
                     ship_to,
                 },
                 &mailbox,
+                rail,
             )
             .map_err(GuestError::Failed)?;
 
@@ -687,14 +855,15 @@ impl Node {
         if terms["kind"].as_str() != Some("terms") {
             return Err(GuestError::Failed("The seller did not return payment terms.".into()));
         }
-        let address = terms["address"]
-            .as_str()
-            .filter(|a| !a.is_empty())
-            .ok_or_else(|| GuestError::Failed("The seller did not provide a Bitcoin address.".into()))?
-            .to_string();
         let amount_sats = terms["amountSats"].as_u64().unwrap_or(est_items.saturating_add(est_shipping));
         let items_sats = terms["itemsSats"].as_u64().unwrap_or(est_items);
         let shipping_sats = terms["shippingSats"].as_u64().unwrap_or(est_shipping);
+        let payment = guest_payment_from_terms(&terms, rail, amount_sats, network).map_err(GuestError::Failed)?;
+        let address = payment["address"]
+            .as_str()
+            .or_else(|| payment["onchain"].as_str())
+            .unwrap_or("")
+            .to_string();
         let sale_id = hex(&keys.drop_id.0);
         let token = random_token();
         let session = GuestSession {
@@ -712,6 +881,8 @@ impl Node {
             shipping_sats,
             amount_sats,
             address,
+            rail: rail.to_string(),
+            payment,
             network: self.network.as_str().to_string(),
             quote: terms.get("quote").cloned().unwrap_or(quote),
             status: AWAITING_PAYMENT.to_string(),
@@ -725,6 +896,19 @@ impl Node {
         };
         self.save_guest_session(&session).map_err(GuestError::Failed)?;
         Ok(session.public_json())
+    }
+
+    /// Refuse rails the store does not accept (or this node cannot relay).
+    fn ensure_guest_rail(&self, store: &openbazaar_protocol::Store, rail: &str) -> Result<(), crate::orders::OrderError> {
+        match rail {
+            "btc" => Ok(()),
+            "ln" => self.ln_ready(&store.name),
+            "xmr" => self.xmr_ready(&store.name),
+            "zec" => self.zec_ready(&store.name),
+            _ => Err(crate::orders::OrderError::Invalid(
+                "Choose a payment method: Bitcoin, Lightning, Monero, or Zcash.",
+            )),
+        }
     }
 
     /// Return the public guest-order summary.
@@ -813,11 +997,21 @@ impl Node {
         if let Some(v) = body["confirmations"].as_u64() {
             updated.confirmations = v;
         }
-        if let Some(addr) = body["address"].as_str().filter(|a| !a.is_empty()) {
-            updated.address = addr.to_string();
-        }
         if let Some(v) = body["amountSats"].as_u64() {
             updated.amount_sats = v;
+        }
+        // Refresh payment fields for the active rail when the seller includes them.
+        if let Ok(payment) = guest_payment_from_terms(&body, &updated.rail, updated.amount_sats, network) {
+            if updated.rail == "btc" {
+                if let Some(addr) = payment["address"].as_str().or_else(|| payment["onchain"].as_str()) {
+                    updated.address = addr.to_string();
+                }
+            }
+            updated.payment = payment;
+        } else if updated.rail == "btc" {
+            if let Some(addr) = body["address"].as_str().filter(|a| !a.is_empty()) {
+                updated.address = addr.to_string();
+            }
         }
         if !body["fulfillment"].is_null() {
             updated.fulfillment = body["fulfillment"].clone();
@@ -825,6 +1019,39 @@ impl Node {
             updated.fulfillment = body["tracking"].clone();
         }
         Ok(updated)
+    }
+}
+
+/// Build a normalized payment object from seller terms for the requested rail.
+fn guest_payment_from_terms(
+    terms: &Value,
+    rail: &str,
+    amount_sats: u64,
+    network: NetworkMode,
+) -> Result<Value, String> {
+    match rail {
+        "ln" => crate::lightning::payment_from_terms(terms, network),
+        "xmr" => crate::xmr::payment_from_terms(terms, network.monero()),
+        "zec" => crate::zec::payment_from_terms(terms, network.zcash()),
+        _ => {
+            let address = terms["address"]
+                .as_str()
+                .filter(|a| !a.is_empty())
+                .ok_or_else(|| "The seller did not provide a Bitcoin address.".to_string())?;
+            let parsed = crate::network::address_for(address, network)
+                .map_err(|_| "The seller's payment address is not valid here.".to_string())?;
+            let amount = terms["amountSats"].as_u64().unwrap_or(amount_sats);
+            Ok(json!({
+                "rail": "btc",
+                "network": network.as_str(),
+                "onchain": parsed.to_string(),
+                "address": parsed.to_string(),
+                "amountSats": amount,
+                "bip21": crate::network::bip21(&parsed, bitcoin::Amount::from_sat(amount)),
+                "uri": crate::network::bip21(&parsed, bitcoin::Amount::from_sat(amount)),
+                "watched": ["onchain"],
+            }))
+        }
     }
 }
 
@@ -962,6 +1189,112 @@ mod tests {
     use crate::EscrowConfig;
 
     #[test]
+    fn parse_guest_rail_aliases() {
+        assert_eq!(parse_guest_rail(None).unwrap(), "btc");
+        assert_eq!(parse_guest_rail(Some(&json!("bitcoin"))).unwrap(), "btc");
+        assert_eq!(parse_guest_rail(Some(&json!("Lightning"))).unwrap(), "ln");
+        assert_eq!(parse_guest_rail(Some(&json!("xmr"))).unwrap(), "xmr");
+        assert_eq!(parse_guest_rail(Some(&json!("zcash"))).unwrap(), "zec");
+        assert!(parse_guest_rail(Some(&json!("doge"))).is_err());
+    }
+
+    #[test]
+    fn payment_display_builds_native_wallet_uris() {
+        let addr = "bc1psss48gatk3tde733z88hv74yu7tuum9sc6muskgq6lp2fa6dahmszp7z5v";
+        let btc = payment_display("btc", 130_473, addr, &json!({}));
+        assert!(btc.uri.starts_with("bitcoin:"), "{}", btc.uri);
+        assert!(btc.uri.contains(addr));
+        assert!(btc.uri.contains("amount="));
+        assert_eq!(btc.bip21, btc.uri);
+        assert_eq!(btc.amount_primary, "0.00130473 BTC");
+        assert_eq!(btc.amount_secondary, "130,473 sats");
+
+        let ln = payment_display(
+            "ln",
+            50_000,
+            "",
+            &json!({
+                "invoice": "lnbc1testinvoice",
+                "uri": "lightning:LNBC1TESTINVOICE"
+            }),
+        );
+        assert_eq!(ln.uri, "lightning:LNBC1TESTINVOICE");
+        assert_eq!(ln.target, "lnbc1testinvoice");
+        assert!(ln.amount_primary.contains("50,000"));
+
+        let xmr = payment_display(
+            "xmr",
+            100_000,
+            "",
+            &json!({
+                "subaddress": "83abcXmrSubaddressExample",
+                "amountXmr": "0.012345678901",
+                "uri": "monero:83abcXmrSubaddressExample?tx_amount=0.012345678901"
+            }),
+        );
+        assert!(xmr.uri.starts_with("monero:"));
+        assert!(xmr.amount_primary.contains("XMR"));
+
+        let zec = payment_display(
+            "zec",
+            100_000,
+            "",
+            &json!({
+                "zcashAddress": "u1zcashexample",
+                "amountZec": "0.25",
+                "uri": "zcash:u1zcashexample?amount=0.25"
+            }),
+        );
+        assert!(zec.uri.starts_with("zcash:"));
+        assert!(zec.amount_primary.contains("ZEC"));
+    }
+
+    #[test]
+    fn guest_order_refuses_unsupported_rail() {
+        let chain = MockChain::new();
+        let seller = Peer::spawn_with(&chain, 1, |url| EscrowConfig {
+            mailbox_url: Some(url),
+            ..EscrowConfig::default()
+        });
+        let listing = open_store(&seller.node);
+        let listing_hash = listing["hash"].as_str().unwrap().to_string();
+        let store_id = seller.node.own_record().unwrap().id.to_hex();
+
+        let relay = Peer::spawn_with(&chain, 1, |_| EscrowConfig::default());
+        let (status, _) = request(
+            &relay.node,
+            "POST",
+            "/follows",
+            &json!({ "url": seller.url }).to_string(),
+        );
+        assert!(status.contains("200"), "{status}");
+        std::env::set_var(
+            "OB_GUEST_STORE_ENDPOINTS",
+            format!("{store_id}={}", seller.url.trim_end_matches('/')),
+        );
+
+        let body = json!({
+            "storeId": store_id,
+            "listingHash": listing_hash,
+            "quantity": 1,
+            "rail": "xmr",
+            "shipTo": ship_to(),
+        });
+        let raw = format!(
+            "POST /public/guest-order HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Forwarded-For: 203.0.113.55\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            body.to_string().len(),
+            body
+        );
+        let response = String::from_utf8_lossy(&crate::http::dispatch(&relay.node, raw.as_bytes())).to_string();
+        assert!(
+            response.contains("400") || response.contains("does not accept Monero"),
+            "{response}"
+        );
+        std::env::remove_var("OB_GUEST_STORE_ENDPOINTS");
+    }
+
+
+    #[test]
     fn format_ship_to_includes_optional_email() {
         let body = json!({
             "shipTo": {
@@ -1035,6 +1368,14 @@ mod tests {
         let address = placed["address"].as_str().unwrap();
         assert!(address.starts_with("tb1"), "{address}");
         assert!(placed["amountSats"].as_u64().unwrap() > 0);
+        assert_eq!(placed["rail"], "btc");
+        assert_eq!(placed["railLabel"], "Bitcoin");
+        let uri = placed["uri"].as_str().unwrap();
+        assert!(uri.starts_with("bitcoin:"), "{uri}");
+        assert!(uri.contains(address), "{uri}");
+        assert_eq!(placed["bip21"], uri);
+        assert!(placed["amountPrimary"].as_str().unwrap().contains("BTC"));
+        assert!(placed["amountSecondary"].as_str().unwrap().contains("sats"));
         let token = placed["token"].as_str().unwrap();
         assert_eq!(token.len(), 64);
         assert!(placed.get("shipTo").is_none());

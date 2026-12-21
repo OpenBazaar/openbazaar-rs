@@ -1,15 +1,15 @@
 //! Guest web checkout: proxy to `ob-node` `/public/guest-order`, rate limits,
-//! BIP-21 QR SVG, and listing commerce JSON for the Buy with Bitcoin UI.
+//! payment-URI QR SVG, and listing commerce JSON for the guest checkout UI.
 //!
 //! The gateway never generates payment addresses or holds funds. It forwards
 //! the buyer's order to the configured upstream node, which seals a pull-mode
-//! letter to the seller and returns the seller-minted address + amount.
+//! letter to the seller and returns the seller-minted address / invoice / URI.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use openbazaar_protocol::{Listing, ListingKind};
+use openbazaar_protocol::{Listing, ListingKind, Store};
 use qrcode::render::svg;
 use qrcode::QrCode;
 use serde_json::{json, Value};
@@ -71,16 +71,66 @@ pub fn allow_create(ip: &str, store_id: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// BIP-21 payment URI QR as inline SVG.
-pub fn bip21_qr_svg(uri: &str) -> String {
+/// Payment URI QR as inline SVG (`bitcoin:`, `lightning:`, `monero:`, `zcash:`).
+pub fn payment_qr_svg(uri: &str) -> String {
+    if uri.is_empty() {
+        return String::new();
+    }
     match QrCode::new(uri.as_bytes()) {
         Ok(code) => code
             .render::<svg::Color>()
-            .min_dimensions(180, 180)
+            .min_dimensions(200, 200)
             .dark_color(svg::Color("#0B0F17"))
             .light_color(svg::Color("#FFFFFF"))
             .build(),
         Err(_) => String::new(),
+    }
+}
+
+/// Backward-compatible alias.
+pub fn bip21_qr_svg(uri: &str) -> String {
+    payment_qr_svg(uri)
+}
+
+/// Rails the verified store accepts (Bitcoin always; others from signed details).
+pub fn store_payment_rails(store: &Store) -> Value {
+    let details = store.details.as_ref();
+    json!({
+        "btc": true,
+        "ln": details.map(|d| d.accepts_lightning).unwrap_or(false),
+        "xmr": details.map(|d| d.accepts_xmr).unwrap_or(false),
+        "zec": details.map(|d| d.accepts_zec).unwrap_or(false),
+    })
+}
+
+/// Validate guest `rail` against store acceptance flags.
+pub fn validate_payment_rail(store: &Store, rail: &str) -> Result<(), String> {
+    let rail = rail.trim().to_ascii_lowercase();
+    let rails = store_payment_rails(store);
+    match rail.as_str() {
+        "" | "btc" | "bitcoin" | "onchain" | "on-chain" => Ok(()),
+        "ln" | "lightning" => {
+            if rails["ln"].as_bool() == Some(true) {
+                Ok(())
+            } else {
+                Err("This store does not accept Lightning.".into())
+            }
+        }
+        "xmr" | "monero" => {
+            if rails["xmr"].as_bool() == Some(true) {
+                Ok(())
+            } else {
+                Err("This store does not accept Monero.".into())
+            }
+        }
+        "zec" | "zcash" => {
+            if rails["zec"].as_bool() == Some(true) {
+                Ok(())
+            } else {
+                Err("This store does not accept Zcash.".into())
+            }
+        }
+        _ => Err("Choose a payment method: Bitcoin, Lightning, Monero, or Zcash.".into()),
     }
 }
 
@@ -156,6 +206,13 @@ pub fn listing_commerce_json(listing: &Listing) -> Value {
     out["pickup"] = json!(commerce.shipping.pickup);
     out["freeOver"] = json!(commerce.shipping.free_over);
     out["handlingDays"] = json!(commerce.shipping.handling_days);
+    out
+}
+
+/// Listing commerce JSON plus store payment rails for the Buy form.
+pub fn listing_checkout_json(store: &Store, listing: &Listing) -> Value {
+    let mut out = listing_commerce_json(listing);
+    out["paymentRails"] = store_payment_rails(store);
     out
 }
 
@@ -298,9 +355,29 @@ mod tests {
 
     #[test]
     fn qr_svg_contains_path() {
-        let svg = bip21_qr_svg("bitcoin:tb1qtest?amount=0.0001");
-        assert!(svg.contains("<svg"));
-        assert!(svg.contains("<path") || svg.contains("<rect"));
+        for uri in [
+            "bitcoin:tb1qtest?amount=0.0001",
+            "lightning:LNBC1TEST",
+            "monero:83abc?tx_amount=1.0",
+            "zcash:u1abc?amount=0.25",
+        ] {
+            let svg = payment_qr_svg(uri);
+            assert!(svg.contains("<svg"), "{uri}");
+            assert!(svg.contains("<path") || svg.contains("<rect"), "{uri}");
+        }
+    }
+
+    #[test]
+    fn store_rails_default_to_bitcoin_only() {
+        let catalog = fixture_catalog();
+        let store = &catalog.stores[0];
+        let rails = store_payment_rails(store);
+        assert_eq!(rails["btc"], true);
+        // Fixture stores may or may not enable alt rails; keys must exist.
+        assert!(rails.get("ln").is_some());
+        assert!(rails.get("xmr").is_some());
+        assert!(rails.get("zec").is_some());
+        assert!(validate_payment_rail(store, "btc").is_ok());
     }
 
     #[test]

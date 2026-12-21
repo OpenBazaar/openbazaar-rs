@@ -7,7 +7,6 @@ use openbazaar_zec::mock::MockChain as ZecChainMock;
 use openbazaar_zec::{ViewKey, ZecNetwork, CONFIRMATIONS};
 use serde_json::{json, Value};
 
-use super::checkout::OTHER_NODE;
 use super::own::NotReady;
 use super::own_tests::{mock, switch};
 use super::sale::{follow_seller, payment_from_terms, NOT_TAKEN, NO_ZEC_TERMS};
@@ -261,9 +260,9 @@ fn the_buyers_node_declines_bad_zcash_terms_and_ignores_a_stale_update() {
 }
 
 #[test]
-fn a_zcash_order_to_another_node_is_for_testnet4_only() {
+fn a_zcash_order_to_another_node_works_on_mainnet_and_testnet4() {
     let btc = MockChain::new();
-    for (network, allowed) in [(NetworkMode::Testnet4, true), (NetworkMode::Mainnet, false)] {
+    for network in [NetworkMode::Testnet4, NetworkMode::Mainnet] {
         let (there, here) = (TempDir::new(), TempDir::new());
         // A store on another node whose record takes Zcash.
         let seller = open_node(&there.0, network, &btc, 1, unreachable_escrow());
@@ -276,9 +275,18 @@ fn a_zcash_order_to_another_node_is_for_testnet4_only() {
         catalog.stores.push(store);
         catalog.listings.extend(listings);
         drop(catalog);
-        assert_eq!(node.zec_ready("Brook and Pine").map_err(|err| err.to_string()), if allowed { Ok(()) } else { Err(OTHER_NODE.to_string()) }, "{network:?}");
+        // Buyer node needs no local indexer for a remote Zcash store.
+        assert_eq!(
+            node.zec_ready("Brook and Pine").map_err(|err| err.to_string()),
+            Ok(()),
+            "{network:?}"
+        );
         let (_, catalog) = request(&node, "GET", "/catalog", "");
-        let offered = catalog["listings"].as_array().unwrap().iter().any(|listing| listing["seller"] == "Brook and Pine" && listing["acceptsZec"] == true);
-        assert_eq!(offered, allowed, "{network:?}");
+        let offered = catalog["listings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|listing| listing["seller"] == "Brook and Pine" && listing["acceptsZec"] == true);
+        assert!(offered, "{network:?}");
     }
 }

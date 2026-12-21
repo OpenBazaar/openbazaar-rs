@@ -31,7 +31,7 @@ Listing pages include **Buy with Bitcoin** (variant / shipping / address form) p
 1. Browser submits the listing form to `ob-gateway`.
 2. Gateway rate-limits by IP + store, re-checks the verified listing, and `POST`s JSON to `{OB_NODE_URL}/public/guest-order`.
 3. The upstream `ob-node` generates an ephemeral buyer keypair, seals a pull-mode order letter to the seller’s mailbox key, dials the seller (Tor onion via the node’s Tor client, or an optional store endpoint override), and returns the **seller-minted** BTC address + exact sat amount.
-4. Gateway redirects to `/checkout/<unguessable-token>`. The payment page loads **from the saved session immediately** (no Tor wait). Status polls hit `/api/checkout/<token>?refresh=1` → node `GET /public/guest-order/<token>?refresh=1` with a short seller pull that falls back to cache (no raw shipping address in responses).
+4. Buyer picks a **Pay with** rail the store accepts (`btc` / `ln` / `xmr` / `zec`). Gateway redirects to `/checkout/<unguessable-token>`. The payment page loads **from the saved session immediately** (no Tor wait) with formatted amounts, QR, and an **Open in Wallet** deep link (`bitcoin:` / `lightning:` / `monero:` / `zcash:`). Status polls hit `/api/checkout/<token>?refresh=1` → node `GET /public/guest-order/<token>?refresh=1` with a short seller pull that falls back to cache (no raw shipping address in responses).
 
 ### Upstream / routing env vars
 

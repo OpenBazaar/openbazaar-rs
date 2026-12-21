@@ -306,41 +306,83 @@ footer.site-foot {
 .store-tile .body { padding: 28px 16px 16px; gap: 6px; }
 .store-tile h2 { min-height: 0; font-weight: 600; }
 .checkout {
-  margin-top: 28px; padding-top: 24px; border-top: 1px solid var(--ob-line);
-  display: grid; gap: 16px; max-width: 32rem;
+  margin-top: 28px; padding: 22px; border: 1px solid var(--ob-line); border-radius: 16px;
+  background: color-mix(in srgb, var(--ob-surface) 92%, var(--ob-paper));
+  display: grid; gap: 18px; max-width: 36rem; width: 100%; box-sizing: border-box;
 }
 .checkout h2 {
-  margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -0.3px;
+  margin: 0; font-size: 20px; font-weight: 650; letter-spacing: -0.35px;
 }
-.checkout .field { display: grid; gap: 6px; }
-.checkout label { font-size: 13px; font-weight: 500; color: var(--ob-secondary); }
+.checkout > .meta { margin: -6px 0 0; }
+.checkout .field { display: grid; gap: 8px; }
+.checkout label, .checkout .field-label {
+  font-size: 13px; font-weight: 550; color: var(--ob-secondary);
+}
 .checkout input, .checkout select, .checkout textarea {
   font: inherit; font-size: 16px; color: var(--ob-ink);
-  background: var(--ob-surface); border: 1px solid var(--ob-line); border-radius: 8px;
-  padding: 10px 12px; width: 100%;
+  background: var(--ob-paper); border: 1px solid var(--ob-line); border-radius: 10px;
+  padding: 12px 14px; width: 100%; box-sizing: border-box;
 }
 .checkout input:focus, .checkout select:focus, .checkout textarea:focus {
   outline: none; border-color: var(--ob-brand);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ob-brand) 15%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ob-brand) 18%, transparent);
 }
 .checkout .row { display: grid; gap: 12px; }
 @media (min-width: 560px) {
   .checkout .row.two { grid-template-columns: 1fr 1fr; }
   .checkout .row.three { grid-template-columns: 1fr 1fr 1fr; }
 }
-.checkout .summary {
-  background: var(--ob-subtle); border: 1px solid var(--ob-line); border-radius: 10px;
-  padding: 14px 16px; display: grid; gap: 8px; font-variant-numeric: tabular-nums;
+.rail-pills, .option-pills {
+  display: flex; flex-wrap: wrap; gap: 8px;
 }
-.checkout .summary div { display: flex; justify-content: space-between; gap: 12px; }
-.checkout .summary .total { font-weight: 600; font-size: 16px; padding-top: 8px; border-top: 1px solid var(--ob-line); }
+.rail-pills label, .option-pills label {
+  position: relative; cursor: pointer; margin: 0;
+}
+.rail-pills input, .option-pills input {
+  position: absolute; opacity: 0; pointer-events: none;
+}
+.rail-pills span, .option-pills span {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 40px; padding: 0 14px; border-radius: 999px;
+  border: 1px solid var(--ob-line); background: var(--ob-paper);
+  color: var(--ob-ink); font-size: 14px; font-weight: 550;
+  transition: border-color .15s ease, background .15s ease, color .15s ease;
+}
+.rail-pills input:checked + span, .option-pills input:checked + span {
+  border-color: var(--ob-brand); background: var(--ob-selected); color: #fff;
+}
+.rail-pills input:focus-visible + span, .option-pills input:focus-visible + span {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ob-brand) 22%, transparent);
+}
+.ship-cards { display: grid; gap: 10px; }
+.ship-cards label {
+  display: grid; grid-template-columns: 1fr auto; gap: 8px 12px; align-items: center;
+  margin: 0; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--ob-line);
+  background: var(--ob-paper); cursor: pointer;
+}
+.ship-cards input { position: absolute; opacity: 0; pointer-events: none; }
+.ship-cards .ship-name { font-weight: 600; color: var(--ob-ink); font-size: 14px; }
+.ship-cards .ship-meta { grid-column: 1 / -1; color: var(--ob-muted); font-size: 12px; }
+.ship-cards .ship-price { font-variant-numeric: tabular-nums; font-weight: 600; font-size: 14px; }
+.ship-cards label:has(input:checked) {
+  border-color: var(--ob-brand); background: color-mix(in srgb, var(--ob-selected) 55%, var(--ob-paper));
+}
+.checkout .summary {
+  background: var(--ob-paper); border: 1px solid var(--ob-line); border-radius: 12px;
+  padding: 14px 16px; display: grid; gap: 10px; font-variant-numeric: tabular-nums;
+}
+.checkout .summary div { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; }
+.checkout .summary .total { font-weight: 650; font-size: 16px; padding-top: 10px; border-top: 1px solid var(--ob-line); }
 .checkout .summary .fiat-hint { color: var(--ob-muted); font-size: 12px; justify-content: flex-start; }
 .checkout .err {
-  color: #b91c1c; background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px;
+  color: #fecaca; background: #3f1d1d; border: 1px solid #7f1d1d; border-radius: 10px;
   padding: 10px 12px; font-size: 14px;
 }
-@media (prefers-color-scheme: dark) {
-  .checkout .err { color: #fecaca; background: #3f1d1d; border-color: #7f1d1d; }
+@media (prefers-color-scheme: light) {
+  .checkout .err { color: #b91c1c; background: #fef2f2; border-color: #fecaca; }
+}
+.checkout button.cta {
+  width: 100%; justify-content: center; min-height: 48px; border-radius: 12px; font-size: 16px;
 }
 .checkout button.cta.is-busy {
   display: inline-flex; align-items: center; gap: 10px;
@@ -353,32 +395,95 @@ footer.site-foot {
 }
 @keyframes ob-spin { to { transform: rotate(360deg); } }
 .pay {
-  display: grid; gap: 24px; max-width: 40rem;
+  display: grid; gap: 20px; max-width: 44rem; width: 100%; margin: 0 auto; box-sizing: border-box;
 }
-.pay .panel {
-  background: var(--ob-surface); border: 1px solid var(--ob-line); border-radius: 12px;
-  padding: 20px; display: grid; gap: 14px;
+.pay-hero {
+  display: grid; gap: 12px; justify-items: start;
+}
+.pay-hero h1 {
+  margin: 0; font-size: clamp(1.55rem, 4vw, 2rem); letter-spacing: -0.4px;
 }
 .pay .status-pill {
   display: inline-flex; align-items: center; gap: 8px;
   min-height: 34px; padding: 0 12px; border-radius: 999px; width: fit-content;
   border: 1px solid var(--ob-mainnet-border); background: var(--ob-mainnet-bg);
-  color: var(--ob-mainnet-fg); font-size: 13px; font-weight: 500;
+  color: var(--ob-mainnet-fg); font-size: 13px; font-weight: 550;
 }
-.pay .mono {
+.pay .status-pill::before {
+  content: ""; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--ob-mainnet-dot); box-shadow: 0 0 0 0 color-mix(in srgb, var(--ob-mainnet-dot) 55%, transparent);
+  animation: ob-pulse 1.6s ease-out infinite;
+}
+.pay[data-state="PaymentSeen"] .status-pill,
+.pay[data-state="Paid"] .status-pill,
+.pay[data-state="Shipped"] .status-pill,
+.pay[data-state="Completed"] .status-pill {
+  border-color: #2f6b4f; background: #163528; color: #c7f0d8;
+}
+@keyframes ob-pulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ob-mainnet-dot) 45%, transparent); }
+  70% { box-shadow: 0 0 0 8px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+.pay-grid {
+  display: grid; gap: 16px;
+}
+@media (min-width: 860px) {
+  .pay-grid { grid-template-columns: 1.05fr 0.95fr; align-items: start; }
+}
+.pay .panel {
+  background: var(--ob-surface); border: 1px solid var(--ob-line); border-radius: 16px;
+  padding: 18px; display: grid; gap: 16px; box-sizing: border-box;
+}
+.pay .amount-block { display: grid; gap: 6px; }
+.pay .amount-primary {
+  font-size: clamp(1.45rem, 3.5vw, 1.85rem); font-weight: 700; letter-spacing: -0.35px;
+  font-variant-numeric: tabular-nums; word-break: break-word;
+}
+.pay .amount-secondary { color: var(--ob-secondary); font-size: 14px; font-variant-numeric: tabular-nums; }
+.pay .fiat-total { color: var(--ob-ink); font-weight: 600; font-size: 15px; }
+.receipt {
+  display: grid; gap: 8px; padding-top: 4px; border-top: 1px solid var(--ob-line);
+  font-size: 14px; font-variant-numeric: tabular-nums;
+}
+.receipt .row { display: flex; justify-content: space-between; gap: 12px; color: var(--ob-secondary); }
+.receipt .row strong { color: var(--ob-ink); font-weight: 600; text-align: right; }
+.receipt .row.total { padding-top: 8px; border-top: 1px solid var(--ob-line); color: var(--ob-ink); font-weight: 650; }
+.copy-stack { display: grid; gap: 10px; }
+.copy-row {
+  display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center;
+  padding: 12px 12px; border: 1px solid var(--ob-line); border-radius: 12px; background: var(--ob-paper);
+}
+.copy-row .copy-meta { display: grid; gap: 4px; min-width: 0; }
+.copy-row .copy-label { font-size: 12px; color: var(--ob-muted); font-weight: 550; }
+.copy-row .mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 13px; word-break: break-all; line-height: 1.45;
+  font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; word-break: break-word;
 }
-.pay .copy-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; }
+.copy-row button {
+  min-height: 40px; min-width: 72px; padding: 0 14px; border-radius: 999px;
+  border: 1px solid var(--ob-line); background: var(--ob-surface); color: var(--ob-ink);
+  font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+}
+.copy-row button:hover { border-color: var(--ob-line-hover); }
+.pay .wallet-cta {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  width: 100%; min-height: 52px; border-radius: 14px; text-decoration: none;
+  background: var(--ob-brand); color: #fff; font-weight: 650; font-size: 16px;
+  border: 0;
+}
+.pay .wallet-cta:hover { background: var(--ob-brand-hover); color: #fff; }
+.pay .qr-wrap { display: grid; gap: 10px; justify-items: center; text-align: center; }
 .pay .qr {
-  width: min(220px, 100%); margin: 0 auto; background: #fff; border-radius: 12px;
-  padding: 12px; border: 1px solid var(--ob-line);
+  width: min(240px, 100%); background: #fff; border-radius: 18px;
+  padding: 14px; border: 1px solid color-mix(in srgb, var(--ob-line) 70%, #fff);
+  box-shadow: 0 10px 30px rgba(0,0,0,0.18);
 }
 .pay .qr svg { width: 100%; height: auto; display: block; }
 .pay .need-btc {
   color: var(--ob-secondary); font-size: 14px; line-height: 1.55;
 }
-.pay .need-btc a { font-weight: 500; }
+.pay .need-btc a { font-weight: 550; }
 "#
 }
 
@@ -866,9 +971,16 @@ pub fn render_listing_with_error(
         amount = esc(&price_amount_raw(&entry.listing)),
         currency = esc(&price_currency(&entry.listing)),
     );
-    let commerce = crate::checkout::listing_commerce_json(&entry.listing);
+    let commerce = crate::checkout::listing_checkout_json(&store.store, &entry.listing);
     let commerce_json = commerce.to_string().replace('<', "\\u003c");
-    let checkout_form = checkout_form_html(&id, &to_hex(&entry.hash), &entry.listing, &commerce, error);
+    let checkout_form = checkout_form_html(store, &id, &to_hex(&entry.hash), &entry.listing, &commerce, error);
+    let buy_label = {
+        let rails = crate::checkout::store_payment_rails(&store.store);
+        let alt = rails["ln"].as_bool() == Some(true)
+            || rails["xmr"].as_bool() == Some(true)
+            || rails["zec"].as_bool() == Some(true);
+        if alt { "Buy now" } else { "Buy with Bitcoin" }
+    };
     let price_block = if secondary.is_empty() {
         format!(r#"<p class="price">{}</p>"#, esc(&price))
     } else {
@@ -886,7 +998,7 @@ pub fn render_listing_with_error(
   <h1>{title}</h1>
   {price_block}
   <div class="cta-row">
-    <a class="cta cta-primary" href="#ob-checkout">Buy with Bitcoin</a>
+    <a class="cta cta-primary" href="#ob-checkout">{buy_label}</a>
     <a class="cta cta-secondary" href="{deep}">Open in OpenBazaar</a>
   </div>
   <p class="about">{description}</p>
@@ -900,6 +1012,7 @@ pub fn render_listing_with_error(
         store_name = esc(&store.store.name),
         title = esc(&entry.listing.title),
         price_block = price_block,
+        buy_label = buy_label,
         deep = esc(&deep),
         description = esc(&entry.listing.description),
         checkout_form = checkout_form,
@@ -919,6 +1032,7 @@ pub fn render_listing_with_error(
 }
 
 fn checkout_form_html(
+    store: &VerifiedStore,
     store_id: &str,
     listing_hash: &str,
     listing: &openbazaar_protocol::Listing,
@@ -927,48 +1041,106 @@ fn checkout_form_html(
 ) -> String {
     let variants = commerce["variants"].as_array().cloned().unwrap_or_default();
     let services = commerce["services"].as_array().cloned().unwrap_or_default();
+    let rails = crate::checkout::store_payment_rails(&store.store);
+    let multi_rail = rails["ln"].as_bool() == Some(true)
+        || rails["xmr"].as_bool() == Some(true)
+        || rails["zec"].as_bool() == Some(true);
+
+    let mut rail_field = String::from(
+        r#"<div class="field"><span class="field-label">Pay with</span><div class="rail-pills" role="radiogroup" aria-label="Payment method">"#,
+    );
+    rail_field.push_str(
+        r#"<label><input type="radio" name="rail" value="btc" checked/><span>Bitcoin</span></label>"#,
+    );
+    if rails["ln"].as_bool() == Some(true) {
+        rail_field.push_str(
+            r#"<label><input type="radio" name="rail" value="ln"/><span>Lightning</span></label>"#,
+        );
+    }
+    if rails["xmr"].as_bool() == Some(true) {
+        rail_field.push_str(
+            r#"<label><input type="radio" name="rail" value="xmr"/><span>Monero</span></label>"#,
+        );
+    }
+    if rails["zec"].as_bool() == Some(true) {
+        rail_field.push_str(
+            r#"<label><input type="radio" name="rail" value="zec"/><span>Zcash</span></label>"#,
+        );
+    }
+    rail_field.push_str("</div></div>");
+
     let mut variant_field = String::new();
     if !variants.is_empty() {
-        let mut opts = String::new();
-        for v in &variants {
-            let id = v["id"].as_str().unwrap_or("");
-            let label = v["label"].as_str().unwrap_or("");
-            let stock = v["stock"].as_u64().unwrap_or(0);
-            if stock == 0 {
-                continue;
+        let stocked: Vec<_> = variants
+            .iter()
+            .filter(|v| v["stock"].as_u64().unwrap_or(0) > 0)
+            .collect();
+        if !stocked.is_empty() && stocked.len() <= 8 {
+            let mut pills = String::new();
+            for (i, v) in stocked.iter().enumerate() {
+                let id = v["id"].as_str().unwrap_or("");
+                let label = v["label"].as_str().unwrap_or("");
+                let checked = if i == 0 { " checked" } else { "" };
+                pills.push_str(&format!(
+                    r#"<label><input type="radio" name="variant" value="{}"{checked} required/><span>{}</span></label>"#,
+                    esc(id),
+                    esc(label)
+                ));
             }
-            opts.push_str(&format!(
-                r#"<option value="{}">{}</option>"#,
-                esc(id),
-                esc(label)
-            ));
-        }
-        if !opts.is_empty() {
+            variant_field = format!(
+                r#"<div class="field"><span class="field-label">Option</span><div class="option-pills" id="ob-variant-pills" role="radiogroup">{pills}</div></div>"#
+            );
+        } else if !stocked.is_empty() {
+            let mut opts = String::new();
+            for v in stocked {
+                opts.push_str(&format!(
+                    r#"<option value="{}">{}</option>"#,
+                    esc(v["id"].as_str().unwrap_or("")),
+                    esc(v["label"].as_str().unwrap_or(""))
+                ));
+            }
             variant_field = format!(
                 r#"<div class="field"><label for="ob-variant">Option</label><select id="ob-variant" name="variant" required>{opts}</select></div>"#
             );
         }
     }
+
     let mut service_field = String::new();
-    if listing.kind == openbazaar_protocol::ListingKind::Physical {
-        if !services.is_empty() {
-            let mut opts = String::new();
-            for s in &services {
-                let idx = s["index"].as_u64().unwrap_or(0);
-                let name = s["name"].as_str().unwrap_or("Shipping");
-                opts.push_str(&format!(
-                    r#"<option value="{idx}">{}</option>"#,
-                    esc(name)
-                ));
-            }
-            if commerce["pickup"].as_str().is_some() {
-                opts.push_str(r#"<option value="pickup">Local pickup</option>"#);
-            }
-            service_field = format!(
-                r#"<div class="field"><label for="ob-service">Shipping</label><select id="ob-service" name="service" required>{opts}</select></div>"#
+    if listing.kind == openbazaar_protocol::ListingKind::Physical && !services.is_empty() {
+        let mut cards = String::new();
+        for (i, s) in services.iter().enumerate() {
+            let idx = s["index"].as_u64().unwrap_or(i as u64);
+            let name = s["name"].as_str().unwrap_or("Shipping");
+            let price = s["price"].as_u64().unwrap_or(0);
+            let days_min = s["daysMin"].as_u64();
+            let days_max = s["daysMax"].as_u64();
+            let eta = match (days_min, days_max) {
+                (Some(a), Some(b)) if a > 0 || b > 0 => format!("{a}–{b} days"),
+                (Some(a), _) if a > 0 => format!("{a}+ days"),
+                _ => String::new(),
+            };
+            let checked = if i == 0 { " checked" } else { "" };
+            let meta = if eta.is_empty() {
+                String::new()
+            } else {
+                format!(r#"<span class="ship-meta">{}</span>"#, esc(&eta))
+            };
+            cards.push_str(&format!(
+                r#"<label><input type="radio" name="service" value="{idx}"{checked} required/><span class="ship-name">{}</span><span class="ship-price" data-ship-price="{price}">{}</span>{meta}</label>"#,
+                esc(name),
+                esc(&format_sats_label(price)),
+            ));
+        }
+        if commerce["pickup"].as_str().is_some() {
+            cards.push_str(
+                r#"<label><input type="radio" name="service" value="pickup"/><span class="ship-name">Local pickup</span><span class="ship-price" data-ship-price="0">Free</span></label>"#,
             );
         }
+        service_field = format!(
+            r#"<div class="field"><span class="field-label">Shipping</span><div class="ship-cards" id="ob-service">{cards}</div></div>"#
+        );
     }
+
     let address_fields = if listing.kind == openbazaar_protocol::ListingKind::Physical {
         r#"
 <div class="field"><label for="ob-name">Full name</label><input id="ob-name" name="name" autocomplete="name" required maxlength="200"/></div>
@@ -988,18 +1160,27 @@ fn checkout_form_html(
     let err_block = error
         .map(|e| format!(r#"<div class="err" role="alert">{}</div>"#, esc(e)))
         .unwrap_or_default();
+    let heading = if multi_rail {
+        "Checkout"
+    } else {
+        "Buy with Bitcoin"
+    };
+    let submit = if multi_rail {
+        "Place order &amp; get payment details"
+    } else {
+        "Place order &amp; get payment address"
+    };
     format!(
         r#"<form id="ob-checkout" class="checkout" method="post" action="/store/{store_id}/listing/{listing_hash}/checkout">
-  <h2>Buy with Bitcoin</h2>
+  <h2>{heading}</h2>
   <p class="meta">Pay the seller directly. This page never holds your funds or private keys.</p>
   {err_block}
   <input type="hidden" name="storeId" value="{store_id}"/>
   <input type="hidden" name="listingHash" value="{listing_hash}"/>
+  {rail_field}
   {variant_field}
-  <div class="row two">
-    <div class="field"><label for="ob-qty">Quantity</label><input id="ob-qty" name="quantity" type="number" min="1" max="99" value="1" required/></div>
-    {service_field}
-  </div>
+  <div class="field"><label for="ob-qty">Quantity</label><input id="ob-qty" name="quantity" type="number" min="1" max="99" value="1" required/></div>
+  {service_field}
   {address_fields}
   <div class="field"><label for="ob-email">Email for updates (optional)</label><input id="ob-email" name="email" type="email" autocomplete="email" maxlength="200"/></div>
   <div class="field"><label for="ob-note">Order note (optional)</label><textarea id="ob-note" name="note" rows="2" maxlength="500"></textarea></div>
@@ -1009,15 +1190,34 @@ fn checkout_form_html(
     <div class="total"><span>Total</span><span id="ob-sum-total">—</span></div>
     <div class="fiat-hint" id="ob-sum-fiat"></div>
   </div>
-  <button class="cta cta-primary" type="submit">Place order &amp; get payment address</button>
+  <button class="cta cta-primary" type="submit">{submit}</button>
 </form>"#,
         store_id = esc(store_id),
         listing_hash = esc(listing_hash),
+        heading = heading,
         err_block = err_block,
+        rail_field = rail_field,
         variant_field = variant_field,
         service_field = service_field,
         address_fields = address_fields,
+        submit = submit,
     )
+}
+
+fn format_sats_label(sats: u64) -> String {
+    if sats == 0 {
+        return "Free".into();
+    }
+    let digits: Vec<char> = sats.to_string().chars().collect();
+    let mut out = String::new();
+    let len = digits.len();
+    for (i, ch) in digits.into_iter().enumerate() {
+        if i > 0 && (len - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    format!("{out} sats")
 }
 
 /// Payment & order status page (reload-safe via unguessable token).
@@ -1026,109 +1226,216 @@ pub fn render_checkout(origin: &str, status: &serde_json::Value, qr_svg: &str) -
     let url = format!("{}/checkout/{token}", origin.trim_end_matches('/'));
     let title = status["title"].as_str().unwrap_or("Order");
     let store = status["storeName"].as_str().unwrap_or("Store");
-    let address = status["address"].as_str().unwrap_or("");
+    let rail = status["rail"].as_str().unwrap_or("btc");
+    let rail_label = status["railLabel"].as_str().unwrap_or(match rail {
+        "ln" => "Lightning",
+        "xmr" => "Monero",
+        "zec" => "Zcash",
+        _ => "Bitcoin",
+    });
+    let payment_target = status["paymentTarget"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| status["address"].as_str())
+        .or_else(|| status["invoice"].as_str())
+        .unwrap_or("");
+    let target_label = status["paymentTargetLabel"].as_str().unwrap_or("Payment address");
     let amount = status["amountSats"].as_u64().unwrap_or(0);
     let items = status["itemsSats"].as_u64().unwrap_or(0);
     let shipping = status["shippingSats"].as_u64().unwrap_or(0);
-    let bip21 = status["bip21"].as_str().unwrap_or("");
+    let uri = status["uri"]
+        .as_str()
+        .filter(|u| !u.is_empty())
+        .or_else(|| status["bip21"].as_str())
+        .unwrap_or("");
+    let amount_primary = status["amountPrimary"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{} BTC", format_btc_amount_html(amount)));
+    let amount_secondary = status["amountSecondary"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    let amount_copy = status["amountCopy"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| amount.to_string());
     let status_label = status["statusLabel"].as_str().unwrap_or("Waiting for payment");
     let variant = status["variantLabel"].as_str().unwrap_or("");
     let qty = status["quantity"].as_u64().unwrap_or(1);
     let service = status["serviceLabel"].as_str().unwrap_or("");
-    let amount_btc = if amount >= 100_000_000 {
-        format!("{:.8} BTC", amount as f64 / 100_000_000.0)
-    } else {
-        format!("{amount} sats")
-    };
     let quote_line = status["quote"]
         .as_object()
         .map(|q| {
             let currency = q.get("currency").and_then(|v| v.as_str()).unwrap_or("USD");
             let total = q.get("total").and_then(|v| v.as_u64()).unwrap_or(0);
             let scale = openbazaar_protocol::FiatPrice::scale(currency);
-            if scale == 1 {
+            if currency.eq_ignore_ascii_case("USD") && scale > 1 {
+                format!("${}.{:02} USD", total / scale, total % scale)
+            } else if scale == 1 {
                 format!("{total} {currency}")
             } else {
                 format!("{}.{:02} {currency}", total / scale, total % scale)
             }
         })
         .unwrap_or_default();
-    let item_line = {
-        let mut parts = vec![title.to_string()];
+    let item_detail = {
+        let mut parts = Vec::new();
         if !variant.is_empty() {
             parts.push(variant.to_string());
         }
-        parts.push(format!("×{qty}"));
+        parts.push(format!("Qty {qty}"));
         if !service.is_empty() {
             parts.push(service.to_string());
         }
         parts.join(" · ")
     };
-    let breakdown = format!("Items {items} / Shipping {shipping} / Total {amount} sats");
-    let quote_block = if quote_line.is_empty() {
+    let wallet_cta = if uri.is_empty() {
         String::new()
     } else {
         format!(
-            r#"<p class="meta">Listing currency total: {}</p>"#,
+            r#"<a class="wallet-cta" id="ob-wallet-cta" href="{uri}">Open in Wallet</a>"#,
+            uri = esc(uri)
+        )
+    };
+    let secondary_amount = if amount_secondary.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<div class="amount-secondary" id="ob-amount-secondary">{}</div>"#,
+            esc(&amount_secondary)
+        )
+    };
+    let fiat_block = if quote_line.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<div class="fiat-total">Fiat total · {}</div>"#,
             esc(&quote_line)
         )
     };
+    let help = match rail {
+        "ln" => (
+            "Need a Lightning wallet?",
+            "Pay the invoice from Phoenix, Strike, Muun, BlueWallet, or any Lightning wallet. Exact amount is locked in the invoice.",
+            "https://www.lightning.engineering/",
+        ),
+        "xmr" => (
+            "Need Monero?",
+            "Send the exact XMR amount from Cake Wallet, Monerujo, or another Monero wallet to the order subaddress.",
+            "https://www.getmonero.org/downloads/",
+        ),
+        "zec" => (
+            "Need Zcash?",
+            "Send the exact ZEC amount to the shielded Ironwood address from a Zcash wallet that supports it.",
+            "https://z.cash/wallets/",
+        ),
+        _ => (
+            "Need Bitcoin?",
+            "Buy BTC in any non-custodial wallet you control, then send the exact amount above. This gateway never holds funds — payment goes straight to the seller for this order.",
+            "https://bitcoin.org/en/getting-started",
+        ),
+    };
+    let qr_block = if qr_svg.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<div class="qr-wrap"><div class="qr" aria-label="{rail} payment QR code">{qr}</div><p class="meta">Scan with your {rail_label} wallet</p></div>"#,
+            rail = esc(rail_label),
+            qr = qr_svg,
+            rail_label = esc(rail_label),
+        )
+    };
     let body = format!(
-        r##"<div class="pay" id="ob-pay-status" data-token="{token}" data-state="{state}">
-  <div>
-    <p class="meta"><a href="{origin}">OpenBazaar</a> · {store}</p>
-    <h1>Pay with Bitcoin</h1>
-    <p class="tagline">{item_line}</p>
+        r##"<div class="pay" id="ob-pay-status" data-token="{token}" data-state="{state}" data-rail="{rail}">
+  <div class="pay-hero">
+    <p class="meta"><a href="{origin}">{store}</a></p>
+    <h1>Pay with {rail_label}</h1>
+    <p class="tagline">{title}</p>
     <span class="status-pill" id="ob-status-label">{status_label}</span>
     <p id="ob-tracking" class="meta" hidden></p>
   </div>
-  <div class="panel">
-    <div>
-      <label class="meta">Exact amount</label>
-      <div class="copy-row">
-        <strong class="mono" id="ob-amount">{amount_btc}</strong>
-        <button type="button" class="cta cta-secondary" data-copy="#ob-amount">Copy</button>
+  <div class="pay-grid">
+    <div class="panel">
+      <div class="amount-block">
+        <div class="meta">Exact amount</div>
+        <div class="amount-primary" id="ob-amount">{amount_primary}</div>
+        {secondary_amount}
+        {fiat_block}
       </div>
-      <p class="meta">{breakdown}</p>
-      {quote_block}
-    </div>
-    <div>
-      <label class="meta">Payment address</label>
-      <div class="copy-row">
-        <span class="mono" id="ob-address">{address}</span>
-        <button type="button" class="cta cta-secondary" data-copy="#ob-address">Copy</button>
+      <div class="receipt" aria-label="Order summary">
+        <div class="row"><span>Item</span><strong>{title}</strong></div>
+        <div class="row"><span>Details</span><strong>{item_detail}</strong></div>
+        <div class="row"><span>Items</span><strong>{items_label}</strong></div>
+        <div class="row"><span>Shipping</span><strong>{shipping_label}</strong></div>
+        <div class="row total"><span>Total</span><strong>{total_label}</strong></div>
       </div>
+      <div class="copy-stack">
+        <div class="copy-row">
+          <div class="copy-meta">
+            <span class="copy-label">Exact amount</span>
+            <span class="mono" id="ob-amount-copy">{amount_primary}</span>
+          </div>
+          <button type="button" data-copy-text="{amount_copy}">Copy</button>
+        </div>
+        <div class="copy-row">
+          <div class="copy-meta">
+            <span class="copy-label">{target_label}</span>
+            <span class="mono" id="ob-payment-target">{payment_target}</span>
+          </div>
+          <button type="button" data-copy-text="{payment_target_attr}">Copy</button>
+        </div>
+      </div>
+      {wallet_cta}
     </div>
-    <div class="qr" aria-label="Bitcoin payment QR code">{qr}</div>
-    <p class="meta mono" id="ob-bip21" hidden>{bip21}</p>
-    <button type="button" class="cta cta-secondary" data-copy="#ob-bip21">Copy bitcoin: URI</button>
+    <div class="panel">
+      {qr_block}
+      <p class="meta mono" id="ob-pay-uri" hidden>{uri}</p>
+      <button type="button" class="cta cta-secondary" data-copy-text="{uri_attr}" style="width:100%;justify-content:center;border-radius:12px;min-height:44px;">Copy payment URI</button>
+    </div>
   </div>
   <div class="panel need-btc">
-    <strong>Need Bitcoin?</strong>
-    <p>Buy BTC in any non-custodial wallet you control, then send the exact amount above. This gateway never holds funds — payment goes straight to the seller's address for this order.</p>
-    <p><a href="https://bitcoin.org/en/getting-started" rel="noopener noreferrer">Learn how to get started with Bitcoin</a></p>
+    <strong>{help_title}</strong>
+    <p>{help_body}</p>
+    <p><a href="{help_link}" rel="noopener noreferrer">Learn more</a></p>
   </div>
   <footer class="site-foot">Bookmark this page for your receipt: {url}<br/>Shipping details stay private — this status link only shows payment and fulfillment.</footer>
 </div>"##,
         token = esc(token),
         state = esc(status["status"].as_str().unwrap_or("")),
+        rail = esc(rail),
         origin = esc(origin.trim_end_matches('/')),
         store = esc(store),
-        item_line = esc(&item_line),
+        rail_label = esc(rail_label),
+        title = esc(title),
         status_label = esc(status_label),
-        amount_btc = esc(&amount_btc),
-        breakdown = esc(&breakdown),
-        quote_block = quote_block,
-        address = esc(address),
-        qr = qr_svg,
-        bip21 = esc(bip21),
+        amount_primary = esc(&amount_primary),
+        secondary_amount = secondary_amount,
+        fiat_block = fiat_block,
+        item_detail = esc(&item_detail),
+        items_label = esc(&format_sats_label(items)),
+        shipping_label = esc(&format_sats_label(shipping)),
+        total_label = esc(&format_sats_label(amount)),
+        amount_copy = esc(&amount_copy),
+        target_label = esc(target_label),
+        payment_target = esc(payment_target),
+        payment_target_attr = esc(payment_target),
+        wallet_cta = wallet_cta,
+        qr_block = qr_block,
+        uri = esc(uri),
+        uri_attr = esc(uri),
+        help_title = esc(help.0),
+        help_body = esc(help.1),
+        help_link = esc(help.2),
         url = esc(&url),
     );
     let scripts = r#"<script src="/assets/checkout.js" defer></script>"#;
     let refresh = r#"<meta http-equiv="refresh" content="30"/>"#;
     layout_with_scripts(
         &format!("Pay · {title} · OpenBazaar"),
-        &format!("Send {amount_btc} to complete your OpenBazaar order"),
+        &format!("Send {amount_primary} to complete your OpenBazaar order"),
         &url,
         None,
         &simple_header(),
@@ -1136,6 +1443,17 @@ pub fn render_checkout(origin: &str, status: &serde_json::Value, qr_svg: &str) -
         refresh,
         scripts,
     )
+}
+
+fn format_btc_amount_html(sats: u64) -> String {
+    let whole = sats / 100_000_000;
+    let fraction = sats % 100_000_000;
+    if fraction == 0 {
+        whole.to_string()
+    } else {
+        let digits = format!("{fraction:08}");
+        format!("{whole}.{}", digits.trim_end_matches('0'))
+    }
 }
 
 fn price_amount_raw(listing: &openbazaar_protocol::Listing) -> String {
@@ -1229,7 +1547,10 @@ mod tests {
         assert!(html.contains("twitter:card"));
         assert!(html.contains("openbazaar://store/"));
         assert!(html.contains("Open in OpenBazaar"));
-        assert!(html.contains("Buy with Bitcoin"));
+        assert!(html.contains("Buy with Bitcoin") || html.contains("Buy now"));
+        assert!(html.contains("Pay with"));
+        assert!(html.contains(r#"name="rail""#));
+        assert!(html.contains(r#"value="btc""#));
         assert!(html.contains("ob-checkout"));
         assert!(html.contains("/assets/checkout.js"));
         assert!(html.contains(&listing.title));
@@ -1244,10 +1565,18 @@ mod tests {
             "token": "ab".repeat(32),
             "title": "Pocket tee",
             "storeName": "Marlow",
+            "rail": "btc",
+            "railLabel": "Bitcoin",
             "address": "tb1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh",
+            "paymentTarget": "tb1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh",
+            "paymentTargetLabel": "Payment address",
             "amountSats": 25000,
             "itemsSats": 22000,
             "shippingSats": 3000,
+            "amountPrimary": "0.00025 BTC",
+            "amountSecondary": "25,000 sats",
+            "amountCopy": "25000",
+            "uri": "bitcoin:tb1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh?amount=0.00025",
             "bip21": "bitcoin:tb1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh?amount=0.00025",
             "status": "Awaiting payment",
             "statusLabel": "Waiting for payment",
@@ -1256,14 +1585,49 @@ mod tests {
             "serviceLabel": "Standard",
             "quote": { "currency": "USD", "total": 4200 }
         });
-        let qr = crate::checkout::bip21_qr_svg(status["bip21"].as_str().unwrap());
+        let qr = crate::checkout::payment_qr_svg(status["uri"].as_str().unwrap());
         let html = render_checkout("https://shop.openbazaar.org", &status, &qr);
         assert!(html.contains("Pay with Bitcoin"));
+        assert!(html.contains("Open in Wallet"));
+        assert!(html.contains("bitcoin:tb1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh?amount=0.00025"));
         assert!(html.contains("tb1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh"));
-        assert!(html.contains("data-copy"));
+        assert!(html.contains("0.00025 BTC"));
+        assert!(html.contains("25,000 sats") || html.contains("data-copy-text"));
+        assert!(html.contains("$42.00 USD"));
+        assert!(html.contains("data-copy-text"));
         assert!(html.contains("<svg"));
         assert!(html.contains("Need Bitcoin?"));
+        assert!(html.contains("wallet-cta"));
         assert!(!html.contains("shipTo"));
+    }
+
+    #[test]
+    fn checkout_status_page_supports_lightning_uri() {
+        let status = serde_json::json!({
+            "token": "cd".repeat(32),
+            "title": "Sticker",
+            "storeName": "Marlow",
+            "rail": "ln",
+            "railLabel": "Lightning",
+            "paymentTarget": "lnbc1invoice",
+            "paymentTargetLabel": "Lightning invoice",
+            "amountSats": 1000,
+            "itemsSats": 1000,
+            "shippingSats": 0,
+            "amountPrimary": "1,000 sats",
+            "amountSecondary": "0.00001 BTC",
+            "amountCopy": "1000",
+            "uri": "lightning:LNBC1INVOICE",
+            "status": "Awaiting payment",
+            "statusLabel": "Waiting for payment",
+            "quantity": 1
+        });
+        let qr = crate::checkout::payment_qr_svg(status["uri"].as_str().unwrap());
+        let html = render_checkout("https://shop.openbazaar.org", &status, &qr);
+        assert!(html.contains("Pay with Lightning"));
+        assert!(html.contains("lightning:LNBC1INVOICE"));
+        assert!(html.contains("Open in Wallet"));
+        assert!(html.contains("Need a Lightning wallet?"));
     }
 
     #[test]

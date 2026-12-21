@@ -28,6 +28,7 @@ pub(crate) const ESCROW_IS_BITCOIN_ONLY: &str = "Escrow is Bitcoin-only. Pay in 
 const QUOTE_SECS: u64 = 60 * 60;
 pub(crate) const NOT_SYNCED: &str = "This node has not read the Zcash chain yet, so a Zcash payment could be missed. Try again in a few minutes, or pay in bitcoin.";
 /// For a store on another node, on a network where no store may take Zcash yet.
+/// Legacy message kept for older clients; mainnet remote Zcash is unlocked.
 pub(crate) const OTHER_NODE: &str = "Zcash orders to stores on other nodes work on testnet4 only for now. Pay in bitcoin.";
 
 /// `true` for the Zcash rail. Refuses Zcash with escrow.

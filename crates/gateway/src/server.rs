@@ -10,7 +10,10 @@ use serde_json::{json, Value};
 
 use crate::browse::HomeQuery;
 use crate::catalog::CatalogCache;
-use crate::checkout::{bip21_qr_svg, create_guest_order, guest_order_status, listing_commerce_json, validate_checkout_selection};
+use crate::checkout::{
+    create_guest_order, guest_order_status, listing_checkout_json, listing_commerce_json,
+    payment_qr_svg, store_payment_rails, validate_checkout_selection, validate_payment_rail,
+};
 use crate::deep_link::{deep_link_listing, deep_link_store};
 use crate::html::{
     render_checkout, render_home, render_listing, render_listing_with_error, render_not_found, render_store,
@@ -209,8 +212,12 @@ fn route(method: &str, path: &str, query: &str, body: &[u8], cache: &CatalogCach
             // Cache-only: payment address/amount already saved at order creation.
             let (status, value) = guest_order_status(cache, token, false);
             if status == 200 {
-                let uri = value["bip21"].as_str().unwrap_or("");
-                let qr = bip21_qr_svg(uri);
+                let uri = value["uri"]
+                    .as_str()
+                    .filter(|u| !u.is_empty())
+                    .or_else(|| value["bip21"].as_str())
+                    .unwrap_or("");
+                let qr = payment_qr_svg(uri);
                 html_response(&render_checkout(&origin, &value, &qr))
             } else {
                 let msg = value["error"].as_str().unwrap_or("Checkout not found.");
@@ -272,6 +279,8 @@ fn route_post(path: &str, body: &[u8], cache: &CatalogCache, origin: &str, clien
     if let Some(v) = form_str(&form, "note") {
         payload["note"] = json!(v);
     }
+    let rail = form_str(&form, "rail").unwrap_or("btc");
+    payload["rail"] = json!(rail);
     payload["shipTo"] = json!({
         "name": form_str(&form, "name").unwrap_or(""),
         "street": form_str(&form, "street").unwrap_or(""),
@@ -282,6 +291,9 @@ fn route_post(path: &str, body: &[u8], cache: &CatalogCache, origin: &str, clien
         "country": form_str(&form, "country").unwrap_or(""),
     });
 
+    if let Err(msg) = validate_payment_rail(&store.store, rail) {
+        return html_response(&render_listing_with_error(origin, &store, entry, Some(&msg)));
+    }
     if let Err(msg) = validate_checkout_selection(&entry.listing, &payload) {
         return html_response(&render_listing_with_error(origin, &store, entry, Some(&msg)));
     }
@@ -448,7 +460,8 @@ fn listing_json(store: &crate::catalog::VerifiedStore, entry: &crate::catalog::V
         "priceSats": entry.listing.price_sats,
         "category": entry.listing.category,
         "images": entry.listing.details.as_ref().map(|d| d.images.iter().map(|h| to_hex(h)).collect::<Vec<_>>()).unwrap_or_default(),
-        "commerce": listing_commerce_json(&entry.listing),
+        "commerce": listing_checkout_json(&store.store, &entry.listing),
+        "paymentRails": store_payment_rails(&store.store),
         "url": format!("{}/store/{id}/listing/{slug}", origin.trim_end_matches('/')),
         "deepLink": deep_link_listing(&id, &slug),
     })
@@ -628,6 +641,7 @@ mod tests {
         assert!(js.contains("Placing order over Tor"));
         assert!(js.contains("Generating payment address"));
         assert!(js.contains("refresh=1"));
+        assert!(js.contains("Copied!"));
     }
 
     #[test]

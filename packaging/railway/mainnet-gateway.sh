@@ -101,6 +101,27 @@ if [ -n "${OB_BOOTSTRAP_REPLICA:-}" ]; then
   done
 fi
 
+# Optional payment rails (same env names as vendor / mainnet-merch).
+rail_args=""
+if [ -n "${OB_XMR_DAEMON:-}" ]; then
+  rail_args="$rail_args --xmr-daemon $OB_XMR_DAEMON"
+fi
+if [ -n "${OB_ZEC_INDEXER:-}" ]; then
+  rail_args="$rail_args --zec-indexer $OB_ZEC_INDEXER"
+fi
+case "${OB_LIGHTNING:-}" in
+  1|true|TRUE|yes|YES|on|ON) rail_args="$rail_args --lightning" ;;
+esac
+if [ -n "${OB_LSP:-}" ]; then
+  rail_args="$rail_args --lsp $OB_LSP"
+fi
+if [ -n "${OB_LSP_TOKEN:-}" ]; then
+  rail_args="$rail_args --lsp-token $OB_LSP_TOKEN"
+fi
+case "${OB_NO_LSP:-}" in
+  1|true|TRUE|yes|YES|on|ON) rail_args="$rail_args --no-lsp" ;;
+esac
+
 NODE_LOG=/data/ob-node.stderr.log
 : > "$NODE_LOG"
 
@@ -115,6 +136,7 @@ ob-node serve "$NODE_PORT" \
   --proxy socks5h://127.0.0.1:9050 \
   --external-tor "$TOR_DATA" \
   $bootstrap_args \
+  $rail_args \
   "$@" 2>>"$NODE_LOG" &
 NODE_PID=$!
 # Mirror node logs to Railway stdout/stderr so operators see onion lines.

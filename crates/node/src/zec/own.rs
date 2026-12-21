@@ -18,18 +18,24 @@ use crate::network::NetworkMode;
 use crate::own_store::Rails;
 use crate::Node;
 
+/// Kept for older clients/tests that still match this string; mainnet own-store
+/// Zcash is allowed when `--zec-indexer` is configured (see [`own_zec_ready`]).
 pub(crate) const TESTNET4_ONLY: &str = "Your own store takes Zcash on testnet4 only for now. Mainnet follows once the node checks its Zcash indexer.";
 pub(crate) const NEEDS_INDEXER: &str = "Zcash is off on this node. Start it with --zec-indexer.";
 
-/// Whether a store on a node may take Zcash on `network`. Testnet4 only
-/// until the indexer checks are in; return `true` to open mainnet.
-pub(crate) fn own_store_allowed(network: NetworkMode) -> bool {
-    network == NetworkMode::Testnet4
+/// Whether a store on this node may advertise / take Zcash on `network`.
+///
+/// Mainnet and testnet4 are both allowed; readiness still requires a configured
+/// `--zec-indexer`, a synced wallet, and a usable ZEC price ([`Node::own_zec_ready`]).
+pub(crate) fn own_store_allowed(_network: NetworkMode) -> bool {
+    true
 }
 
 /// Why the own store cannot take a Zcash order right now.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum NotReady {
+    /// Legacy variant; no longer returned now that mainnet is unlocked.
+    #[allow(dead_code)]
     Network,
     Off,
     /// No viewing key yet (a wallet from before Zcash, never unlocked since), or the first sync is not done.
@@ -60,13 +66,10 @@ impl NotReady {
 }
 
 impl Node {
-    /// Whether the own store can take a Zcash order right now: the network allows it, an indexer is set,
-    /// the wallet has read the chain (an address handed out before the first sync could miss its payment),
-    /// and there is a price, fresh or fixed.
+    /// Whether the own store can take a Zcash order right now: an indexer is set
+    /// (`--zec-indexer`), the wallet has read the chain (an address handed out
+    /// before the first sync could miss its payment), and there is a price.
     pub(crate) fn own_zec_ready(&self) -> Result<(), NotReady> {
-        if !own_store_allowed(self.network) {
-            return Err(NotReady::Network);
-        }
         if self.zec.chain().is_none() {
             return Err(NotReady::Off);
         }

@@ -1,4 +1,4 @@
-/* Guest Buy with Bitcoin — live totals, copy buttons, status polling, submit feedback. */
+/* Guest checkout — totals, rail/option UX, copy, wallet poll, submit feedback. */
 (function () {
   function $(sel, root) {
     return (root || document).querySelector(sel);
@@ -20,7 +20,16 @@
     if (scale === 1) return amount + " " + currency;
     var major = Math.floor(amount / scale);
     var minor = amount % scale;
-    return major + "." + String(minor).padStart(2, "0") + " " + currency;
+    var body = major + "." + String(minor).padStart(2, "0") + " " + currency;
+    if (String(currency).toUpperCase() === "USD") {
+      return "$" + major + "." + String(minor).padStart(2, "0") + " USD";
+    }
+    return body;
+  }
+
+  function selectedRadio(name, root) {
+    var el = root.querySelector('input[name="' + name + '"]:checked');
+    return el ? el.value : "";
   }
 
   function initListingCheckout() {
@@ -36,8 +45,7 @@
     }
 
     var qty = $("#ob-qty");
-    var variant = $("#ob-variant");
-    var service = $("#ob-service");
+    var variantSelect = $("#ob-variant");
     var itemsEl = $("#ob-sum-items");
     var shipEl = $("#ob-sum-shipping");
     var totalEl = $("#ob-sum-total");
@@ -46,8 +54,8 @@
     var busy = false;
 
     function selectedVariant() {
-      if (!variant || !data.variants || !data.variants.length) return null;
-      var id = variant.value;
+      if (!data.variants || !data.variants.length) return null;
+      var id = variantSelect ? variantSelect.value : selectedRadio("variant", root);
       for (var i = 0; i < data.variants.length; i++) {
         if (data.variants[i].id === id) return data.variants[i];
       }
@@ -55,9 +63,13 @@
     }
 
     function selectedService() {
-      if (!service || !data.services || !data.services.length) return null;
-      if (service.value === "pickup") return { price: 0, extraItem: 0, name: "Local pickup" };
-      var idx = parseInt(service.value, 10);
+      if (!data.services || !data.services.length) return null;
+      var value = selectedRadio("service", root);
+      if (!value && $("#ob-service") && $("#ob-service").tagName === "SELECT") {
+        value = $("#ob-service").value;
+      }
+      if (value === "pickup") return { price: 0, extraItem: 0, name: "Local pickup" };
+      var idx = parseInt(value, 10);
       return data.services[idx] || data.services[0];
     }
 
@@ -82,20 +94,25 @@
       if (totalEl) totalEl.textContent = formatSats(items + shipping);
       if (fiatEl && data.fiat && data.fiat.amount) {
         var scale = data.fiat.scale || 100;
-        var unitFiat = v && v.priceSats && data.priceSats
-          ? Math.round((data.fiat.amount * v.priceSats) / data.priceSats)
-          : data.fiat.amount;
+        var unitFiat =
+          v && v.priceSats && data.priceSats
+            ? Math.round((data.fiat.amount * v.priceSats) / data.priceSats)
+            : data.fiat.amount;
         fiatEl.textContent =
           "≈ " +
           formatFiat(unitFiat * q, data.fiat.currency, scale) +
-          " + shipping (exact BTC amount set at checkout)";
+          " + shipping (exact crypto amount set at checkout)";
       }
     }
 
     ["change", "input"].forEach(function (ev) {
       if (qty) qty.addEventListener(ev, recalc);
-      if (variant) variant.addEventListener(ev, recalc);
-      if (service) service.addEventListener(ev, recalc);
+      if (variantSelect) variantSelect.addEventListener(ev, recalc);
+      root.addEventListener(ev, function (e) {
+        var t = e.target;
+        if (!t || !t.name) return;
+        if (t.name === "variant" || t.name === "service" || t.name === "rail") recalc();
+      });
     });
     recalc();
 
@@ -107,7 +124,6 @@
       if (!root.checkValidity()) return;
       busy = true;
       if (!submit) return;
-      // Visual lock immediately; defer disabled=true so this POST still includes fields.
       submit.setAttribute("aria-busy", "true");
       submit.classList.add("is-busy");
       submit.innerHTML =
@@ -128,11 +144,12 @@
     if (!text) return;
     function done() {
       if (!btn) return;
-      var prev = btn.textContent;
-      btn.textContent = "Copied";
+      var prev = btn.getAttribute("data-label") || btn.textContent;
+      btn.setAttribute("data-label", prev);
+      btn.textContent = "Copied!";
       setTimeout(function () {
         btn.textContent = prev;
-      }, 1200);
+      }, 1400);
     }
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(done).catch(function () {
@@ -155,8 +172,13 @@
   }
 
   function initCopyButtons() {
-    $all("[data-copy]").forEach(function (btn) {
+    $all("[data-copy], [data-copy-text]").forEach(function (btn) {
       btn.addEventListener("click", function () {
+        var direct = btn.getAttribute("data-copy-text");
+        if (direct != null) {
+          copyText(direct, btn);
+          return;
+        }
         var sel = btn.getAttribute("data-copy");
         var el = sel ? $(sel) : null;
         copyText(el ? el.textContent.trim() : "", btn);
@@ -193,7 +215,6 @@
     function poll() {
       if (inflight) return;
       inflight = true;
-      // Short seller refresh; node/gateway fall back to cached status if Tor is slow.
       fetch("/api/checkout/" + encodeURIComponent(token) + "?refresh=1", {
         headers: { Accept: "application/json" },
         credentials: "same-origin",
