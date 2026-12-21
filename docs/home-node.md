@@ -37,6 +37,14 @@ comments in `app.openbazaar.home-node.plist`. It runs as a launch agent of the
 logged-in user, so the vault key lives in that user's Keychain; turn on
 automatic login if the Mac must come back after a power cut.
 
+**Start9 (StartOS).** `packaging/start9/` builds `openbazaar.s9pk` for
+StartOS 0.3.5 from the Docker image; its README covers building with
+`start-sdk`, sideloading, and the Community Registry. StartOS keeps `/data`
+in its backups and generates the vault passphrase on first start (shown under
+Properties). Pair from the service's **Setup page** interface, which StartOS
+serves on its LAN and Tor addresses. mDNS and the LAN fast path do not leave
+the container, so devices use Tor.
+
 **One command, from source.** `cargo build --release -p ob-node`, then
 `ob-node serve --remote --lan --data-dir DIR --vault passphrase`
 (add `--web-dir apps/mobile/dist` to serve the web shop to Tor Browser).
