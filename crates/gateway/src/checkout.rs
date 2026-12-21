@@ -111,7 +111,9 @@ pub fn validate_payment_rail(store: &Store, rail: &str) -> Result<(), String> {
     let rail = rail.trim().to_ascii_lowercase();
     let rails = store_payment_rails(store);
     match rail.as_str() {
-        "" | "btc" | "bitcoin" | "onchain" | "on-chain" => Ok(()),
+        // "fiat" / "card" create a normal Bitcoin order; the checkout page then
+        // surfaces non-custodial card / Apple Pay / bank on-ramp providers.
+        "" | "btc" | "bitcoin" | "onchain" | "on-chain" | "fiat" | "card" => Ok(()),
         "ln" | "lightning" => {
             if rails["ln"].as_bool() == Some(true) {
                 Ok(())
@@ -133,7 +135,7 @@ pub fn validate_payment_rail(store: &Store, rail: &str) -> Result<(), String> {
                 Err("This store does not accept Zcash.".into())
             }
         }
-        _ => Err("Choose a payment method: Bitcoin, Lightning, Monero, or Zcash.".into()),
+        _ => Err("Choose a payment method: Bitcoin, Lightning, Monero, Zcash, or Card / Apple Pay.".into()),
     }
 }
 
@@ -381,6 +383,8 @@ mod tests {
         assert!(rails.get("xmr").is_some());
         assert!(rails.get("zec").is_some());
         assert!(validate_payment_rail(store, "btc").is_ok());
+        assert!(validate_payment_rail(store, "fiat").is_ok());
+        assert!(validate_payment_rail(store, "card").is_ok());
     }
 
     #[test]

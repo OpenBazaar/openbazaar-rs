@@ -224,7 +224,8 @@ fn route(method: &str, path: &str, query: &str, body: &[u8], cache: &CatalogCach
                     .or_else(|| value["bip21"].as_str())
                     .unwrap_or("");
                 let qr = payment_qr_svg(uri);
-                html_response(&render_checkout(&origin, &value, &qr))
+                let prefer_fiat = query.split('&').any(|p| matches!(p, "pay=fiat" | "pay=card"));
+                html_response(&render_checkout(&origin, &value, &qr, prefer_fiat))
             } else {
                 let msg = value["error"].as_str().unwrap_or("Checkout not found.");
                 html_response(&render_not_found(&origin, msg))
@@ -285,7 +286,10 @@ fn route_post(path: &str, body: &[u8], cache: &CatalogCache, origin: &str, clien
     if let Some(v) = form_str(&form, "note") {
         payload["note"] = json!(v);
     }
-    let rail = form_str(&form, "rail").unwrap_or("btc");
+    let form_rail = form_str(&form, "rail").unwrap_or("btc");
+    let prefer_fiat = form_rail.eq_ignore_ascii_case("fiat") || form_rail.eq_ignore_ascii_case("card");
+    // Card / Apple Pay is a Bitcoin order; the checkout page opens fiat on-ramps.
+    let rail = if prefer_fiat { "btc" } else { form_rail };
     payload["rail"] = json!(rail);
     payload["shipTo"] = json!({
         "name": form_str(&form, "name").unwrap_or(""),
@@ -297,7 +301,7 @@ fn route_post(path: &str, body: &[u8], cache: &CatalogCache, origin: &str, clien
         "country": form_str(&form, "country").unwrap_or(""),
     });
 
-    if let Err(msg) = validate_payment_rail(&store.store, rail) {
+    if let Err(msg) = validate_payment_rail(&store.store, form_rail) {
         return html_response(&render_listing_with_error(origin, &store, entry, Some(&msg)));
     }
     if let Err(msg) = validate_checkout_selection(&entry.listing, &payload) {
@@ -307,7 +311,12 @@ fn route_post(path: &str, body: &[u8], cache: &CatalogCache, origin: &str, clien
     let (status, value) = create_guest_order(cache, &payload, client_ip);
     if status == 200 {
         if let Some(token) = value["token"].as_str() {
-            return redirect(&format!("/checkout/{token}"));
+            let loc = if prefer_fiat {
+                format!("/checkout/{token}?pay=fiat")
+            } else {
+                format!("/checkout/{token}")
+            };
+            return redirect(&loc);
         }
     }
     let msg = value["error"]
@@ -649,6 +658,11 @@ mod tests {
         assert!(js.contains("Generating payment address"));
         assert!(js.contains("refresh=1"));
         assert!(js.contains("Copied!"));
+        let deep = String::from_utf8(route("GET", "/assets/deeplink.js", "", b"", &cache, "127.0.0.1")).unwrap();
+        assert!(deep.contains("200 OK"));
+        assert!(deep.contains("visibilityState"));
+        assert!(deep.contains("pagehide"));
+        assert!(!deep.contains("hasFocus"));
     }
 
     #[test]

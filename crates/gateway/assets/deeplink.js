@@ -52,16 +52,23 @@
     if (!wrap) return;
     var fallback = wrap.querySelector(".ob-deeplink-fallback");
     if (!fallback) return;
+    // Only treat the app as having handled the link if this document actually
+    // left the foreground. Unregistered custom schemes often blur focus
+    // without hiding the page — ignore focus and watch visibility / pagehide.
     var left = false;
+    function markLeft() {
+      left = true;
+    }
     function onVis() {
-      if (document.visibilityState === "hidden") left = true;
+      if (document.visibilityState === "hidden") markLeft();
     }
     document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("pagehide", markLeft);
     window.setTimeout(function () {
       document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("pagehide", markLeft);
       if (left) return;
-      if (document.visibilityState !== "visible") return;
-      if (typeof document.hasFocus === "function" && !document.hasFocus()) return;
+      if (document.visibilityState === "hidden") return;
       fallback.hidden = false;
       initCopyButtons(fallback);
     }, 1200);
