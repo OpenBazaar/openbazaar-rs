@@ -1,0 +1,3 @@
+*.s9pk
+docker-images/
+scripts/*.js
