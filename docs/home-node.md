@@ -32,6 +32,15 @@ Put `OB_VAULT_PASSPHRASE=...` in `.env` next to it and run
 Linux host, the commented `network_mode: host` lines add the LAN channel and
 the setup page (Docker's bridge network does not carry mDNS).
 
+**Umbrel.** `packaging/umbrel/openbazaar/` is the package for the Umbrel App
+Store: the same image and `serve` flags as the systemd unit, Tor inside the
+node, data in the app's data folder, and a vault passphrase Umbrel derives for
+the install. Opening OpenBazaar from the Umbrel home screen shows the setup
+page (behind the Umbrel login) for the first pairing. Devices reach the node
+over Tor only: on Umbrel's bridge network there is no mDNS or LAN fast path.
+Local testing and submission are in
+[packaging/umbrel/README.md](../packaging/umbrel/README.md).
+
 **macOS.** Unpack `ob-node_<version>_macos-universal.tar.gz` and follow the
 comments in `app.openbazaar.home-node.plist`. It runs as a launch agent of the
 logged-in user, so the vault key lives in that user's Keychain; turn on
