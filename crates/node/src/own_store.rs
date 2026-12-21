@@ -131,7 +131,7 @@ pub(crate) fn unsigned(
                 created_on,
             },
             accepts_xmr: rails.xmr,
-            accepts_lightning: rails.lightning && network != NetworkMode::Mainnet,
+            accepts_lightning: rails.lightning,
             accepts_zec: rails.zec && crate::zec::own_store_allowed(network),
         }),
         signature: [0u8; 64],

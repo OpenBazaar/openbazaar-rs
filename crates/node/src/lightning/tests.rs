@@ -334,13 +334,69 @@ fn mainnet_refuses_lightning_at_every_entry_point() {
     assert_eq!(node.orders().on_network().count(), 0, "nothing was placed");
     assert!(node.ln_payment(1_000, "order").is_err(), "no invoice is issued");
 
-    // The own store does not sign the Lightning flag on mainnet.
+    // Without a reachable proxy, Lightning stays blocked — but the signed
+    // record may still carry accepts_lightning (stripped only until proxy+LN).
     let secret = node.store_secret(&node.own_store).expect("unlocked");
     let rails = crate::own_store::Rails { lightning: true, ..crate::own_store::Rails::default() };
     node.publish_own(openbazaar_protocol::ContentRating::General, rails, &secret).unwrap();
     let own = node.own_record().expect("the own store is published");
-    assert!(!own.details.as_ref().unwrap().accepts_lightning);
+    assert!(own.details.as_ref().unwrap().accepts_lightning, "mainnet records keep the signed Lightning flag");
     own.verify().unwrap();
+    assert!(!node.accepts_lightning(&own.name), "blocked mainnet still refuses Lightning checkout");
+}
+
+#[test]
+fn mainnet_own_store_keeps_accepts_lightning_when_proxy_and_lsp_are_set() {
+    let (proxy_url, _seen) = crate::egress::fake_socks::start();
+    let dir = TempDir::new();
+    let btc = MockChain::new();
+    let plan_args = [
+        "--lightning",
+        "--ln-chain",
+        "esplora:https://mempool.space/api",
+        "--lsp",
+        "0371d6fd7d75de2d0372d03ea00e8bacdacb50c27d0eaea0a76a0622eff1f5ef2b@127.0.0.1:9735",
+        "--ln-p2p-gossip",
+    ];
+    let plan = |proxy: &str| {
+        let mut flags = LnFlags::default();
+        let mut iter = plan_args.iter();
+        while let Some(flag) = iter.next() {
+            flags
+                .take(flag, |_| iter.next().map(|text| text.to_string()).ok_or_else(|| "needs a value".to_string()))
+                .unwrap()
+                .unwrap();
+        }
+        flags.plan(NetworkMode::Mainnet, Some(proxy)).unwrap().unwrap()
+    };
+
+    let node = open_node(&dir.0, NetworkMode::Mainnet, &btc, 3, unreachable_escrow());
+    crate::seller_store_tests::open_store(&node);
+    node.enable_lightning(plan(&proxy_url)).unwrap();
+    node.set_lightning(Arc::new(MockRail::new(Network::Bitcoin))).unwrap();
+    assert!(!node.ln_blocked(), "reachable SOCKS proxy unlocks mainnet Lightning");
+
+    let (status, stores) = accept(&node, "Brook and Pine", true);
+    assert!(status.contains("200"), "{status} {stores}");
+    assert_eq!(stores["lspAcknowledged"], true);
+    assert_eq!(stores["stores"][0]["acceptsLightning"], true, "{stores}");
+
+    let own = node.own_record().expect("published");
+    assert!(own.details.as_ref().unwrap().accepts_lightning);
+    own.verify().unwrap();
+    assert!(node.accepts_lightning("Brook and Pine"));
+
+    // Restart with the same proxy + LN config: signed flag survives.
+    drop(node);
+    let node = open_node(&dir.0, NetworkMode::Mainnet, &btc, 3, unreachable_escrow());
+    node.enable_lightning(plan(&proxy_url)).unwrap();
+    node.set_lightning(Arc::new(MockRail::new(Network::Bitcoin))).unwrap();
+    let own = node.own_record().expect("survived restart");
+    assert!(
+        own.details.as_ref().unwrap().accepts_lightning,
+        "signed accepts_lightning persists across restart"
+    );
+    assert!(node.accepts_lightning("Brook and Pine"));
 }
 
 #[test]

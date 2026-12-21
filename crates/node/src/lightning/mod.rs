@@ -261,8 +261,10 @@ impl Node {
         }
     }
 
-    /// What the store named `seller` signed about Lightning. Always `false`
-    /// on mainnet, whatever a record says.
+    /// What the store named `seller` signed about Lightning.
+    ///
+    /// Returns `false` while mainnet Lightning is blocked (no reachable
+    /// `--proxy`), even if a signed record still carries the flag.
     pub(crate) fn accepts_lightning(&self, seller: &str) -> bool {
         !self.ln_blocked()
             && self
