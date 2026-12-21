@@ -52,7 +52,15 @@ Single Railway service that is both:
 | `OB_BOOTSTRAP_REPLICA` | no | Comma/space-separated onion(s) passed as repeatable `--bootstrap-replica` |
 | `OB_GATEWAY_REFRESH_SECS` | no | Catalog cache refresh (default `60`) |
 | `OB_GATEWAY_NETWORK` | no | Homepage badge (default `mainnet`) |
+| `OB_GUEST_CHECKOUT` | no | Node-side guest checkout (`0`/`false` to disable; default on) |
+| `OB_GUEST_STORE_ENDPOINTS` | no | Optional `storeIdHex=http://host:port` overrides so the seed can reach a vendor over private HTTP (e.g. Railway internal URL for `mainnet-merch`) when onion dial is undesired |
 | `OB_WEB_ACCESS_KEY` | no | Not used by this image (no `--web-listen`); pairing stays Tor-only |
+
+### Guest web checkout
+
+`ob-gateway` listing pages expose **Buy with Bitcoin**. Orders are sealed by the co-located seed (`POST /public/guest-order`) and delivered to the seller’s `ob-node` (Tor onion from the verified store record, or `OB_GUEST_STORE_ENDPOINTS`). The seller mints the payment address; the gateway never holds funds.
+
+**Redeploy:** `mainnet-gateway` (seed + gateway). Optionally set `OB_GUEST_STORE_ENDPOINTS` after copying the merch store id from `/api/stores`. Vendor services (`mainnet-merch`) need no new env vars if their store onion is already in the catalog.
 
 ### Mainnet directory key (already shipped)
 

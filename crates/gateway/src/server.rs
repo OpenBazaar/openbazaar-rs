@@ -10,13 +10,17 @@ use serde_json::{json, Value};
 
 use crate::browse::HomeQuery;
 use crate::catalog::CatalogCache;
+use crate::checkout::{bip21_qr_svg, create_guest_order, guest_order_status, listing_commerce_json, validate_checkout_selection};
 use crate::deep_link::{deep_link_listing, deep_link_store};
-use crate::html::{render_home, render_listing, render_not_found, render_store};
+use crate::html::{
+    render_checkout, render_home, render_listing, render_listing_with_error, render_not_found, render_store,
+};
 use crate::slug::listing_slug;
 use crate::verify::to_hex;
 
 const MAX_HEAD: usize = 16 * 1024;
-const SECURITY: &str = "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; base-uri 'none'; form-action 'self'; frame-ancestors 'none'\r\n";
+const MAX_BODY: usize = 64 * 1024;
+const SECURITY: &str = "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'\r\n";
 
 /// Serve until `stop` is set (or forever when `stop` is never set).
 pub fn serve(cache: CatalogCache, stop: Option<Arc<AtomicBool>>) -> std::io::Result<()> {
@@ -34,10 +38,11 @@ pub fn serve(cache: CatalogCache, stop: Option<Arc<AtomicBool>>) -> std::io::Res
             break;
         }
         match listener.accept() {
-            Ok((stream, _)) => {
+            Ok((stream, addr)) => {
                 let cache = cache.clone();
+                let peer_ip = addr.ip().to_string();
                 std::thread::spawn(move || {
-                    let _ = handle_client(stream, &cache);
+                    let _ = handle_client(stream, &cache, &peer_ip);
                 });
             }
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
@@ -51,26 +56,79 @@ pub fn serve(cache: CatalogCache, stop: Option<Arc<AtomicBool>>) -> std::io::Res
 
 /// Handle a single accepted connection (for tests).
 pub fn serve_once(stream: TcpStream, cache: &CatalogCache) -> std::io::Result<()> {
-    handle_client(stream, cache)
+    handle_client(stream, cache, "127.0.0.1")
 }
 
-fn handle_client(mut stream: TcpStream, cache: &CatalogCache) -> std::io::Result<()> {
+fn handle_client(mut stream: TcpStream, cache: &CatalogCache, peer_ip: &str) -> std::io::Result<()> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
-    let mut buf = vec![0u8; MAX_HEAD];
-    let n = stream.read(&mut buf)?;
-    if n == 0 {
+    let mut buf = Vec::with_capacity(MAX_HEAD);
+    let mut chunk = [0u8; 4096];
+    let mut head_end = None;
+    while buf.len() < MAX_HEAD {
+        let n = stream.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            head_end = Some(pos);
+            break;
+        }
+    }
+    let Some(head_end) = head_end else {
+        let response = json_error("400 Bad Request", "Incomplete request.");
+        stream.write_all(&response)?;
+        return Ok(());
+    };
+    let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+    let content_length = header_value(&head, "Content-Length")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
+    if content_length > MAX_BODY {
+        let response = json_error("413 Content Too Large", "Request body is too large.");
+        stream.write_all(&response)?;
         return Ok(());
     }
-    let head = String::from_utf8_lossy(&buf[..n]);
+    let mut body = buf[head_end + 4..].to_vec();
+    while body.len() < content_length {
+        let n = stream.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..n]);
+        if body.len() > MAX_BODY {
+            let response = json_error("413 Content Too Large", "Request body is too large.");
+            stream.write_all(&response)?;
+            return Ok(());
+        }
+    }
+    if body.len() > content_length {
+        body.truncate(content_length);
+    }
     let request_line = head.lines().next().unwrap_or("");
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("");
     let target = parts.next().unwrap_or("/");
     let (path, query) = split_target(target);
-    let response = route(method, path, query, cache);
+    let client_ip = header_value(&head, "X-Forwarded-For")
+        .map(|v| v.split(',').next().unwrap_or(v).trim())
+        .filter(|v| !v.is_empty())
+        .unwrap_or(peer_ip);
+    let response = route(method, path, query, &body, cache, client_ip);
     stream.write_all(&response)?;
     Ok(())
+}
+
+fn header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    for line in head.lines().skip(1) {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.eq_ignore_ascii_case(name) {
+                return Some(v.trim());
+            }
+        }
+    }
+    None
 }
 
 fn split_target(target: &str) -> (&str, &str) {
@@ -80,14 +138,17 @@ fn split_target(target: &str) -> (&str, &str) {
     }
 }
 
-fn route(method: &str, path: &str, query: &str, cache: &CatalogCache) -> Vec<u8> {
+fn route(method: &str, path: &str, query: &str, body: &[u8], cache: &CatalogCache, client_ip: &str) -> Vec<u8> {
     if method == "OPTIONS" {
         return response("204 No Content", "text/plain", b"", true);
     }
-    if method != "GET" && method != "HEAD" {
-        return json_error("405 Method Not Allowed", "Only GET is supported.");
-    }
     let origin = cache.config().public_origin.clone();
+    if method == "POST" {
+        return route_post(path, body, cache, &origin, client_ip);
+    }
+    if method != "GET" && method != "HEAD" {
+        return json_error("405 Method Not Allowed", "Method not supported.");
+    }
     match path {
         "/" | "/index.html" => {
             let stores = cache.stores();
@@ -104,6 +165,12 @@ fn route(method: &str, path: &str, query: &str, cache: &CatalogCache) -> Vec<u8>
             "200 OK",
             "image/svg+xml; charset=utf-8",
             include_bytes!("../assets/ob-mark.svg"),
+            true,
+        ),
+        "/assets/checkout.js" => bytes_response(
+            "200 OK",
+            "application/javascript; charset=utf-8",
+            include_bytes!("../assets/checkout.js"),
             true,
         ),
         "/api/stores" => {
@@ -130,10 +197,160 @@ fn route(method: &str, path: &str, query: &str, cache: &CatalogCache) -> Vec<u8>
                 None => json_error("404 Not Found", "Media not found."),
             }
         }
+        path if path.starts_with("/api/checkout/") => {
+            let token = &path["/api/checkout/".len()..];
+            let (status, value) = guest_order_status(cache, token);
+            json_status(status, &value)
+        }
+        path if path.starts_with("/checkout/") => {
+            let token = &path["/checkout/".len()..];
+            let (status, value) = guest_order_status(cache, token);
+            if status == 200 {
+                let uri = value["bip21"].as_str().unwrap_or("");
+                let qr = bip21_qr_svg(uri);
+                html_response(&render_checkout(&origin, &value, &qr))
+            } else {
+                let msg = value["error"].as_str().unwrap_or("Checkout not found.");
+                html_response(&render_not_found(&origin, msg))
+            }
+        }
         path if path.starts_with("/api/store/") => api_store(path, cache, &origin),
         path if path.starts_with("/store/") => html_store(path, cache, &origin),
         _ => html_response(&render_not_found(&origin, "That page is not on this gateway.")),
     }
+}
+
+fn route_post(path: &str, body: &[u8], cache: &CatalogCache, origin: &str, client_ip: &str) -> Vec<u8> {
+    // /store/<id>/listing/<needle>/checkout
+    let Some(rest) = path.strip_prefix("/store/") else {
+        return json_error("405 Method Not Allowed", "POST is only supported for checkout.");
+    };
+    let mut parts = rest.split('/');
+    let Some(store_id) = parts.next() else {
+        return json_error("404 Not Found", "Store not found.");
+    };
+    if parts.next() != Some("listing") {
+        return json_error("404 Not Found", "Listing not found.");
+    }
+    let Some(needle) = parts.next() else {
+        return json_error("404 Not Found", "Listing not found.");
+    };
+    if parts.next() != Some("checkout") || parts.next().is_some() {
+        return json_error("404 Not Found", "Unknown path.");
+    }
+    let Some(store) = cache.store(store_id) else {
+        return html_response(&render_not_found(origin, "Store not found or failed verification."));
+    };
+    let Some(entry) = store.find_listing(needle) else {
+        return html_response(&render_not_found(origin, "Listing not found."));
+    };
+
+    let form = parse_form_or_json(body);
+    let mut payload = json!({
+        "storeId": store.store_id_hex(),
+        "listingHash": to_hex(&entry.hash),
+        "quantity": form_u64(&form, "quantity").unwrap_or(1),
+    });
+    if let Some(v) = form_str(&form, "variant") {
+        payload["variant"] = json!(v);
+    }
+    if let Some(v) = form_str(&form, "service") {
+        if v == "pickup" {
+            payload["service"] = json!("pickup");
+        } else if let Ok(n) = v.parse::<u64>() {
+            payload["service"] = json!(n);
+        } else {
+            payload["service"] = json!(v);
+        }
+    }
+    if let Some(v) = form_str(&form, "email") {
+        payload["email"] = json!(v);
+    }
+    if let Some(v) = form_str(&form, "note") {
+        payload["note"] = json!(v);
+    }
+    payload["shipTo"] = json!({
+        "name": form_str(&form, "name").unwrap_or(""),
+        "street": form_str(&form, "street").unwrap_or(""),
+        "street2": form_str(&form, "street2").unwrap_or(""),
+        "city": form_str(&form, "city").unwrap_or(""),
+        "region": form_str(&form, "region").unwrap_or(""),
+        "postalCode": form_str(&form, "postalCode").unwrap_or(""),
+        "country": form_str(&form, "country").unwrap_or(""),
+    });
+
+    if let Err(msg) = validate_checkout_selection(&entry.listing, &payload) {
+        return html_response(&render_listing_with_error(origin, &store, entry, Some(&msg)));
+    }
+
+    let (status, value) = create_guest_order(cache, &payload, client_ip);
+    if status == 200 {
+        if let Some(token) = value["token"].as_str() {
+            return redirect(&format!("/checkout/{token}"));
+        }
+    }
+    let msg = value["error"]
+        .as_str()
+        .unwrap_or("Checkout failed. Please try again.");
+    html_response(&render_listing_with_error(origin, &store, entry, Some(msg)))
+}
+
+fn parse_form_or_json(body: &[u8]) -> Value {
+    if body.is_empty() {
+        return json!({});
+    }
+    if let Ok(v) = serde_json::from_slice::<Value>(body) {
+        return v;
+    }
+    let text = String::from_utf8_lossy(body);
+    let mut map = serde_json::Map::new();
+    for pair in text.split('&') {
+        let mut it = pair.splitn(2, '=');
+        let key = percent_decode(it.next().unwrap_or(""));
+        let val = percent_decode(it.next().unwrap_or(""));
+        if !key.is_empty() {
+            map.insert(key, json!(val));
+        }
+    }
+    Value::Object(map)
+}
+
+fn percent_decode(input: &str) -> String {
+    let input = input.replace('+', " ");
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(a), Some(b)) = (from_hex_nibble(bytes[i + 1]), from_hex_nibble(bytes[i + 2])) {
+                out.push((a << 4) | b);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn from_hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn form_str<'a>(form: &'a Value, key: &str) -> Option<&'a str> {
+    form.get(key).and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn form_u64(form: &Value, key: &str) -> Option<u64> {
+    form
+        .get(key)
+        .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
 }
 
 fn api_store(path: &str, cache: &CatalogCache, origin: &str) -> Vec<u8> {
@@ -228,6 +445,7 @@ fn listing_json(store: &crate::catalog::VerifiedStore, entry: &crate::catalog::V
         "priceSats": entry.listing.price_sats,
         "category": entry.listing.category,
         "images": entry.listing.details.as_ref().map(|d| d.images.iter().map(|h| to_hex(h)).collect::<Vec<_>>()).unwrap_or_default(),
+        "commerce": listing_commerce_json(&entry.listing),
         "url": format!("{}/store/{id}/listing/{slug}", origin.trim_end_matches('/')),
         "deepLink": deep_link_listing(&id, &slug),
     })
@@ -237,9 +455,29 @@ fn html_response(body: &str) -> Vec<u8> {
     response("200 OK", "text/html; charset=utf-8", body.as_bytes(), false)
 }
 
+fn redirect(location: &str) -> Vec<u8> {
+    let header = format!(
+        "HTTP/1.1 303 See Other\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\nCache-Control: no-store\r\n{SECURITY}\r\n"
+    );
+    header.into_bytes()
+}
+
 fn json_ok(value: &Value) -> Vec<u8> {
     let body = serde_json::to_vec_pretty(value).unwrap_or_else(|_| b"{}".to_vec());
     response("200 OK", "application/json", &body, true)
+}
+
+fn json_status(status: u16, value: &Value) -> Vec<u8> {
+    let line = match status {
+        200 => "200 OK",
+        404 => "404 Not Found",
+        429 => "429 Too Many Requests",
+        503 => "503 Service Unavailable",
+        _ if (400..500).contains(&status) => "400 Bad Request",
+        _ => "502 Bad Gateway",
+    };
+    let body = serde_json::to_vec_pretty(value).unwrap_or_default();
+    response(line, "application/json", &body, true)
 }
 
 fn json_error(status: &str, message: &str) -> Vec<u8> {
@@ -279,21 +517,7 @@ mod tests {
     use crate::catalog::{GatewayConfig, VerifiedListing, VerifiedStore};
     use openbazaar_protocol::fixture_catalog;
 
-    #[test]
-    fn serves_verified_store_html_and_api() {
-        let catalog = fixture_catalog();
-        let store = catalog.stores[0].clone();
-        let listings: Vec<VerifiedListing> = catalog
-            .listings
-            .iter()
-            .filter(|l| l.store_id == store.id)
-            .map(|l| VerifiedListing {
-                listing: l.clone(),
-                hash: *l.content_hash().unwrap().as_bytes(),
-            })
-            .collect();
-        let verified = VerifiedStore { store: store.clone(), listings };
-        let id = verified.store_id_hex();
+    fn test_cache(stores: Vec<VerifiedStore>) -> CatalogCache {
         let cache = CatalogCache::new(GatewayConfig {
             node_url: "http://127.0.0.1:9".into(),
             public_origin: "https://shop.openbazaar.org".into(),
@@ -301,24 +525,13 @@ mod tests {
             listen: "127.0.0.1:0".into(),
             network: "mainnet".into(),
         });
-        cache.replace(vec![verified]);
-
-        let html = String::from_utf8(route("GET", &format!("/store/{id}"), "", &cache)).unwrap();
-        assert!(html.contains("200 OK"));
-        assert!(html.contains(&store.name));
-        assert!(html.contains("og:title"));
-        assert!(html.contains("openbazaar://store/"));
-
-        let api = String::from_utf8(route("GET", &format!("/api/store/{id}"), "", &cache)).unwrap();
-        assert!(api.contains("200 OK"));
-        assert!(api.contains(&id));
-        assert!(api.contains("deepLink"));
+        cache.replace(stores);
+        cache
     }
 
-    #[test]
-    fn home_supports_search_category_stores_and_empty() {
+    fn fixture_stores() -> Vec<VerifiedStore> {
         let catalog = fixture_catalog();
-        let stores: Vec<VerifiedStore> = catalog
+        catalog
             .stores
             .iter()
             .map(|store| {
@@ -336,28 +549,131 @@ mod tests {
                     listings,
                 }
             })
-            .collect();
-        let cache = CatalogCache::new(GatewayConfig {
-            node_url: "http://127.0.0.1:9".into(),
-            public_origin: "https://shop.openbazaar.org".into(),
-            refresh: Duration::from_secs(3600),
-            listen: "127.0.0.1:0".into(),
-            network: "mainnet".into(),
-        });
-        cache.replace(stores);
+            .collect()
+    }
 
-        let home = String::from_utf8(route("GET", "/", "", &cache)).unwrap();
+    #[test]
+    fn serves_verified_store_html_and_api() {
+        let stores = fixture_stores();
+        let id = stores[0].store_id_hex();
+        let name = stores[0].store.name.clone();
+        let cache = test_cache(stores);
+
+        let html = String::from_utf8(route("GET", &format!("/store/{id}"), "", b"", &cache, "127.0.0.1")).unwrap();
+        assert!(html.contains("200 OK"));
+        assert!(html.contains(&name));
+        assert!(html.contains("og:title"));
+        assert!(html.contains("openbazaar://store/"));
+
+        let api = String::from_utf8(route("GET", &format!("/api/store/{id}"), "", b"", &cache, "127.0.0.1")).unwrap();
+        assert!(api.contains("200 OK"));
+        assert!(api.contains(&id));
+        assert!(api.contains("deepLink"));
+    }
+
+    #[test]
+    fn listing_page_includes_buy_with_bitcoin() {
+        let stores = fixture_stores();
+        let store = &stores[0];
+        let id = store.store_id_hex();
+        let entry = &store.listings[0];
+        let slug = listing_slug(&entry.listing, &entry.hash);
+        let cache = test_cache(stores.clone());
+        let html = String::from_utf8(route(
+            "GET",
+            &format!("/store/{id}/listing/{slug}"),
+            "",
+            b"",
+            &cache,
+            "127.0.0.1",
+        ))
+        .unwrap();
+        assert!(html.contains("Buy with Bitcoin"));
+        assert!(html.contains("ob-checkout"));
+        assert!(html.contains("/assets/checkout.js"));
+        assert!(html.contains("Open in OpenBazaar"));
+        assert!(html.contains("position: static") || html.contains("@media (max-width: 720px)"));
+    }
+
+    #[test]
+    fn listing_api_includes_commerce() {
+        let stores = fixture_stores();
+        let store = &stores[0];
+        let id = store.store_id_hex();
+        let entry = &store.listings[0];
+        let slug = listing_slug(&entry.listing, &entry.hash);
+        let cache = test_cache(stores);
+        let api = String::from_utf8(route(
+            "GET",
+            &format!("/api/store/{id}/listing/{slug}"),
+            "",
+            b"",
+            &cache,
+            "127.0.0.1",
+        ))
+        .unwrap();
+        assert!(api.contains("commerce"));
+        assert!(api.contains("priceSats"));
+    }
+
+    #[test]
+    fn checkout_js_served() {
+        let cache = test_cache(vec![]);
+        let js = String::from_utf8(route("GET", "/assets/checkout.js", "", b"", &cache, "127.0.0.1")).unwrap();
+        assert!(js.contains("200 OK"));
+        assert!(js.contains("Buy with Bitcoin") || js.contains("ob-checkout") || js.contains("formatSats"));
+    }
+
+    #[test]
+    fn checkout_validation_rejects_incomplete_address() {
+        let stores = fixture_stores();
+        let store = &stores[0];
+        let id = store.store_id_hex();
+        let entry = store
+            .listings
+            .iter()
+            .find(|l| l.listing.kind == openbazaar_protocol::ListingKind::Physical)
+            .unwrap();
+        let hash = to_hex(&entry.hash);
+        let cache = test_cache(stores);
+        let body = "quantity=1&name=Ada&street=&city=Portland&region=OR&postalCode=97202";
+        let resp = String::from_utf8(route(
+            "POST",
+            &format!("/store/{id}/listing/{hash}/checkout"),
+            "",
+            body.as_bytes(),
+            &cache,
+            "203.0.113.50",
+        ))
+        .unwrap();
+        assert!(resp.contains("200 OK"));
+        assert!(resp.contains("Enter the full name") || resp.contains("role=\"alert\""));
+    }
+
+    #[test]
+    fn status_api_rejects_bad_token() {
+        let cache = test_cache(vec![]);
+        let resp = String::from_utf8(route("GET", "/api/checkout/not-hex", "", b"", &cache, "127.0.0.1")).unwrap();
+        assert!(resp.contains("404"));
+    }
+
+    #[test]
+    fn home_supports_search_category_stores_and_empty() {
+        let catalog = fixture_catalog();
+        let stores = fixture_stores();
+        let cache = test_cache(stores);
+
+        let home = String::from_utf8(route("GET", "/", "", b"", &cache, "127.0.0.1")).unwrap();
         assert!(home.contains("200 OK"));
         assert!(home.contains("Search marketplace"));
         assert!(home.contains("Mainnet"));
         assert!(home.contains("/brand/ob-mark.svg"));
-        assert!(home.contains("Read-only web preview"));
 
-        let search = String::from_utf8(route("GET", "/", "q=socks&category=Clothing", &cache)).unwrap();
+        let search = String::from_utf8(route("GET", "/", "q=socks&category=Clothing", b"", &cache, "127.0.0.1")).unwrap();
         assert!(search.to_lowercase().contains("socks"));
         assert!(search.contains("Clothing"));
 
-        let stores_view = String::from_utf8(route("GET", "/", "view=stores", &cache)).unwrap();
+        let stores_view = String::from_utf8(route("GET", "/", "view=stores", b"", &cache, "127.0.0.1")).unwrap();
         assert!(stores_view.contains("Stores"));
         assert!(stores_view.contains(&catalog.stores[0].name));
 
@@ -365,14 +681,16 @@ mod tests {
             "GET",
             "/",
             "q=%3Cscript%3Ealert(1)%3C%2Fscript%3E",
+            b"",
             &cache,
+            "127.0.0.1",
         ))
         .unwrap();
         assert!(xss.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
         assert!(!xss.contains("<script>alert(1)</script>"));
 
         cache.replace(vec![]);
-        let empty = String::from_utf8(route("GET", "/", "", &cache)).unwrap();
+        let empty = String::from_utf8(route("GET", "/", "", b"", &cache, "127.0.0.1")).unwrap();
         assert!(empty.contains("No products yet"));
     }
 }

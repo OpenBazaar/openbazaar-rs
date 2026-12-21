@@ -1,6 +1,6 @@
 # Deploying shop.openbazaar.org
 
-See [`crates/gateway/README.md`](../../crates/gateway/README.md) for the full gateway docs, including the browse-all marketplace homepage and Compose stack.
+See [`crates/gateway/README.md`](../../crates/gateway/README.md) for the full gateway docs, including browse-all marketplace homepage, **guest Buy with Bitcoin checkout**, Compose stack, and env vars (`OB_NODE_URL`, `OB_GUEST_STORE_ENDPOINTS` on the upstream node, etc.).
 
 Quick start (gateway only):
 
@@ -22,3 +22,5 @@ docker compose up -d --build
 ```
 
 Terminate TLS in front of port 8080 and point `shop.openbazaar.org` at the proxy.
+
+Railway: use `packaging/railway/mainnet-gateway.Dockerfile` (seed + gateway). After deploying guest checkout, set optional `OB_GUEST_STORE_ENDPOINTS` on the seed process when a vendor is reachable over private HTTP instead of (or in addition to) Tor.

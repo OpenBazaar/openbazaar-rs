@@ -89,6 +89,7 @@ mod nostr_http;
 mod nostr_publish;
 mod offers;
 mod onion_mail;
+mod guest_checkout;
 mod order_mail;
 mod order_terms;
 mod orders;
