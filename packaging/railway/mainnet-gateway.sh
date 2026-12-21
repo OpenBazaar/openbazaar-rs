@@ -214,6 +214,7 @@ export OB_NODE_URL="$NODE_URL"
 export OB_GATEWAY_LISTEN="0.0.0.0:${GATEWAY_PORT}"
 export OB_GATEWAY_NETWORK="${OB_GATEWAY_NETWORK:-mainnet}"
 export OB_GATEWAY_REFRESH_SECS="${OB_GATEWAY_REFRESH_SECS:-60}"
+export OB_GATEWAY_MEDIA_DIR="${OB_GATEWAY_MEDIA_DIR:-/data/gateway-media}"
 
 log "starting ob-gateway on ${OB_GATEWAY_LISTEN} (origin ${OB_GATEWAY_ORIGIN})"
 ob-gateway &

@@ -40,8 +40,9 @@ Listing pages include **Buy with Bitcoin** (variant / shipping / address form) p
 | `OB_NODE_URL` | gateway | Backing node (default `http://127.0.0.1:8787`). On Railway this is the co-located seed. |
 | `OB_GATEWAY_ORIGIN` | gateway | Public `https://` origin for links / OG tags |
 | `OB_GATEWAY_LISTEN` | gateway | Bind address (default `0.0.0.0:8080`) |
-| `OB_GATEWAY_REFRESH_SECS` | gateway | Catalog refresh (default `60`) |
+| `OB_GATEWAY_REFRESH_SECS` | gateway | Catalog refresh (default `60`; runs in the background) |
 | `OB_GATEWAY_NETWORK` / `OB_NETWORK` | gateway | Homepage badge |
+| `OB_GATEWAY_MEDIA_DIR` | gateway | Disk cache for `/media/<sha256>` (default `/data/gateway-media` when `/data` is writable) |
 | `OB_GUEST_CHECKOUT` | **node** | Set `0`/`false`/`off` to disable guest orders (default on) |
 | `OB_GUEST_STORE_ENDPOINTS` | **node** | Optional `storeIdHex=http://host:port` map (comma/space separated) for direct/internal routing when onion dial is unavailable (e.g. Railway private networking to `mainnet-merch`) |
 
@@ -49,9 +50,9 @@ Seller discovery order on the node: `OB_GUEST_STORE_ENDPOINTS` → followed/admi
 
 ## How it connects to `ob-node`
 
-1. On start (and every `OB_GATEWAY_REFRESH_SECS`) it `GET`s `{OB_NODE_URL}/public/catalog`.
+1. A background loop `GET`s `{OB_NODE_URL}/public/catalog` on start and every `OB_GATEWAY_REFRESH_SECS` (visitor requests serve the last verified snapshot immediately).
 2. It BIP-340-verifies every store/listing (and optional catalog index), then keeps a verified in-memory cache.
-3. Product images are fetched from `{OB_NODE_URL}/public/media/{sha256}`, re-hashed, and served at `/media/{sha256}`.
+3. Product images are fetched from `{OB_NODE_URL}/public/media/{sha256}`, re-hashed, cached in memory and (when writable) on disk, pre-warmed after each catalog refresh, and served at `/media/{sha256}`.
 4. Guest checkout is proxied to `{OB_NODE_URL}/public/guest-order` (the seed dials seller onions over Tor).
 
 ## Run locally

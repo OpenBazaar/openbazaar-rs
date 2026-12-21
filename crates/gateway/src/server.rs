@@ -35,7 +35,7 @@ pub fn serve(cache: CatalogCache, stop: Option<Arc<AtomicBool>>) -> std::io::Res
         cache.config().node_url,
         cache.config().public_origin
     );
-    let _ = cache.refresh();
+    cache.start_background();
     loop {
         if stop.as_ref().is_some_and(|s| s.load(Ordering::Relaxed)) {
             break;
@@ -540,6 +540,7 @@ mod tests {
             refresh: Duration::from_secs(3600),
             listen: "127.0.0.1:0".into(),
             network: "mainnet".into(),
+            media_dir: None,
         });
         cache.replace(stores);
         cache

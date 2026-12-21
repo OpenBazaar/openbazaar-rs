@@ -14,6 +14,7 @@
 mod browse;
 mod catalog;
 mod checkout;
+mod media_cache;
 mod deep_link;
 mod html;
 mod server;

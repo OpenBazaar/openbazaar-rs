@@ -619,7 +619,7 @@ impl Node {
         own_listings::serve_at_boot(&mut catalog, &own_listings);
         let replicas = replicas::Replicas::open(&dir, vault.clone())?;
         let demo_sellers: Vec<String> = store_wallets.keys().cloned().collect();
-        Self::serve_replicas_at_boot(&replicas, &mut catalog, &own_store, &demo_sellers);
+        Self::serve_replicas_at_boot(&replicas, &mut catalog, &own_store, &demo_sellers, &dir.join("media"));
         let peers = Arc::new(peer_http::PeerLink::default());
         let escrow_peers = Arc::clone(&peers);
         let lock = wallet_lock::WalletLock::open(&dir, vault.clone(), &local.vault)?;

@@ -27,6 +27,8 @@ use crate::{Error, Node};
 
 const FILE: &str = "replicas.obv";
 const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
+const IMAGE_FETCH_ATTEMPTS: u32 = 3;
+const IMAGE_FETCH_RETRY: Duration = Duration::from_millis(400);
 const MAX_FOLLOWS: usize = 64;
 const MAX_ADMITTED_REPLICAS: usize = 512;
 const MAX_LISTINGS: usize = 500;
@@ -196,7 +198,17 @@ impl Node {
     }
 
     /// Serve the copies kept in `replicas.obv`, at boot.
-    pub(crate) fn serve_replicas_at_boot(replicas: &Replicas, catalog: &mut Catalog, own: &StoreId, demo_sellers: &[String]) {
+    ///
+    /// Listings stay unpublished until every referenced media blob is already
+    /// on disk, so visitors do not see product images 404 while Tor copies
+    /// are still in flight. The next `replicate_once` publishes them.
+    pub(crate) fn serve_replicas_at_boot(
+        replicas: &Replicas,
+        catalog: &mut Catalog,
+        own: &StoreId,
+        demo_sellers: &[String],
+        media_dir: &Path,
+    ) {
         let refused = |replica: &Replica| {
             replica.store.id == *own
                 || crate::demo_secret(&replica.store).is_some()
@@ -207,11 +219,17 @@ impl Node {
             if refused(replica) || !catalog.stores.iter().any(|store| store.id == replica.store.id) {
                 continue;
             }
+            if !replica_media_on_disk(media_dir, replica) {
+                continue;
+            }
             serve_replica(catalog, replica);
         }
         for follow in &replicas.follows {
             let Some(replica) = &follow.replica else { continue };
             if refused(replica) {
+                continue;
+            }
+            if !replica_media_on_disk(media_dir, replica) {
                 continue;
             }
             serve_replica(catalog, replica);
@@ -389,30 +407,39 @@ impl Node {
     }
 
     /// Fetch each image the store and its listings name that this node lacks.
-    fn fetch_images(&self, url: &str, replica: &Replica) {
-        let mut hashes: Vec<[u8; 32]> = Vec::new();
-        if let Some(details) = &replica.store.details {
-            hashes.extend(details.profile.avatar);
-            hashes.extend(details.profile.banner);
-        }
-        for listing in &replica.listings {
-            hashes.extend(listing.details.iter().flat_map(|details| details.images.iter().copied()));
-        }
-        hashes.sort();
-        hashes.dedup();
+    /// Returns `true` when every referenced blob is stored locally.
+    fn fetch_images(&self, url: &str, replica: &Replica) -> bool {
+        let hashes = replica_hashes(replica);
+        let mut ready = true;
         for hash in hashes {
             if self.media.get(&hash).is_some() {
                 continue;
             }
-            match fetch_image(&self.peers, url, &hash) {
-                Ok(bytes) => match self.media.put(&bytes) {
-                    Ok((got, _)) if got == hash => {}
-                    Ok(_) => eprintln!("ob-node: {url} sent an image that does not match its hash"),
+            let mut stored = false;
+            for attempt in 0..IMAGE_FETCH_ATTEMPTS {
+                match fetch_image(&self.peers, url, &hash) {
+                    Ok(bytes) => match self.media.put(&bytes) {
+                        Ok((got, _)) if got == hash => {
+                            stored = true;
+                            break;
+                        }
+                        Ok(_) => {
+                            eprintln!("ob-node: {url} sent an image that does not match its hash");
+                            break;
+                        }
+                        Err(err) => eprintln!("ob-node: image from {url}: {err}"),
+                    },
                     Err(err) => eprintln!("ob-node: image from {url}: {err}"),
-                },
-                Err(err) => eprintln!("ob-node: image from {url}: {err}"),
+                }
+                if attempt + 1 < IMAGE_FETCH_ATTEMPTS {
+                    std::thread::sleep(IMAGE_FETCH_RETRY);
+                }
+            }
+            if !stored {
+                ready = false;
             }
         }
+        ready
     }
 
     /// Run [`Node::replicate_once`] every `every` until `stop` is set.
@@ -448,6 +475,24 @@ fn fetch_store(peers: &crate::peer_http::PeerLink, url: &str) -> Result<(Replica
     let store = value["store"].as_str().ok_or("the store's answer has no store record")?;
     let moderators = value["moderators"].as_array().cloned().unwrap_or_default();
     decode_records(store, value["listings"].as_array().map_or(&[][..], Vec::as_slice)).map(|replica| (replica, moderators))
+}
+
+fn replica_hashes(replica: &Replica) -> Vec<[u8; 32]> {
+    let mut hashes: Vec<[u8; 32]> = Vec::new();
+    if let Some(details) = &replica.store.details {
+        hashes.extend(details.profile.avatar);
+        hashes.extend(details.profile.banner);
+    }
+    for listing in &replica.listings {
+        hashes.extend(listing.details.iter().flat_map(|details| details.images.iter().copied()));
+    }
+    hashes.sort();
+    hashes.dedup();
+    hashes
+}
+
+fn replica_media_on_disk(media_dir: &Path, replica: &Replica) -> bool {
+    replica_hashes(replica).iter().all(|hash| media_dir.join(hex(hash)).is_file())
 }
 
 fn fetch_image(peers: &crate::peer_http::PeerLink, url: &str, hash: &[u8; 32]) -> Result<Vec<u8>, String> {
@@ -683,9 +728,27 @@ mod tests {
             moderator: moderator.catalog().moderator.clone(),
             listings: Vec::new(),
         };
-        Node::serve_replicas_at_boot(&reloaded, &mut boot_catalog, &moderator.own_store, &[]);
+        Node::serve_replicas_at_boot(
+            &reloaded,
+            &mut boot_catalog,
+            &moderator.own_store,
+            &[],
+            &moderator.data_dir.join("media"),
+        );
         assert_eq!(boot_catalog.listings.len(), 1);
         assert_eq!(boot_catalog.listings[0].title, "Hand-thrown mug");
+
+        let mut missing_media = Catalog {
+            stores: vec![vendor_store.clone()],
+            moderator: moderator.catalog().moderator.clone(),
+            listings: Vec::new(),
+        };
+        let empty = crate::harness::TempDir::new();
+        Node::serve_replicas_at_boot(&reloaded, &mut missing_media, &moderator.own_store, &[], &empty.0);
+        assert!(
+            missing_media.listings.is_empty(),
+            "boot must not publish replica listings before media blobs are on disk"
+        );
 
         // Removing the store from OBAX drops it from /public/catalog and prunes replicas.admitted.
         let empty_snapshot = AdmissionIndex::sign(2, 20261128, 2, vec![], &dir_secret).unwrap();
