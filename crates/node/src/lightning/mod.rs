@@ -540,12 +540,16 @@ impl Node {
         }
     }
 
-    /// The Lightning thread: start LDK when it can, then keep orders current.
+    /// The Lightning thread: start LDK when it can, keep the LSP dialed over
+    /// Tor, then keep orders and sales current.
     pub(crate) fn run_lightning(&self, stop: &AtomicBool) {
         while !stop.load(std::sync::atomic::Ordering::Relaxed) {
             if self.ln.config().is_some() || self.ln.rail().is_some() {
                 self.ln_start();
-                if self.ln.rail().is_some() {
+                if let Some(rail) = self.ln.rail() {
+                    if let Err(err) = rail.ensure_lsp_connected() {
+                        eprintln!("ob-node: lightning: LSP reconnect: {err}");
+                    }
                     self.ln_update_orders();
                     self.ln_update_sales();
                 }

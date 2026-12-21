@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Merged into the macOS app bundle by Tauri. Declares the openbazaar:// URL
+  scheme so Safari/Finder can hand store and listing links to this app.
+  The deep-link plugin also injects schemes from tauri.conf.json; keeping
+  this explicit file documents the association for reviewers.
+-->
+<plist version="1.0">
+<dict>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>app.openbazaar.desktop</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>openbazaar</string>
+      </array>
+    </dict>
+  </array>
+</dict>
+</plist>

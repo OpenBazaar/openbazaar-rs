@@ -33,6 +33,18 @@ impl fmt::Display for LnError {
 
 impl std::error::Error for LnError {}
 
+/// `true` when a reconnect + one retry may clear a Tor/LSP dial glitch.
+pub fn is_transient_ln_error(err: &LnError) -> bool {
+    let text = err.to_string().to_ascii_lowercase();
+    text.contains("connection closed")
+        || text.contains("resource temporarily unavailable")
+        || text.contains("failed to connect")
+        || text.contains("timed out")
+        || text.contains("os error 11")
+        || text.contains("broken pipe")
+        || text.contains("connection reset")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NodeInfo {
     pub node_id: String,
@@ -121,6 +133,12 @@ pub trait LightningRail: Send + Sync {
     fn info(&self) -> NodeInfo;
     fn balances(&self) -> Balances;
     fn channels(&self) -> Vec<Channel>;
+
+    /// Dial the configured LSP when present and not already connected.
+    /// No-op when Lightning has no LSP.
+    fn ensure_lsp_connected(&self) -> Result<(), LnError> {
+        Ok(())
+    }
 
     /// An invoice for `amount_msat`. Uses an existing channel when one has
     /// room, else the LSP's just-in-time channel (asks the LSP; may take

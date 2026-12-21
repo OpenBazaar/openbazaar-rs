@@ -176,6 +176,12 @@ fn route(method: &str, path: &str, query: &str, body: &[u8], cache: &CatalogCach
             include_bytes!("../assets/checkout.js"),
             true,
         ),
+        "/assets/deeplink.js" => bytes_response(
+            "200 OK",
+            "application/javascript; charset=utf-8",
+            include_bytes!("../assets/deeplink.js"),
+            true,
+        ),
         "/api/stores" => {
             let stores: Vec<Value> = cache
                 .stores()

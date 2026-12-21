@@ -32,6 +32,8 @@ struct NodeState(Mutex<Option<node::Sidecar>>);
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut builder = tauri::Builder::default();
+    // Single-instance must register before deep-link so a second launch's
+    // openbazaar:// URL is forwarded into this process.
     if separate_profile().is_none() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             focus_main_window(app);
@@ -41,6 +43,7 @@ pub fn run() {
         }));
     }
     let app = builder
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(NodeState(Mutex::new(None)))
@@ -76,13 +79,7 @@ pub fn run() {
             app.manage(updates::UpdaterState::for_app(app.handle()));
             tray::install(app.handle())?;
             updates::start_schedule(app.handle().clone());
-            if let Some(url) = deep_link::from_args(std::env::args()) {
-                let handle = app.handle().clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(1500));
-                    deliver_deep_link(&handle, &url);
-                });
-            }
+            wire_deep_links(app)?;
             let handle = app.handle().clone();
             std::thread::spawn(move || start(handle));
             Ok(())
@@ -94,8 +91,55 @@ pub fn run() {
         RunEvent::Exit => stop_node(app),
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => focus_main_window(app),
+        // macOS `RunEvent::Opened` (custom URL schemes) is handled by
+        // tauri-plugin-deep-link, which emits `deep-link://new-url` into
+        // `on_open_url` above — no second deliver here.
         _ => {}
     });
+}
+
+/// Register `openbazaar://` (config + runtime on Linux/Windows) and route opens
+/// into the shop webview on cold launch and while already running.
+fn wire_deep_links(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    use tauri_plugin_deep_link::DeepLinkExt;
+
+    // Linux/Windows: associate the scheme with this executable (dev + AppImage).
+    // macOS registers schemes from tauri.conf.json into Info.plist at build time
+    // (CFBundleURLTypes); runtime register() is unsupported there.
+    #[cfg(any(target_os = "linux", windows))]
+    {
+        if let Err(err) = app.deep_link().register_all() {
+            eprintln!("openbazaar-desktop: deep-link register_all: {err}");
+        }
+    }
+
+    let handle = app.handle().clone();
+    app.deep_link().on_open_url(move |event| {
+        for url in event.urls() {
+            let s = url.as_str().to_string();
+            if deep_link::is_store_deep_link(&s) {
+                deliver_deep_link(&handle, &s);
+            }
+        }
+    });
+
+    // Cold launch: prefer the plugin's current URL, else argv (dev / older OS paths).
+    let cold = match app.deep_link().get_current() {
+        Ok(Some(urls)) => urls
+            .into_iter()
+            .map(|url| url.to_string())
+            .find(|url| deep_link::is_store_deep_link(url)),
+        _ => None,
+    }
+    .or_else(|| deep_link::from_args(std::env::args()));
+    if let Some(url) = cold {
+        let handle = app.handle().clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            deliver_deep_link(&handle, &url);
+        });
+    }
+    Ok(())
 }
 
 fn separate_profile() -> Option<PathBuf> {

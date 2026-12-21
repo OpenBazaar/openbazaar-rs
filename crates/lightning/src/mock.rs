@@ -7,7 +7,7 @@
 //! set; [`MockRail::set_lsp_fee`] chooses what the "LSP" keeps, and
 //! [`MockRail::set_inbound_sats`] gives the mock channel room instead.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -18,7 +18,10 @@ use ldk_node::lightning_invoice::{Currency, InvoiceBuilder, PaymentSecret};
 use rand::RngCore;
 
 use crate::config::PeerAddress;
-use crate::rail::{decode_invoice, Balances, Channel, Incoming, IssuedInvoice, LightningRail, LnError, NodeInfo, Outgoing};
+use crate::rail::{
+    decode_invoice, is_transient_ln_error, Balances, Channel, Incoming, IssuedInvoice, LightningRail, LnError, NodeInfo,
+    Outgoing,
+};
 
 #[derive(Default)]
 struct Ledger {
@@ -33,8 +36,11 @@ struct State {
     lightning_sats: u64,
     lsp_fee_msat: u64,
     lsp: bool,
+    lsp_connected: bool,
     running: bool,
     fail_pay: Option<LnError>,
+    fail_receive: VecDeque<LnError>,
+    receive_delay: Option<Duration>,
     channels: Vec<Channel>,
     onchain_sats: u64,
     onchain_sends: Vec<(String, Option<u64>)>,
@@ -84,8 +90,11 @@ impl MockRail {
                 lightning_sats: 0,
                 lsp_fee_msat: 0,
                 lsp: true,
+                lsp_connected: true,
                 running: true,
                 fail_pay: None,
+                fail_receive: VecDeque::new(),
+                receive_delay: None,
                 channels: Vec::new(),
                 onchain_sats: 0,
                 onchain_sends: Vec::new(),
@@ -118,7 +127,25 @@ impl MockRail {
     }
 
     pub fn set_lsp(&self, on: bool) {
-        guard(&self.state).lsp = on;
+        let mut state = guard(&self.state);
+        state.lsp = on;
+        if !on {
+            state.lsp_connected = false;
+        }
+    }
+
+    pub fn set_lsp_connected(&self, on: bool) {
+        guard(&self.state).lsp_connected = on;
+    }
+
+    /// Queue errors returned by the next `receive` calls (then succeed).
+    pub fn fail_next_receives(&self, errs: impl IntoIterator<Item = LnError>) {
+        guard(&self.state).fail_receive.extend(errs);
+    }
+
+    /// Block the next `receive` call for `delay` (for invoice timeout tests).
+    pub fn set_receive_delay(&self, delay: Option<Duration>) {
+        guard(&self.state).receive_delay = delay;
     }
 
     pub fn set_onchain_sats(&self, sats: u64) {
@@ -155,40 +182,27 @@ impl MockRail {
             _ => Currency::BitcoinTestnet,
         }
     }
-}
 
-impl LightningRail for MockRail {
-    fn info(&self) -> NodeInfo {
-        let state = guard(&self.state);
-        NodeInfo {
-            node_id: ldk_node::bitcoin::secp256k1::PublicKey::from_secret_key(&Secp256k1::new(), &self.key).to_string(),
-            network: self.network,
-            running: state.running,
-            lsp: state.lsp.then(|| ("02".to_string() + &"11".repeat(32), true)),
-            best_height: 100,
-            last_wallet_sync: Some(now()),
-            last_lightning_sync: Some(now()),
-        }
-    }
-
-    fn balances(&self) -> Balances {
-        let state = guard(&self.state);
-        Balances { lightning_sats: state.lightning_sats, onchain_total_sats: state.onchain_sats, onchain_spendable_sats: state.onchain_sats, ..Balances::default() }
-    }
-
-    fn channels(&self) -> Vec<Channel> {
-        guard(&self.state).channels.clone()
-    }
-
-    fn receive(&self, amount_msat: u64, description: &str, expiry_secs: u32) -> Result<IssuedInvoice, LnError> {
-        let (lsp, room) = {
-            let state = guard(&self.state);
+    fn receive_once(&self, amount_msat: u64, description: &str, expiry_secs: u32) -> Result<IssuedInvoice, LnError> {
+        let (lsp, room, delay, fail, connected) = {
+            let mut state = guard(&self.state);
             let room = state.channels.iter().filter(|channel| channel.usable).map(|channel| channel.inbound_msat).max();
-            (state.lsp, room.unwrap_or(0))
+            let fail = state.fail_receive.pop_front();
+            let delay = state.receive_delay.take();
+            (state.lsp, room.unwrap_or(0), delay, fail, state.lsp_connected)
         };
+        if let Some(delay) = delay {
+            std::thread::sleep(delay);
+        }
+        if let Some(err) = fail {
+            return Err(err);
+        }
         let jit = amount_msat > room;
         if jit && !lsp {
             return Err(LnError::Insufficient("No channel can take this payment and no LSP is set. Open a channel first.".into()));
+        }
+        if jit && !connected {
+            return Err(LnError::Failed("Network connection closed.".into()));
         }
         let mut preimage = [0u8; 32];
         rand::rng().fill_bytes(&mut preimage);
@@ -215,6 +229,49 @@ impl LightningRail for MockRail {
             expires_at: now() + u64::from(expiry_secs),
             jit,
             lsp_fee_cap_msat: jit.then_some(amount_msat / 20),
+        })
+    }
+}
+
+impl LightningRail for MockRail {
+    fn info(&self) -> NodeInfo {
+        let state = guard(&self.state);
+        NodeInfo {
+            node_id: ldk_node::bitcoin::secp256k1::PublicKey::from_secret_key(&Secp256k1::new(), &self.key).to_string(),
+            network: self.network,
+            running: state.running,
+            lsp: state.lsp.then(|| ("02".to_string() + &"11".repeat(32), state.lsp_connected)),
+            best_height: 100,
+            last_wallet_sync: Some(now()),
+            last_lightning_sync: Some(now()),
+        }
+    }
+
+    fn ensure_lsp_connected(&self) -> Result<(), LnError> {
+        let mut state = guard(&self.state);
+        if !state.lsp {
+            return Ok(());
+        }
+        state.lsp_connected = true;
+        Ok(())
+    }
+
+    fn balances(&self) -> Balances {
+        let state = guard(&self.state);
+        Balances { lightning_sats: state.lightning_sats, onchain_total_sats: state.onchain_sats, onchain_spendable_sats: state.onchain_sats, ..Balances::default() }
+    }
+
+    fn channels(&self) -> Vec<Channel> {
+        guard(&self.state).channels.clone()
+    }
+
+    fn receive(&self, amount_msat: u64, description: &str, expiry_secs: u32) -> Result<IssuedInvoice, LnError> {
+        self.receive_once(amount_msat, description, expiry_secs).or_else(|err| {
+            if !is_transient_ln_error(&err) {
+                return Err(err);
+            }
+            let _ = self.ensure_lsp_connected();
+            self.receive_once(amount_msat, description, expiry_secs)
         })
     }
 
@@ -329,6 +386,19 @@ mod tests {
         let second = seller.receive(1_000_000, "order 2", 600).unwrap();
         assert!(seller.settle(&second.payment_hash));
         assert_eq!(seller.incoming(&second.payment_hash), Incoming::Paid { received_msat: 999_000, lsp_fee_msat: 1_000, at: now() });
+    }
+
+    #[test]
+    fn transient_lsp_disconnect_reconnects_and_retries_once() {
+        let seller = MockRail::new(Network::Signet);
+        seller.set_lsp_connected(false);
+        seller.fail_next_receives([LnError::Failed(
+            "Failed to connect to peer through the proxy: Resource temporarily unavailable (os error 11)".into(),
+        )]);
+        let invoice = seller.receive(1_000_000, "order", 600).expect("retry after reconnect");
+        assert!(invoice.jit);
+        assert_eq!(seller.info().lsp.map(|(_, connected)| connected), Some(true));
+        assert!(is_transient_ln_error(&LnError::Failed("Network connection closed.".into())));
     }
 
     #[test]

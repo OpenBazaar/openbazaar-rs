@@ -10,6 +10,10 @@
 //! payment (Lightning has no confirmations). An invoice expires after an
 //! hour; the order stays Awaiting payment with `payment.expired`.
 
+use std::sync::{mpsc, Arc};
+use std::time::Duration;
+
+use openbazaar_lightning::{IssuedInvoice, LightningRail};
 use serde_json::{json, Value};
 
 use crate::buyer_orders::now_secs;
@@ -18,8 +22,45 @@ use crate::{Node, OrderError};
 
 pub(crate) const ESCROW_STAYS_ON_CHAIN: &str = "Escrow stays on-chain. Pay over Lightning with direct pay.";
 pub(crate) const INVOICE_SECS: u32 = 3_600;
+/// Hard budget for issuing one invoice (including LSP reconnect). Must stay
+/// well under the gateway's guest-order HTTP read timeout so a timed-out
+/// buyer never races a late seller commit.
+pub(crate) const INVOICE_ISSUE_TIMEOUT: Duration = Duration::from_secs(20);
+pub(crate) const INVOICE_TIMED_OUT: &str =
+    "The seller's Lightning node timed out issuing an invoice. Try again in a moment.";
 
 /// `true` for the Lightning rail. Refuses Lightning with escrow.
+fn issue_invoice_bounded(
+    rail: &Arc<dyn LightningRail>,
+    amount_msat: u64,
+    description: &str,
+    timeout: Duration,
+) -> Result<IssuedInvoice, OrderError> {
+    let (tx, rx) = mpsc::channel();
+    let rail = Arc::clone(rail);
+    let description = description.to_string();
+    std::thread::Builder::new()
+        .name("ob-ln-invoice".into())
+        .spawn(move || {
+            let _ = rail.ensure_lsp_connected();
+            let _ = tx.send(rail.receive(amount_msat, &description, INVOICE_SECS));
+        })
+        .map_err(|err| OrderError::Failed(format!("Could not issue a Lightning invoice: {err}")))?;
+    match rx.recv_timeout(timeout) {
+        Ok(Ok(invoice)) => Ok(invoice),
+        Ok(Err(err)) => {
+            eprintln!("ob-node: Lightning invoice: {err}");
+            Err(OrderError::Failed(format!(
+                "The seller's Lightning node could not issue an invoice: {err}"
+            )))
+        }
+        Err(_) => {
+            eprintln!("ob-node: Lightning invoice timed out after {timeout:?}");
+            Err(OrderError::Failed(INVOICE_TIMED_OUT.into()))
+        }
+    }
+}
+
 pub(crate) fn ln_rail_of(value: Option<&Value>, escrow: bool) -> Result<bool, OrderError> {
     match value.and_then(Value::as_str) {
         Some("ln") if escrow => Err(OrderError::Invalid(ESCROW_STAYS_ON_CHAIN)),
@@ -74,6 +115,10 @@ impl Node {
     }
 
     /// The seller's invoice for one order of `total` sats.
+    ///
+    /// Bounded by [`INVOICE_ISSUE_TIMEOUT`]. Callers (including guest sales)
+    /// must not persist the order until this returns `Ok`, so a timed-out
+    /// buyer never races an orphan unpaid sale.
     pub(crate) fn ln_payment(&self, total: u64, order_id: &str) -> Result<Value, OrderError> {
         if self.ln_blocked() {
             return Err(OrderError::Invalid(super::MAINNET_BLOCKED));
@@ -81,10 +126,8 @@ impl Node {
         let rail = self.ln.rail().ok_or(OrderError::Invalid("The Lightning node is still starting. Try again in a minute."))?;
         let amount_msat = total.checked_mul(1_000).ok_or(OrderError::Invalid("That total is too large."))?;
         let short: String = order_id.chars().take(12).collect();
-        let invoice = rail.receive(amount_msat, &format!("OpenBazaar order {short}"), INVOICE_SECS).map_err(|err| {
-            eprintln!("ob-node: Lightning invoice: {err}");
-            OrderError::Failed(format!("The seller's Lightning node could not issue an invoice: {err}"))
-        })?;
+        let description = format!("OpenBazaar order {short}");
+        let invoice = issue_invoice_bounded(rail, amount_msat, &description, INVOICE_ISSUE_TIMEOUT)?;
         Ok(json!({
             "rail": "ln",
             "invoice": invoice.bolt11,
@@ -156,5 +199,34 @@ impl Node {
             }
         }
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openbazaar_lightning::ldk_node::bitcoin::Network;
+    use openbazaar_lightning::mock::MockRail;
+
+    #[test]
+    fn stalled_invoice_issue_times_out_without_an_invoice() {
+        let mock = MockRail::new(Network::Signet);
+        mock.set_receive_delay(Some(Duration::from_secs(2)));
+        let rail: Arc<dyn LightningRail> = Arc::new(mock);
+        let err = issue_invoice_bounded(&rail, 1_000_000, "order", Duration::from_millis(150)).unwrap_err();
+        match err {
+            OrderError::Failed(detail) => assert_eq!(detail, INVOICE_TIMED_OUT),
+            other => panic!("expected timeout, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ensure_lsp_runs_before_a_fast_invoice() {
+        let mock = MockRail::new(Network::Signet);
+        mock.set_lsp_connected(false);
+        let rail: Arc<dyn LightningRail> = Arc::new(mock);
+        let invoice = issue_invoice_bounded(&rail, 1_000_000, "order", Duration::from_secs(2)).expect("invoice");
+        assert!(invoice.jit);
+        assert_eq!(rail.info().lsp.map(|(_, connected)| connected), Some(true));
     }
 }

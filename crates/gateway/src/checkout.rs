@@ -20,6 +20,9 @@ use crate::verify::to_hex;
 const CREATE_WINDOW: Duration = Duration::from_secs(60 * 60);
 const CREATE_PER_IP: usize = 15;
 const CREATE_PER_STORE: usize = 40;
+/// Headroom over the seller's invoice budget (~20s) plus Tor mail round-trip
+/// so the gateway does not cut off a late but successful Lightning mint.
+const GUEST_ORDER_READ_TIMEOUT: Duration = Duration::from_secs(90);
 
 struct RateBucket {
     hits: Vec<Instant>,
@@ -232,7 +235,7 @@ pub fn create_guest_order(cache: &CatalogCache, body: &Value, client_ip: &str) -
     );
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(10))
-        .timeout_read(Duration::from_secs(60))
+        .timeout_read(GUEST_ORDER_READ_TIMEOUT)
         .build();
     let payload = body.to_string();
     match agent
