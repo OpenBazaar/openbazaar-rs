@@ -263,17 +263,21 @@ impl Node {
 
     /// What the store named `seller` signed about Lightning.
     ///
-    /// Returns `false` while mainnet Lightning is blocked (no reachable
-    /// `--proxy`), even if a signed record still carries the flag.
+    /// For a store whose invoices this node issues, returns `false` while
+    /// mainnet Lightning is blocked (no reachable `--proxy`), even if a signed
+    /// record still carries the flag. A store on another node is trusted from
+    /// its signed record: that node issues the invoice.
     pub(crate) fn accepts_lightning(&self, seller: &str) -> bool {
-        !self.ln_blocked()
-            && self
-                .catalog()
-                .stores
-                .iter()
-                .find(|store| store.name == seller)
-                .and_then(|store| store.details.as_ref())
-                .is_some_and(|details| details.accepts_lightning)
+        let local = self.ln_sellers().iter().any(|name| name == seller);
+        if local && self.ln_blocked() {
+            return false;
+        }
+        self.catalog()
+            .stores
+            .iter()
+            .find(|store| store.name == seller)
+            .and_then(|store| store.details.as_ref())
+            .is_some_and(|details| details.accepts_lightning)
     }
 
     /// Stores whose invoices this node's Lightning node issues: the own

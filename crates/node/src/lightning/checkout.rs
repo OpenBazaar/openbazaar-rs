@@ -54,10 +54,10 @@ impl Node {
     /// invoice at checkout. A store on another node issues its own invoice and
     /// mails it back, so this node does not have to be running Lightning yet.
     pub(crate) fn ln_ready(&self, seller: &str) -> Result<(), OrderError> {
-        if self.ln_blocked() {
+        let local = self.ln_sellers().iter().any(|name| name == seller);
+        if local && self.ln_blocked() {
             return Err(OrderError::Invalid(super::MAINNET_BLOCKED));
         }
-        let local = self.ln_sellers().iter().any(|name| name == seller);
         if local && self.ln.config().is_none() {
             return Err(OrderError::Invalid("Lightning is off on this node. Start it with --lightning to pay over Lightning."));
         }
