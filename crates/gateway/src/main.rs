@@ -1,4 +1,4 @@
-//! Clearnet storefront gateway binary.
+//! Clearnet storefront gateway binary (browse + guest Buy with Bitcoin).
 //!
 //! Environment:
 //! - `OB_NODE_URL` — backing node (default `http://127.0.0.1:8787`)
@@ -6,6 +6,10 @@
 //! - `OB_GATEWAY_LISTEN` — bind address (default `0.0.0.0:8080`)
 //! - `OB_GATEWAY_REFRESH_SECS` — catalog refresh interval (default `60`)
 //! - `OB_GATEWAY_NETWORK` / `OB_NETWORK` — `mainnet` or `testnet4` badge (default `mainnet`)
+//! - `OB_GATEWAY_MEDIA_DIR` — disk cache for `/media/<sha256>` (default `/data/gateway-media` when `/data` is writable)
+//!
+//! Guest checkout is proxied to `{OB_NODE_URL}/public/guest-order`. On the node,
+//! optional `OB_GUEST_STORE_ENDPOINTS` and `OB_GUEST_CHECKOUT` apply (see README).
 //!
 //! Flags: `--node-url`, `--origin`, `--listen`, `--refresh-secs`, `--network`
 

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use openbazaar_zec::mock::MockChain as ZecChainMock;
 use serde_json::{json, Value};
 
-use super::own::{NotReady, NEEDS_INDEXER, TESTNET4_ONLY};
+use super::own::{NotReady, NEEDS_INDEXER};
 use super::tests::open;
 use crate::harness::{open_node, request, unreachable_escrow, MockChain, TempDir};
 use crate::network::NetworkMode;
@@ -62,20 +62,29 @@ fn a_locked_node_does_not_change_the_own_stores_choice() {
 }
 
 #[test]
-fn the_own_store_is_refused_on_mainnet_and_without_an_indexer() {
-    let (dir, btc) = (TempDir::new(), MockChain::new());
+fn the_own_store_takes_zec_on_mainnet_with_an_indexer() {
+    let (dir, btc, zec) = (TempDir::new(), MockChain::new(), mock(NetworkMode::Mainnet));
     let main = open_node(&dir.0, NetworkMode::Mainnet, &btc, 1, unreachable_escrow());
-    main.set_zec_chain(mock(NetworkMode::Mainnet)).unwrap();
+    main.set_zec_chain(zec).unwrap();
     open_store(&main);
+    // Indexer configured but not synced / priced yet → refuse until ready.
     let (status, value) = switch(&main, true);
-    assert!(status.contains("403") && value["error"] == TESTNET4_ONLY, "{status} {value}");
-    assert!(!signs_zec(&main));
-    // Nor does a record signed some other way carry the flag there.
-    let secret = main.store_secret(&main.own_store).expect("unlocked");
-    let rails = crate::own_store::Rails { zec: true, ..crate::own_store::Rails::default() };
-    main.publish_own(openbazaar_protocol::ContentRating::General, rails, &secret).unwrap();
-    assert!(!signs_zec(&main));
+    assert!(
+        status.contains("409") && value["error"] == NotReady::NotSynced.vendor(),
+        "mainnet still needs a synced indexer: {status} {value}"
+    );
+    main.zec_sync_once().unwrap();
+    main.zec.rate.set_for_tests(Some(1_000_000));
+    let (status, stores) = switch(&main, true);
+    assert!(status.contains("200"), "{status} {stores}");
+    assert!(signs_zec(&main), "mainnet own store may sign acceptsZec once the indexer is ready");
+    assert_eq!(
+        crate::zec::own_store_allowed(NetworkMode::Mainnet),
+        true,
+        "mainnet own-store Zcash is unlocked when an indexer can be configured"
+    );
 
+    // Without an indexer, opt-in stays refused on any network.
     let dir = TempDir::new();
     let off = open_node(&dir.0, NetworkMode::Testnet4, &btc, 1, unreachable_escrow());
     open_store(&off);

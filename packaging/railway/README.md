@@ -52,7 +52,25 @@ Single Railway service that is both:
 | `OB_BOOTSTRAP_REPLICA` | no | Comma/space-separated onion(s) passed as repeatable `--bootstrap-replica` |
 | `OB_GATEWAY_REFRESH_SECS` | no | Catalog cache refresh (default `60`) |
 | `OB_GATEWAY_NETWORK` | no | Homepage badge (default `mainnet`) |
+| `OB_GUEST_CHECKOUT` | no | Node-side guest checkout (`0`/`false` to disable; default on) |
+| `OB_GUEST_STORE_ENDPOINTS` | no | Optional `storeIdHex=http://host:port` overrides so the seed can reach a vendor over private HTTP (e.g. Railway internal URL for `mainnet-merch`) when onion dial is undesired |
+| `OB_XMR_DAEMON` | no | Passed as `--xmr-daemon` (mainnet needs an explicit monerod URL; no default) |
+| `OB_ZEC_INDEXER` | no | Passed as `--zec-indexer` (Zaino / lightwalletd); unlocks mainnet own-store Zcash once synced |
+| `OB_LIGHTNING` | no | Set `1`/`true`/`on` to pass `--lightning` (mainnet also needs `OB_LSP` or `OB_NO_LSP`) |
+| `OB_LSP` | no | Passed as `--lsp` |
+| `OB_LSP_TOKEN` | no | Passed as `--lsp-token` |
+| `OB_NO_LSP` | no | Set `1`/`true`/`on` to pass `--no-lsp` |
 | `OB_WEB_ACCESS_KEY` | no | Not used by this image (no `--web-listen`); pairing stays Tor-only |
+
+The same rail env vars are honored by `packaging/railway/vendor.sh` (root `/Dockerfile` / **mainnet-merch**).
+
+### Guest web checkout
+
+`ob-gateway` listing pages expose multi-rail guest checkout (**Bitcoin**, plus **Lightning** / **Monero** / **Zcash** when the verified store’s signed record accepts them). Orders are sealed by the co-located seed (`POST /public/guest-order` with `rail`) and delivered to the seller’s `ob-node`. The seller mints the address/invoice; the gateway never holds funds. Payment pages include native wallet deep links (`bitcoin:`, `lightning:`, `monero:`, `zcash:`).
+
+**Redeploy:** `mainnet-gateway` (seed + gateway) and `mainnet-merch` (vendor) when enabling rails. Optionally set `OB_GUEST_STORE_ENDPOINTS` after copying the merch store id from `/api/stores`.
+
+**mainnet-merch rails:** set `OB_XMR_DAEMON`, `OB_ZEC_INDEXER`, and/or `OB_LIGHTNING` (+ `OB_LSP` / `OB_NO_LSP`) on the vendor service, unlock the wallet, then `PUT /xmr/stores`, `PUT /zec/stores`, and/or Lightning store opt-in so the signed store record advertises those rails. Guest checkout pills appear automatically from catalog verification.
 
 ### Mainnet directory key (already shipped)
 

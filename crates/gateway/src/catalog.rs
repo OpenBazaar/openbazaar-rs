@@ -2,12 +2,15 @@
 
 use std::collections::HashMap;
 use std::io::Read;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, Instant};
+use std::thread;
+use std::time::Duration;
 
 use openbazaar_protocol::{Listing, Store};
 use serde_json::Value;
 
+use crate::media_cache::{is_sha256_hex, sha256, sniff_type, MediaCache, MAX_MEDIA};
 use crate::verify::{from_hex, to_hex, verify_catalog_payload, verify_store_payload};
 
 /// Gateway runtime configuration.
@@ -23,6 +26,8 @@ pub struct GatewayConfig {
     pub listen: String,
     /// Network badge shown on the homepage (`mainnet` or `testnet4`).
     pub network: String,
+    /// Optional on-disk media cache directory (`None` = memory only).
+    pub media_dir: Option<PathBuf>,
 }
 
 impl Default for GatewayConfig {
@@ -38,6 +43,7 @@ impl Default for GatewayConfig {
                     .or_else(|_| std::env::var("OB_NETWORK"))
                     .unwrap_or_else(|_| "mainnet".into()),
             ),
+            media_dir: MediaCache::resolve_dir(),
         }
     }
 }
@@ -82,14 +88,9 @@ pub struct CatalogCache {
 struct CacheInner {
     config: GatewayConfig,
     stores: RwLock<HashMap<String, VerifiedStore>>,
-    media: Mutex<HashMap<[u8; 32], CachedMedia>>,
-    last_refresh: Mutex<Option<Instant>>,
-    agent: Mutex<ureq::Agent>,
-}
-
-struct CachedMedia {
-    bytes: Vec<u8>,
-    content_type: String,
+    media: MediaCache,
+    agent: ureq::Agent,
+    refresh_started: Mutex<bool>,
 }
 
 impl CatalogCache {
@@ -98,13 +99,14 @@ impl CatalogCache {
             .timeout_connect(Duration::from_secs(10))
             .timeout_read(Duration::from_secs(30))
             .build();
+        let media = MediaCache::new(config.media_dir.clone());
         Self {
             inner: Arc::new(CacheInner {
                 config,
                 stores: RwLock::new(HashMap::new()),
-                media: Mutex::new(HashMap::new()),
-                last_refresh: Mutex::new(None),
-                agent: Mutex::new(agent),
+                media,
+                agent,
+                refresh_started: Mutex::new(false),
             }),
         }
     }
@@ -120,86 +122,100 @@ impl CatalogCache {
         for store in stores {
             map.insert(store.store_id_hex(), store);
         }
-        *self.inner.last_refresh.lock().expect("refresh lock") = Some(Instant::now());
+        drop(map);
+        self.prewarm();
     }
 
+    /// Latest in-memory snapshot. Never blocks on a node fetch.
     pub fn stores(&self) -> Vec<VerifiedStore> {
-        self.maybe_refresh();
         self.inner.stores.read().expect("store lock").values().cloned().collect()
     }
 
+    /// Latest in-memory snapshot for one store. Never blocks on a node fetch.
     pub fn store(&self, store_id: &str) -> Option<VerifiedStore> {
-        self.maybe_refresh();
         let key = store_id.to_ascii_lowercase();
         self.inner.stores.read().expect("store lock").get(&key).cloned()
     }
 
     pub fn media(&self, hash_hex: &str) -> Option<(Vec<u8>, String)> {
-        let bytes = from_hex(hash_hex)?;
-        if bytes.len() != 32 {
+        if !is_sha256_hex(hash_hex) {
             return None;
         }
+        let bytes = from_hex(hash_hex)?;
         let mut hash = [0u8; 32];
         hash.copy_from_slice(&bytes);
-        {
-            let cache = self.inner.media.lock().expect("media lock");
-            if let Some(hit) = cache.get(&hash) {
-                return Some((hit.bytes.clone(), hit.content_type.clone()));
-            }
+        if let Some(hit) = self.inner.media.get(&hash) {
+            return Some(hit);
         }
-        let url = format!("{}/public/media/{}", self.inner.config.node_url.trim_end_matches('/'), to_hex(&hash));
-        let agent = self.inner.agent.lock().expect("agent lock");
-        let response = agent.get(&url).call().ok()?;
-        let content_type = response
-            .header("Content-Type")
-            .unwrap_or("application/octet-stream")
-            .to_string();
+        self.fetch_media(hash)
+    }
+
+    fn fetch_media(&self, hash: [u8; 32]) -> Option<(Vec<u8>, String)> {
+        let url = format!(
+            "{}/public/media/{}",
+            self.inner.config.node_url.trim_end_matches('/'),
+            to_hex(&hash)
+        );
+        let response = self.inner.agent.get(&url).call().ok()?;
+        let header_type = response.header("Content-Type").unwrap_or("").to_string();
         let mut body = Vec::new();
-        response.into_reader().take(2 * 1024 * 1024).read_to_end(&mut body).ok()?;
-        if body.is_empty() {
+        response.into_reader().take(MAX_MEDIA as u64).read_to_end(&mut body).ok()?;
+        if body.is_empty() || sha256(&body) != hash {
             return None;
         }
-        let digest = {
-            use sha2::{Digest, Sha256};
-            let mut hasher = Sha256::new();
-            hasher.update(&body);
-            let result = hasher.finalize();
-            let mut out = [0u8; 32];
-            out.copy_from_slice(&result);
-            out
+        let content_type = if header_type.starts_with("image/") {
+            header_type
+        } else {
+            sniff_type(&body).to_string()
         };
-        if digest != hash {
-            return None;
-        }
-        let mut cache = self.inner.media.lock().expect("media lock");
-        cache.insert(hash, CachedMedia { bytes: body.clone(), content_type: content_type.clone() });
+        self.inner.media.put(hash, body.clone(), content_type.clone());
         Some((body, content_type))
     }
 
-    fn maybe_refresh(&self) {
-        let due = {
-            let last = self.inner.last_refresh.lock().expect("refresh lock");
-            match *last {
-                None => true,
-                Some(at) => at.elapsed() >= self.inner.config.refresh,
+    /// Initial catalog fetch, then periodic refresh with backoff on errors.
+    pub fn start_background(&self) {
+        {
+            let mut started = self.inner.refresh_started.lock().expect("refresh start lock");
+            if *started {
+                return;
             }
-        };
-        if due {
-            let _ = self.refresh();
+            *started = true;
+        }
+        let cache = self.clone();
+        thread::Builder::new()
+            .name("ob-gateway-catalog".into())
+            .spawn(move || cache.refresh_loop())
+            .expect("catalog refresh thread");
+    }
+
+    fn refresh_loop(&self) {
+        let mut failures = 0u32;
+        loop {
+            match self.refresh() {
+                Ok(_) => {
+                    failures = 0;
+                    thread::sleep(self.inner.config.refresh);
+                }
+                Err(err) => {
+                    failures = failures.saturating_add(1);
+                    eprintln!("ob-gateway: catalog refresh failed: {err}");
+                    thread::sleep(backoff(failures, self.inner.config.refresh));
+                }
+            }
         }
     }
 
     /// Pull `/public/catalog` from the node and replace the verified cache.
     pub fn refresh(&self) -> Result<usize, String> {
         let url = format!("{}/public/catalog", self.inner.config.node_url.trim_end_matches('/'));
-        let agent = self.inner.agent.lock().expect("agent lock");
-        let body: Value = agent
+        let body: Value = self
+            .inner
+            .agent
             .get(&url)
             .call()
             .map_err(|e| format!("catalog fetch failed: {e}"))?
             .into_json()
             .map_err(|e| format!("catalog json failed: {e}"))?;
-        drop(agent);
         let verified = verify_catalog_payload(&body);
         let count = verified.len();
         self.replace(verified);
@@ -209,14 +225,12 @@ impl CatalogCache {
     /// Fetch a single store via `/public/store` when the catalog is empty or stale for that id.
     pub fn fetch_store_direct(&self) -> Result<Option<VerifiedStore>, String> {
         let url = format!("{}/public/store", self.inner.config.node_url.trim_end_matches('/'));
-        let agent = self.inner.agent.lock().expect("agent lock");
-        let response = match agent.get(&url).call() {
+        let response = match self.inner.agent.get(&url).call() {
             Ok(r) => r,
             Err(ureq::Error::Status(404, _)) => return Ok(None),
             Err(e) => return Err(format!("store fetch failed: {e}")),
         };
         let body: Value = response.into_json().map_err(|e| format!("store json failed: {e}"))?;
-        drop(agent);
         let store_hex = body.get("store").and_then(|v| v.as_str()).ok_or("missing store")?;
         let listings: Vec<String> = body
             .get("listings")
@@ -227,6 +241,89 @@ impl CatalogCache {
         let verified = verify_store_payload(store_hex, &listings, index).ok_or("store failed verification")?;
         let id = verified.store_id_hex();
         self.inner.stores.write().expect("store lock").insert(id, verified.clone());
+        self.prewarm();
         Ok(Some(verified))
+    }
+
+    fn prewarm(&self) {
+        let hashes = catalog_media_hashes(&self.stores());
+        if hashes.is_empty() {
+            return;
+        }
+        let cache = self.clone();
+        thread::Builder::new()
+            .name("ob-gateway-prewarm".into())
+            .spawn(move || cache.prewarm_hashes(hashes))
+            .ok();
+    }
+
+    fn prewarm_hashes(&self, hashes: Vec<[u8; 32]>) {
+        let workers = 4.min(hashes.len());
+        let queue = Arc::new(Mutex::new(hashes.into_iter()));
+        thread::scope(|scope| {
+            for _ in 0..workers {
+                let cache = self.clone();
+                let queue = Arc::clone(&queue);
+                scope.spawn(move || loop {
+                    let next = queue.lock().expect("prewarm queue").next();
+                    let Some(hash) = next else { break };
+                    if cache.inner.media.get(&hash).is_none() {
+                        let _ = cache.fetch_media(hash);
+                    }
+                });
+            }
+        });
+    }
+}
+
+fn catalog_media_hashes(stores: &[VerifiedStore]) -> Vec<[u8; 32]> {
+    let mut hashes = Vec::new();
+    for store in stores {
+        if let Some(details) = &store.store.details {
+            hashes.extend(details.profile.avatar);
+            hashes.extend(details.profile.banner);
+        }
+        for listing in &store.listings {
+            hashes.extend(listing.listing.details.iter().flat_map(|details| details.images.iter().copied()));
+        }
+    }
+    hashes.sort();
+    hashes.dedup();
+    hashes
+}
+
+fn backoff(failures: u32, refresh: Duration) -> Duration {
+    let shift = failures.saturating_sub(1).min(4);
+    let secs = 5u64.saturating_mul(1u64 << shift);
+    Duration::from_secs(secs).min(refresh.max(Duration::from_secs(5)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn visitor_reads_do_not_wait_on_a_dead_node() {
+        let cache = CatalogCache::new(GatewayConfig {
+            node_url: "http://127.0.0.1:9".into(),
+            public_origin: "https://shop.openbazaar.org".into(),
+            refresh: Duration::from_secs(60),
+            listen: "127.0.0.1:0".into(),
+            network: "mainnet".into(),
+            media_dir: None,
+        });
+        let start = Instant::now();
+        assert!(cache.stores().is_empty());
+        assert!(cache.store("00").is_none());
+        assert!(start.elapsed() < Duration::from_millis(200), "visitor path blocked on node");
+    }
+
+    #[test]
+    fn backoff_grows_then_caps_at_refresh() {
+        let refresh = Duration::from_secs(60);
+        assert_eq!(backoff(1, refresh), Duration::from_secs(5));
+        assert_eq!(backoff(2, refresh), Duration::from_secs(10));
+        assert_eq!(backoff(5, refresh), Duration::from_secs(60));
     }
 }

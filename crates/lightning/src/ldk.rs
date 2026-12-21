@@ -20,7 +20,9 @@ use ldk_node::{Builder, Event, Node, NodeError, UserChannelId};
 
 use crate::config::{ChainSource, GossipSource, LnConfig, PeerAddress};
 use crate::keys::{ldk_entropy, store_key};
-use crate::rail::{Balances, Channel, Incoming, IssuedInvoice, LightningRail, LnError, NodeInfo, Outgoing};
+use crate::rail::{
+    is_transient_ln_error, Balances, Channel, Incoming, IssuedInvoice, LightningRail, LnError, NodeInfo, Outgoing,
+};
 use crate::sealed_store::SealedStore;
 
 /// Warnings and errors to stderr, each text at most once per [`REPEAT`];
@@ -215,6 +217,32 @@ impl LdkRail {
             .require_network(self.config.network)
             .map_err(|_| LnError::Invalid("That address is for another network.".into()))
     }
+
+    fn lsp_peer_connected(&self) -> bool {
+        let Some(lsp) = &self.config.lsp else { return false };
+        self.node.list_peers().iter().any(|peer| peer.node_id == lsp.peer.node_id && peer.is_connected)
+    }
+
+    fn connect_lsp(&self) -> Result<(), LnError> {
+        let Some(lsp) = &self.config.lsp else { return Ok(()) };
+        self.node
+            .connect(lsp.peer.node_id, socket(&lsp.peer.address)?, true)
+            .map_err(failed)
+    }
+
+    fn receive_jit(
+        &self,
+        amount_msat: u64,
+        description: &Bolt11InvoiceDescription,
+        expiry_secs: u32,
+        cap: u64,
+    ) -> Result<Bolt11Invoice, LnError> {
+        self.ensure_lsp_connected()?;
+        self.node
+            .bolt11_payment()
+            .receive_via_jit_channel(amount_msat, description, expiry_secs, Some(cap))
+            .map_err(failed)
+    }
 }
 
 /// LDK queues events until they are handled. Payments and channels are read
@@ -286,6 +314,16 @@ impl LightningRail for LdkRail {
             .collect()
     }
 
+    fn ensure_lsp_connected(&self) -> Result<(), LnError> {
+        if self.config.lsp.is_none() {
+            return Ok(());
+        }
+        if self.lsp_peer_connected() {
+            return Ok(());
+        }
+        self.connect_lsp()
+    }
+
     fn receive(&self, amount_msat: u64, description: &str, expiry_secs: u32) -> Result<IssuedInvoice, LnError> {
         let description = Description::new(description.to_string()).map_err(|_| LnError::Invalid("The invoice description is too long.".into()))?;
         let description = Bolt11InvoiceDescription::Direct(description);
@@ -297,12 +335,27 @@ impl LightningRail for LdkRail {
             .map(|channel| channel.inbound_capacity_msat)
             .max()
             .unwrap_or(0);
-        let payments = self.node.bolt11_payment();
         let (invoice, jit, cap): (Bolt11Invoice, bool, Option<u64>) = if room >= amount_msat {
-            (payments.receive(amount_msat, &description, expiry_secs).map_err(failed)?, false, None)
+            let invoice = self
+                .node
+                .bolt11_payment()
+                .receive(amount_msat, &description, expiry_secs)
+                .map_err(failed)?;
+            (invoice, false, None)
         } else if self.config.lsp.is_some() {
             let cap = self.config.lsp_fee_cap_msat(amount_msat);
-            (payments.receive_via_jit_channel(amount_msat, &description, expiry_secs, Some(cap)).map_err(failed)?, true, Some(cap))
+            let invoice = match self.receive_jit(amount_msat, &description, expiry_secs, cap) {
+                Ok(invoice) => invoice,
+                Err(err) if is_transient_ln_error(&err) => {
+                    eprintln!("ob-node: lightning: LSP invoice failed ({err}); reconnecting once");
+                    std::thread::sleep(Duration::from_millis(250));
+                    // Force a fresh dial even if LDK still lists the peer as connected.
+                    let _ = self.connect_lsp();
+                    self.receive_jit(amount_msat, &description, expiry_secs, cap)?
+                }
+                Err(err) => return Err(err),
+            };
+            (invoice, true, Some(cap))
         } else {
             return Err(LnError::Insufficient(
                 "No channel can take this payment and no LSP is set. Open a channel first.".into(),

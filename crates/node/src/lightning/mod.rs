@@ -261,17 +261,23 @@ impl Node {
         }
     }
 
-    /// What the store named `seller` signed about Lightning. Always `false`
-    /// on mainnet, whatever a record says.
+    /// What the store named `seller` signed about Lightning.
+    ///
+    /// For a store whose invoices this node issues, returns `false` while
+    /// mainnet Lightning is blocked (no reachable `--proxy`), even if a signed
+    /// record still carries the flag. A store on another node is trusted from
+    /// its signed record: that node issues the invoice.
     pub(crate) fn accepts_lightning(&self, seller: &str) -> bool {
-        !self.ln_blocked()
-            && self
-                .catalog()
-                .stores
-                .iter()
-                .find(|store| store.name == seller)
-                .and_then(|store| store.details.as_ref())
-                .is_some_and(|details| details.accepts_lightning)
+        let local = self.ln_sellers().iter().any(|name| name == seller);
+        if local && self.ln_blocked() {
+            return false;
+        }
+        self.catalog()
+            .stores
+            .iter()
+            .find(|store| store.name == seller)
+            .and_then(|store| store.details.as_ref())
+            .is_some_and(|details| details.accepts_lightning)
     }
 
     /// Stores whose invoices this node's Lightning node issues: the own
@@ -534,12 +540,16 @@ impl Node {
         }
     }
 
-    /// The Lightning thread: start LDK when it can, then keep orders current.
+    /// The Lightning thread: start LDK when it can, keep the LSP dialed over
+    /// Tor, then keep orders and sales current.
     pub(crate) fn run_lightning(&self, stop: &AtomicBool) {
         while !stop.load(std::sync::atomic::Ordering::Relaxed) {
             if self.ln.config().is_some() || self.ln.rail().is_some() {
                 self.ln_start();
-                if self.ln.rail().is_some() {
+                if let Some(rail) = self.ln.rail() {
+                    if let Err(err) = rail.ensure_lsp_connected() {
+                        eprintln!("ob-node: lightning: LSP reconnect: {err}");
+                    }
                     self.ln_update_orders();
                     self.ln_update_sales();
                 }

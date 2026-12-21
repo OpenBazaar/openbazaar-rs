@@ -7,6 +7,8 @@
   },
   "permissions": [
     "core:default",
+    "core:event:default",
+    "deep-link:default",
     "allow-home-node-mode",
     "allow-set-home-node-mode",
     "allow-set-theme",

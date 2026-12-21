@@ -234,6 +234,7 @@ fn route(node: &Node, request: &Request<'_>, client: Client, origin: Option<&str
         crate::reviews_http::response,
         crate::classifieds_http::response,
         crate::dms_http::response,
+        crate::guest_checkout::response,
         crate::public_http::response,
         crate::moderator_http::response,
     ];
