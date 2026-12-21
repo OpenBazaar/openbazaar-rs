@@ -1,0 +1,144 @@
+# StartOS 0.3.5 service manifest for the OpenBazaar home node (ob-node).
+# README.md beside this file explains the build; validate.py checks this file
+# against the Dockerfile, the procedures, and docker_entrypoint.sh.
+#
+# StartOS versions have no pre-release part, so ob-node 0.1.0-alpha.N ships as
+# 0.0.N (a fourth number is the wrapper revision). The Dockerfile's OB_NODE_TAG
+# and scripts/procedures/migrations.ts must name the same release.
+id: openbazaar
+title: OpenBazaar
+version: 0.0.24
+release-notes: |
+  * ob-node 0.1.0-alpha.24 (testnet4 only: test coins, no real money).
+  * First StartOS package: the remote-access home node with Tor built in,
+    the LAN setup page for pairing, and StartOS backups of its data.
+license: MIT
+wrapper-repo: "https://github.com/OpenBazaar/openbazaar-rs"
+upstream-repo: "https://github.com/OpenBazaar/openbazaar-rs"
+support-site: "https://github.com/OpenBazaar/openbazaar-rs/issues"
+marketing-site: "https://github.com/OpenBazaar/openbazaar-rs"
+build: ["make"]
+description:
+  short: Run your OpenBazaar store at home and manage it from your phone over Tor
+  long: |
+    OpenBazaar is censorship-resistant person-to-person trade. This service
+    runs the OpenBazaar home node (ob-node): your store, orders, and wallet
+    stay on your StartOS server, and you manage them from the OpenBazaar
+    phone or desktop app from anywhere. There is no account, no OpenBazaar
+    server, and no relay. The node is reached only as a Tor onion service that
+    only your paired devices can find, and every device signs every request
+    with its own key. This release runs on testnet4 (test coins) only.
+assets:
+  license: LICENSE
+  icon: icon.png
+  instructions: instructions.md
+main:
+  type: docker
+  image: main
+  entrypoint: tini
+  args: ["--", "docker_entrypoint.sh"]
+  mounts:
+    main: /data
+  gpu-acceleration: false
+hardware-requirements:
+  arch:
+    - x86_64
+    - aarch64
+health-checks:
+  api:
+    name: Node
+    success-message: The node is running and its local API answers.
+    type: docker
+    image: main
+    system: false
+    entrypoint: check-api.sh
+    args: []
+    io-format: json
+    inject: true
+  setup-page:
+    name: Setup page
+    success-message: The setup page and LAN channel are listening. Open the Setup page interface to pair a device.
+    type: script
+config:
+  get:
+    type: script
+  set:
+    type: script
+properties:
+  type: script
+volumes:
+  main:
+    type: data
+interfaces:
+  main:
+    name: Setup page
+    description: >-
+      The pairing page (QR code, eight words, Approve/Reject) while no device is
+      paired, and the encrypted channel paired devices use. Served over plain
+      HTTP on purpose: requests on it are sealed to the node key, and the
+      page's Approve form only accepts its own http:// origin.
+    tor-config:
+      port-mapping:
+        80: "8790"
+    lan-config:
+      80:
+        ssl: false
+        internal: 8790
+    ui: true
+    protocols:
+      - tcp
+      - http
+dependencies: {}
+alerts:
+  install: >-
+    This release runs on testnet4 only: test coins, no real money. After
+    starting, open the Setup page right away and pair your first device; until
+    then, anyone who can open that page can pair.
+  uninstall: >-
+    Uninstalling deletes the node's data, including its wallet. Make sure you
+    have written down the wallet's 12-word backup phrase and have a StartOS
+    backup.
+  restore: >-
+    Restoring replaces the node's data with the backup, including its wallet,
+    paired devices, and vault passphrase. Devices paired after the backup was
+    made must pair again.
+  start: ~
+  stop: ~
+backup:
+  create:
+    type: docker
+    image: compat
+    system: true
+    entrypoint: compat
+    args:
+      - duplicity
+      - create
+      - /mnt/backup
+      - /data
+    mounts:
+      BACKUP: "/mnt/backup"
+      main: "/data"
+    io-format: yaml
+  restore:
+    type: docker
+    image: compat
+    system: true
+    entrypoint: compat
+    args:
+      - duplicity
+      - restore
+      - /mnt/backup
+      - /data
+    mounts:
+      BACKUP: "/mnt/backup"
+      main: "/data"
+    io-format: yaml
+migrations:
+  from:
+    "*":
+      type: script
+      args: ["from"]
+  to:
+    "*":
+      type: script
+      args: ["to"]
