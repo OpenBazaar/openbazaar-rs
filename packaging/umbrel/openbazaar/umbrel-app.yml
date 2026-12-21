@@ -42,4 +42,4 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 submitter: OpenBazaar
-submission: https://github.com/OpenBazaar/openbazaar-rs/pulls
+submission: https://github.com/OpenBazaar/openbazaar-rs/pull/312
