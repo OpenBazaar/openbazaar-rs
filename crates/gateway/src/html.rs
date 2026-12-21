@@ -342,6 +342,16 @@ footer.site-foot {
 @media (prefers-color-scheme: dark) {
   .checkout .err { color: #fecaca; background: #3f1d1d; border-color: #7f1d1d; }
 }
+.checkout button.cta.is-busy {
+  display: inline-flex; align-items: center; gap: 10px;
+  opacity: 0.92; cursor: wait; pointer-events: none;
+}
+.ob-spinner {
+  width: 16px; height: 16px; border-radius: 50%;
+  border: 2px solid rgba(255,255,255,0.35); border-top-color: #fff;
+  animation: ob-spin 0.7s linear infinite; flex-shrink: 0;
+}
+@keyframes ob-spin { to { transform: rotate(360deg); } }
 .pay {
   display: grid; gap: 24px; max-width: 40rem;
 }

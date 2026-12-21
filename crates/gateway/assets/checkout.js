@@ -1,4 +1,4 @@
-/* Guest Buy with Bitcoin — live totals, copy buttons, status polling. */
+/* Guest Buy with Bitcoin — live totals, copy buttons, status polling, submit feedback. */
 (function () {
   function $(sel, root) {
     return (root || document).querySelector(sel);
@@ -42,6 +42,8 @@
     var shipEl = $("#ob-sum-shipping");
     var totalEl = $("#ob-sum-total");
     var fiatEl = $("#ob-sum-fiat");
+    var submit = root.querySelector('button[type="submit"]');
+    var busy = false;
 
     function selectedVariant() {
       if (!variant || !data.variants || !data.variants.length) return null;
@@ -96,6 +98,30 @@
       if (service) service.addEventListener(ev, recalc);
     });
     recalc();
+
+    root.addEventListener("submit", function (ev) {
+      if (busy) {
+        ev.preventDefault();
+        return;
+      }
+      if (!root.checkValidity()) return;
+      busy = true;
+      if (!submit) return;
+      // Visual lock immediately; defer disabled=true so this POST still includes fields.
+      submit.setAttribute("aria-busy", "true");
+      submit.classList.add("is-busy");
+      submit.innerHTML =
+        '<span class="ob-spinner" aria-hidden="true"></span>' +
+        '<span class="ob-busy-label">Placing order over Tor…</span>';
+      setTimeout(function () {
+        if (submit) submit.disabled = true;
+      }, 0);
+      setTimeout(function () {
+        if (!submit || !submit.classList.contains("is-busy")) return;
+        var label = submit.querySelector(".ob-busy-label");
+        if (label) label.textContent = "Generating payment address…";
+      }, 3500);
+    });
   }
 
   function copyText(text, btn) {
@@ -145,6 +171,7 @@
     if (!token) return;
     var label = $("#ob-status-label");
     var track = $("#ob-tracking");
+    var inflight = false;
 
     function apply(data) {
       if (!data || data.error) return;
@@ -161,13 +188,13 @@
             (tracking ? " · " + tracking : "");
         }
       }
-      if (data.status === "Shipped" || data.status === "Completed" || data.status === "Paid") {
-        /* keep polling briefly after paid in case tracking arrives */
-      }
     }
 
     function poll() {
-      fetch("/api/checkout/" + encodeURIComponent(token), {
+      if (inflight) return;
+      inflight = true;
+      // Short seller refresh; node/gateway fall back to cached status if Tor is slow.
+      fetch("/api/checkout/" + encodeURIComponent(token) + "?refresh=1", {
         headers: { Accept: "application/json" },
         credentials: "same-origin",
       })
@@ -175,10 +202,13 @@
           return r.json();
         })
         .then(apply)
-        .catch(function () {});
+        .catch(function () {})
+        .then(function () {
+          inflight = false;
+        });
     }
-    setInterval(poll, 10000);
-    setTimeout(poll, 2500);
+    setInterval(poll, 12000);
+    setTimeout(poll, 4000);
   }
 
   if (document.readyState === "loading") {

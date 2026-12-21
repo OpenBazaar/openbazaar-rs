@@ -46,7 +46,10 @@ const CREATE_WINDOW: Duration = Duration::from_secs(60 * 60);
 const CREATE_PER_IP: usize = 20;
 const CREATE_PER_STORE: usize = 60;
 const PULL_COOLDOWN: Duration = Duration::from_secs(8);
+/// Order creation may wait on a cold Tor circuit to the seller.
 const MAIL_TIMEOUT: Duration = Duration::from_secs(45);
+/// Status refresh must stay short so HTML/API never hang; fall back to cache.
+const STATUS_PULL_TIMEOUT: Duration = Duration::from_secs(3);
 const MAIL_MAX: usize = 64 * 1024;
 
 /// Optional `storeIdHex=http://host:port` overrides (comma/space/semicolon separated).
@@ -655,7 +658,7 @@ impl Node {
             .map_err(GuestError::Failed)?;
 
         let target = format!("{sale_url}{STORE_MAIL}");
-        let answer = post_mail(&self.peers, &target, &letter.to_bytes()).map_err(GuestError::Failed)?;
+        let answer = post_mail(&self.peers, &target, &letter.to_bytes(), MAIL_TIMEOUT).map_err(GuestError::Failed)?;
         if !(200..300).contains(&answer.status) {
             let msg = String::from_utf8_lossy(&answer.body);
             return Err(GuestError::Failed(format!(
@@ -724,8 +727,13 @@ impl Node {
         Ok(session.public_json())
     }
 
-    /// Pull latest status from the seller (rate-limited) and return a public summary.
-    pub(crate) fn guest_order_status(&self, token: &str) -> Result<Value, GuestError> {
+    /// Return the public guest-order summary.
+    ///
+    /// By default this is **cache-only** (instant): payment address, amount, and
+    /// last known status come from the saved session so `/checkout/<token>` never
+    /// blocks on Tor. Pass `refresh = true` to attempt a short-timeout seller
+    /// pull; on timeout or failure the cached session is still returned.
+    pub(crate) fn guest_order_status(&self, token: &str, refresh: bool) -> Result<Value, GuestError> {
         if !guest_enabled() {
             return Err(GuestError::Refused("Guest checkout is disabled on this node.".into()));
         }
@@ -733,22 +741,23 @@ impl Node {
             .load_guest_session(token)
             .ok_or_else(|| GuestError::NotFound("That checkout was not found.".into()))?;
 
-        let should_pull = {
-            let mut times = PULL_TIMES.lock().unwrap_or_else(|e| e.into_inner());
-            let now = Instant::now();
-            let due = times
-                .get(&session.token)
-                .is_none_or(|last| now.saturating_duration_since(*last) >= PULL_COOLDOWN);
-            if due {
-                times.insert(session.token.clone(), now);
-            }
-            due
-        };
-
-        if should_pull {
-            if let Ok(updated) = self.pull_guest_status(&session) {
-                session = updated;
-                let _ = self.save_guest_session(&session);
+        if refresh {
+            let should_pull = {
+                let mut times = PULL_TIMES.lock().unwrap_or_else(|e| e.into_inner());
+                let now = Instant::now();
+                let due = times
+                    .get(&session.token)
+                    .is_none_or(|last| now.saturating_duration_since(*last) >= PULL_COOLDOWN);
+                if due {
+                    times.insert(session.token.clone(), now);
+                }
+                due
+            };
+            if should_pull {
+                if let Ok(updated) = self.pull_guest_status(&session) {
+                    session = updated;
+                    let _ = self.save_guest_session(&session);
+                }
             }
         }
         Ok(session.public_json())
@@ -779,7 +788,7 @@ impl Node {
             .ok_or("bad sale id")?;
         let letter = build_pull_request(&drop, &keys.sender, &mailbox, &nonce)?;
         let target = format!("{}{PULL_MAIL}", session.sale_url);
-        let answer = post_mail(&self.peers, &target, &letter.to_bytes())?;
+        let answer = post_mail(&self.peers, &target, &letter.to_bytes(), STATUS_PULL_TIMEOUT)?;
         if !(200..300).contains(&answer.status) {
             return Err(format!("pull status {}", answer.status));
         }
@@ -823,6 +832,7 @@ fn post_mail(
     peers: &crate::peer_http::PeerLink,
     url: &str,
     body: &[u8],
+    timeout: Duration,
 ) -> Result<crate::peer_http::Answer, String> {
     // Loopback and onions go through peer_http (Tor-aware, no redirects).
     // Clearnet/internal overrides (Railway private HTTP) use ureq.
@@ -835,13 +845,13 @@ fn post_mail(
             url,
             Some(body),
             Some("application/octet-stream"),
-            MAIL_TIMEOUT,
+            timeout,
             MAIL_MAX,
         );
     }
     let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(10))
-        .timeout_read(MAIL_TIMEOUT)
+        .timeout_connect(Duration::from_secs(3).min(timeout))
+        .timeout_read(timeout)
         .build();
     match agent
         .post(url)
@@ -923,13 +933,25 @@ pub(crate) fn response(
             if let Some(blocked) = refuse_pages(head) {
                 return Some(blocked);
             }
-            return Some(match node.guest_order_status(token) {
+            // Default: cache-only (instant). `?refresh=1` tries a short seller pull.
+            let refresh = request_wants_refresh(head);
+            return Some(match node.guest_order_status(token, refresh) {
                 Ok(session) => public_json("200 OK", &session),
                 Err(err) => public_json(err.status(), &json!({ "error": err.message() })),
             });
         }
     }
     None
+}
+
+/// `?refresh=1` on the request target (path is already query-stripped by the parser).
+fn request_wants_refresh(head: &str) -> bool {
+    let line = head.lines().next().unwrap_or("");
+    let target = line.split_whitespace().nth(1).unwrap_or("");
+    let Some((_, query)) = target.split_once('?') else {
+        return false;
+    };
+    query.split('&').any(|p| matches!(p, "refresh=1" | "refresh=true"))
 }
 
 #[cfg(test)]
@@ -1046,5 +1068,95 @@ mod tests {
         let raw = "GET /public/guest-order/not-a-token! HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
         let response = String::from_utf8_lossy(&crate::http::dispatch(&relay.node, raw.as_bytes())).to_string();
         assert!(response.contains("404"), "{response}");
+    }
+
+    #[test]
+    fn guest_status_returns_cached_immediately_when_seller_unreachable() {
+        use std::time::Instant;
+
+        let chain = MockChain::new();
+        let seller = Peer::spawn_with(&chain, 1, |url| EscrowConfig {
+            mailbox_url: Some(url),
+            ..EscrowConfig::default()
+        });
+        let listing = open_store(&seller.node);
+        let listing_hash = listing["hash"].as_str().unwrap().to_string();
+        let store_id = seller.node.own_record().unwrap().id.to_hex();
+
+        let relay = Peer::spawn_with(&chain, 1, |_| EscrowConfig::default());
+        let (status, _) = request(
+            &relay.node,
+            "POST",
+            "/follows",
+            &json!({ "url": seller.url }).to_string(),
+        );
+        assert!(status.contains("200"), "{status}");
+
+        std::env::set_var(
+            "OB_GUEST_STORE_ENDPOINTS",
+            format!("{store_id}={}", seller.url.trim_end_matches('/')),
+        );
+
+        let body = json!({
+            "storeId": store_id,
+            "listingHash": listing_hash,
+            "quantity": 1,
+            "shipTo": ship_to(),
+        });
+        let raw = format!(
+            "POST /public/guest-order HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Forwarded-For: 198.51.100.9\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            body.to_string().len(),
+            body
+        );
+        let response = String::from_utf8_lossy(&crate::http::dispatch(&relay.node, raw.as_bytes())).to_string();
+        let (head, resp_body) = response.split_once("\r\n\r\n").unwrap();
+        assert!(head.contains("200"), "{head} {resp_body}");
+        let placed: Value = serde_json::from_str(resp_body).unwrap();
+        let token = placed["token"].as_str().unwrap().to_string();
+        let address = placed["address"].as_str().unwrap().to_string();
+        let amount = placed["amountSats"].as_u64().unwrap();
+
+        // Point the saved session at an unreachable host so a synchronous Tor/HTTP
+        // pull would hang for the full status timeout.
+        let mut session = relay.node.load_guest_session(&token).expect("session");
+        session.sale_url = "http://127.0.0.1:9".into();
+        relay.node.save_guest_session(&session).unwrap();
+
+        // Cache-only GET (default) must return immediately with payment details.
+        let started = Instant::now();
+        let status_raw = format!("GET /public/guest-order/{token} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        let status_resp = String::from_utf8_lossy(&crate::http::dispatch(&relay.node, status_raw.as_bytes())).to_string();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "cache-only status took {elapsed:?}, expected <1s"
+        );
+        let (st_head, st_body) = status_resp.split_once("\r\n\r\n").unwrap();
+        assert!(st_head.contains("200"), "{st_head} {st_body}");
+        let status_json: Value = serde_json::from_str(st_body).unwrap();
+        assert_eq!(status_json["address"], address);
+        assert_eq!(status_json["amountSats"], amount);
+        assert_eq!(status_json["status"], AWAITING_PAYMENT);
+
+        // Even with ?refresh=1, a dead seller must fall back to cache within the
+        // short status timeout (not hang for the 45s order-mail timeout).
+        let started = Instant::now();
+        let refresh_raw = format!(
+            "GET /public/guest-order/{token}?refresh=1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        );
+        let refresh_resp =
+            String::from_utf8_lossy(&crate::http::dispatch(&relay.node, refresh_raw.as_bytes())).to_string();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(8),
+            "refresh status took {elapsed:?}, expected short timeout fallback"
+        );
+        let (rh, rb) = refresh_resp.split_once("\r\n\r\n").unwrap();
+        assert!(rh.contains("200"), "{rh} {rb}");
+        let refreshed: Value = serde_json::from_str(rb).unwrap();
+        assert_eq!(refreshed["address"], address);
+        assert_eq!(refreshed["amountSats"], amount);
+
+        std::env::remove_var("OB_GUEST_STORE_ENDPOINTS");
     }
 }

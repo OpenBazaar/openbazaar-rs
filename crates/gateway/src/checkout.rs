@@ -198,17 +198,26 @@ pub fn create_guest_order(cache: &CatalogCache, body: &Value, client_ip: &str) -
 }
 
 /// GET guest order status from the upstream node.
-pub fn guest_order_status(cache: &CatalogCache, token: &str) -> (u16, Value) {
+///
+/// `refresh = false` (HTML page): cache-only, must stay fast.
+/// `refresh = true` (API poll): asks the node for a short seller pull; node
+/// still falls back to cache if the seller is slow.
+pub fn guest_order_status(cache: &CatalogCache, token: &str, refresh: bool) -> (u16, Value) {
     if !token.chars().all(|c| c.is_ascii_hexdigit()) || token.len() != 64 {
         return (404, json!({ "error": "That checkout was not found." }));
     }
-    let url = format!(
+    let mut url = format!(
         "{}/public/guest-order/{token}",
         cache.config().node_url.trim_end_matches('/')
     );
+    if refresh {
+        url.push_str("?refresh=1");
+    }
+    // HTML must never wait on Tor. Refresh polls allow a short window only.
+    let read_secs = if refresh { 8 } else { 5 };
     let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(10))
-        .timeout_read(Duration::from_secs(45))
+        .timeout_connect(Duration::from_secs(3))
+        .timeout_read(Duration::from_secs(read_secs))
         .build();
     match agent.get(&url).call() {
         Ok(resp) => {

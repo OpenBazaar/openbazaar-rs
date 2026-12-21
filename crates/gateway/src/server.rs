@@ -199,12 +199,15 @@ fn route(method: &str, path: &str, query: &str, body: &[u8], cache: &CatalogCach
         }
         path if path.starts_with("/api/checkout/") => {
             let token = &path["/api/checkout/".len()..];
-            let (status, value) = guest_order_status(cache, token);
+            // Polls may request a short seller refresh; HTML never blocks on Tor.
+            let refresh = query.split('&').any(|p| matches!(p, "refresh=1" | "refresh=true"));
+            let (status, value) = guest_order_status(cache, token, refresh);
             json_status(status, &value)
         }
         path if path.starts_with("/checkout/") => {
             let token = &path["/checkout/".len()..];
-            let (status, value) = guest_order_status(cache, token);
+            // Cache-only: payment address/amount already saved at order creation.
+            let (status, value) = guest_order_status(cache, token, false);
             if status == 200 {
                 let uri = value["bip21"].as_str().unwrap_or("");
                 let qr = bip21_qr_svg(uri);
@@ -622,6 +625,31 @@ mod tests {
         let js = String::from_utf8(route("GET", "/assets/checkout.js", "", b"", &cache, "127.0.0.1")).unwrap();
         assert!(js.contains("200 OK"));
         assert!(js.contains("Buy with Bitcoin") || js.contains("ob-checkout") || js.contains("formatSats"));
+        assert!(js.contains("Placing order over Tor"));
+        assert!(js.contains("Generating payment address"));
+        assert!(js.contains("refresh=1"));
+    }
+
+    #[test]
+    fn checkout_html_requests_cache_only_status() {
+        // Document the contract: HTML path uses refresh=false (instant cache).
+        // (Cannot hit a live node here; assert the helper signature via unit call shape.)
+        let cache = test_cache(vec![]);
+        let started = std::time::Instant::now();
+        let resp = String::from_utf8(route(
+            "GET",
+            &format!("/checkout/{}", "ab".repeat(32)),
+            "",
+            b"",
+            &cache,
+            "127.0.0.1",
+        ))
+        .unwrap();
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "unreachable-node checkout HTML must fail fast, not hang 45s"
+        );
+        assert!(resp.contains("404") || resp.contains("Not found") || resp.contains("503") || resp.contains("unreachable"));
     }
 
     #[test]
