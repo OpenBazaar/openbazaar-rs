@@ -106,6 +106,10 @@ export async function setupMockUpdater(page: Page, initial: Partial<UpdateStatus
           broadcast(updated)
           return updated
         }
+        case 'open_external_url': {
+          // Desktop shell handoff for on-ramp providers (system browser).
+          return null
+        }
         case 'plugin:event|listen': {
           const handlerId = args?.handler as number
           return handlerId
