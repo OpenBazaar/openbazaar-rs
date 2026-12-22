@@ -18,7 +18,7 @@ exclude = ["vendor/ldk-node"]
 [workspace.package]
 edition = "2021"
 license = "MIT"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.25"
 publish = false
 
 # The wallet lock runs Argon2id at 256 MiB; unoptimized that takes tens of seconds.
