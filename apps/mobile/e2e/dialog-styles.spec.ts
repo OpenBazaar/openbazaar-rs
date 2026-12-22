@@ -24,7 +24,7 @@ for (const dark of [false, true]) {
     await page.goto('/')
     await page.getByRole('button', { name: 'Wallet', exact: true }).click()
     await expect(page.getByRole('heading', { name: 'Your wallet', exact: true })).toBeVisible()
-    if (await page.getByRole('switch', { name: 'Dark mode', exact: true }).isChecked() !== dark) await page.getByRole('switch', { name: 'Dark mode', exact: true }).click()
+    await page.getByLabel('Appearance', { exact: true }).selectOption(dark ? 'dark' : 'light')
     await page.getByRole('button', { name: 'Wallet settings', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: 'Wallet settings', exact: true })
     await expect(dialog).toBeVisible()

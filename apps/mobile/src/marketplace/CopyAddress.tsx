@@ -1,6 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 
-export function CopyButton({ value, label, className = 'ob-text-link' }: { value: string; label: string; className?: string }) {
+export function CopyButton({
+  value,
+  label,
+  className = 'ob-text-link',
+  onCopied
+}: {
+  value: string
+  label: string
+  className?: string
+  onCopied?: () => void
+}) {
   const [message, setMessage] = useState('')
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const current = useRef(value)
@@ -16,6 +26,7 @@ export function CopyButton({ value, label, className = 'ob-text-link' }: { value
       await navigator.clipboard.writeText(value)
       if (current.current !== value) return
       setMessage('Copied')
+      onCopied?.()
       timer.current = setTimeout(() => setMessage(''), 2000)
     } catch {
       if (current.current === value) setMessage('Select the text to copy')

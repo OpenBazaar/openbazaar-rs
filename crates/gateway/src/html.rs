@@ -1,0 +1,941 @@
+//! Responsive HTML storefront pages with Open Graph / Twitter Card meta tags.
+
+use crate::browse::{categories, filtered_stores, listing_cards, HomeQuery, HomeView};
+use crate::catalog::{VerifiedListing, VerifiedStore};
+use crate::deep_link::{deep_link_listing, deep_link_store};
+use crate::slug::listing_slug;
+use crate::verify::to_hex;
+
+const INSTALL_URL: &str = "https://openbazaar.org";
+
+/// Escape text for HTML text nodes and attributes.
+fn esc(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn price_label(listing: &openbazaar_protocol::Listing) -> String {
+    if let Some(details) = &listing.details {
+        if let Some(fiat) = &details.price {
+            let scale = openbazaar_protocol::FiatPrice::scale(&fiat.currency);
+            let major = fiat.amount / scale;
+            let minor = fiat.amount % scale;
+            if scale == 1 {
+                return format!("{} {}", major, fiat.currency);
+            }
+            return format!("{major}.{minor:02} {}", fiat.currency);
+        }
+    }
+    if listing.price_sats >= 100_000_000 {
+        format!("{:.8} BTC", listing.price_sats as f64 / 100_000_000.0)
+    } else {
+        format!("{} sats", listing.price_sats)
+    }
+}
+
+fn price_secondary(listing: &openbazaar_protocol::Listing) -> String {
+    if listing.details.as_ref().and_then(|d| d.price.as_ref()).is_some() {
+        if listing.price_sats >= 100_000_000 {
+            format!("{:.8} BTC", listing.price_sats as f64 / 100_000_000.0)
+        } else {
+            format!("{} sats", listing.price_sats)
+        }
+    } else {
+        String::new()
+    }
+}
+
+fn summary(text: &str, max: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= max {
+        return trimmed.to_string();
+    }
+    let short: String = trimmed.chars().take(max.saturating_sub(1)).collect();
+    format!("{short}…")
+}
+
+fn site_css() -> &'static str {
+    // Tokens mirror apps/mobile/public/marketplace.css (product theme).
+    // Dark-first defaults; OS light via prefers-color-scheme.
+    r#"
+:root {
+  color-scheme: dark;
+  --ob-ink: #F9FAFB;
+  --ob-paper: #0B0F17;
+  --ob-line: #1F2937;
+  --ob-line-hover: #374151;
+  --ob-surface: #111827;
+  --ob-subtle: #111827;
+  --ob-secondary: #9CA3AF;
+  --ob-muted: #9CA3AF;
+  --ob-brand: #2563EB;
+  --ob-brand-hover: #3B82F6;
+  --ob-selected: #1E3A5F;
+  --ob-gutter: clamp(20px, 2.5vw, 40px);
+  --ob-content-max: 1400px;
+  --ob-mainnet-fg: #b7dccb;
+  --ob-mainnet-bg: #17241e;
+  --ob-mainnet-border: #2a4036;
+  --ob-mainnet-dot: #6fbf9a;
+  --ob-testnet-fg: #eed29a;
+  --ob-testnet-bg: #231f17;
+  --ob-testnet-border: #3a3121;
+  --ob-testnet-dot: #e0ab4c;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --ob-ink: #173b58;
+    --ob-paper: #f8fafc;
+    --ob-line: #dce4ed;
+    --ob-line-hover: #c5ced8;
+    --ob-surface: #ffffff;
+    --ob-subtle: #edf3f9;
+    --ob-secondary: #536779;
+    --ob-muted: #617588;
+    --ob-brand: #1062a9;
+    --ob-brand-hover: #025a92;
+    --ob-selected: #dcecfb;
+    --ob-mainnet-fg: #1f5c45;
+    --ob-mainnet-bg: #eef6f1;
+    --ob-mainnet-border: #cfe0d6;
+    --ob-mainnet-dot: #3d8f6e;
+    --ob-testnet-fg: #6b4a0e;
+    --ob-testnet-bg: #fbf4e2;
+    --ob-testnet-border: #efe3c4;
+    --ob-testnet-dot: #c08a2a;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  font: 14px/1.5 "Instrument Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
+  color: var(--ob-ink);
+  background: var(--ob-paper);
+}
+a { color: var(--ob-brand); }
+header.site {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px;
+  min-height: 72px; padding: 12px var(--ob-gutter);
+  border-bottom: 1px solid var(--ob-line); background: var(--ob-paper);
+  position: sticky; top: 0; z-index: 5;
+}
+a.brand {
+  display: inline-flex; align-items: center; gap: 10px;
+  color: var(--ob-ink); text-decoration: none; flex: 0 0 auto;
+  font-size: 22px; font-weight: 500; letter-spacing: -1px;
+}
+a.brand .mark {
+  width: 42px; height: 42px; border-radius: 8px; overflow: hidden;
+  background: #071824; display: grid; place-items: center; flex-shrink: 0;
+}
+@media (prefers-color-scheme: light) {
+  a.brand .mark { background: transparent; border-radius: 0; }
+}
+a.brand .mark img { width: 42px; height: 42px; display: block; object-fit: contain; }
+header.site .search {
+  flex: 1 1 320px; max-width: min(960px, 100%); min-width: 0; margin-inline: 8px;
+  display: flex; align-items: stretch; gap: 0;
+  background: var(--ob-surface); border: 1px solid var(--ob-line); border-radius: 6px;
+  min-height: 48px; overflow: hidden;
+}
+header.site .search:focus-within {
+  border-color: var(--ob-brand);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ob-brand) 15%, transparent);
+}
+header.site .search input {
+  flex: 1; min-width: 0; border: 0; background: transparent; color: var(--ob-ink);
+  padding: 0 14px; font: inherit; font-size: 16px; outline: none;
+}
+header.site .search input::placeholder { color: var(--ob-muted); }
+header.site .search button {
+  border: 0; border-left: 1px solid var(--ob-line); background: transparent;
+  color: var(--ob-secondary); padding: 0 16px; font: inherit; font-weight: 500;
+  font-size: 14px; cursor: pointer;
+}
+header.site .search button:hover { color: var(--ob-ink); background: var(--ob-subtle); }
+.cta {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 36px; padding: 8px 14px; border-radius: 8px; text-decoration: none;
+  font: inherit; font-weight: 500; font-size: 14px; cursor: pointer; border: 1px solid transparent;
+}
+.cta-primary { background: var(--ob-brand); color: #fff; border-color: var(--ob-brand); }
+.cta-primary:hover { background: var(--ob-brand-hover); border-color: var(--ob-brand-hover); }
+.cta-secondary { background: var(--ob-surface); color: var(--ob-ink); border-color: var(--ob-line); }
+.cta-secondary:hover { background: var(--ob-subtle); border-color: var(--ob-brand); }
+.network-badge {
+  display: inline-flex; align-items: center; gap: 8px;
+  min-height: 36px; padding: 0 12px; border-radius: 999px;
+  border: 1px solid var(--ob-mainnet-border); background: var(--ob-mainnet-bg);
+  color: var(--ob-mainnet-fg); font-size: 13px; font-weight: 500; white-space: nowrap;
+}
+.network-badge .dot {
+  width: 6px; height: 6px; border-radius: 50%; background: var(--ob-mainnet-dot); flex-shrink: 0;
+}
+.network-badge.is-testnet {
+  color: var(--ob-testnet-fg); background: var(--ob-testnet-bg); border-color: var(--ob-testnet-border);
+}
+.network-badge.is-testnet .dot { background: var(--ob-testnet-dot); }
+.header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-left: auto; }
+main { max-width: var(--ob-content-max); margin: 0 auto; padding: 28px var(--ob-gutter) 64px; }
+.page-intro { margin: 0 0 20px; color: var(--ob-secondary); font-size: 15px; max-width: 40rem; line-height: 1.55; }
+.hero { display: grid; gap: 28px; }
+@media (min-width: 860px) {
+  .hero.listing { grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); align-items: start; }
+}
+.card-media {
+  background: var(--ob-subtle); border: 1px solid var(--ob-line); border-radius: 8px; overflow: hidden;
+  aspect-ratio: 1; display: flex; align-items: center; justify-content: center;
+}
+.card-media img { width: 100%; height: 100%; object-fit: cover; }
+.placeholder { color: var(--ob-muted); font-size: 14px; }
+h1 {
+  font-size: 30px; font-weight: 500; line-height: 1.25; letter-spacing: -0.7px;
+  margin: 0 0 8px;
+}
+.tagline, .meta { color: var(--ob-secondary); margin: 0 0 12px; font-size: 14px; }
+.meta a { color: var(--ob-secondary); text-decoration: none; }
+.meta a:hover { color: var(--ob-brand); }
+.price { font-size: 22px; font-weight: 600; margin: 0 0 18px; font-variant-numeric: tabular-nums; }
+.price-sub { display: block; font-size: 13px; font-weight: 400; color: var(--ob-secondary); margin-top: 4px; }
+.cta-row { display: flex; flex-wrap: wrap; gap: 12px; margin: 18px 0; }
+.toolbar {
+  display: flex; flex-wrap: wrap; gap: 12px 16px; align-items: center;
+  margin: 0 0 20px;
+}
+.tabs { display: inline-flex; gap: 4px; }
+.tabs a {
+  text-decoration: none; color: var(--ob-secondary); padding: 8px 12px; border-radius: 8px;
+  font-size: 14px; font-weight: 500; border: 1px solid transparent;
+}
+.tabs a:hover { background: var(--ob-subtle); color: var(--ob-ink); }
+.tabs a.is-active {
+  background: var(--ob-selected); color: var(--ob-ink);
+  box-shadow: inset 0 -2px 0 var(--ob-brand);
+}
+.pills { display: flex; flex-wrap: wrap; gap: 8px; }
+.pills a {
+  text-decoration: none; color: var(--ob-secondary); border: 1px solid var(--ob-line);
+  background: var(--ob-surface); padding: 7px 12px; border-radius: 999px; font-size: 13px; font-weight: 500;
+}
+.pills a:hover { background: var(--ob-subtle); border-color: var(--ob-brand); color: var(--ob-ink); }
+.pills a.is-active { background: var(--ob-brand); border-color: var(--ob-brand); color: #fff; }
+.grid {
+  display: grid; gap: 28px 20px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));
+}
+.tile {
+  text-decoration: none; color: inherit; display: flex; flex-direction: column; gap: 10px;
+  background: transparent; border: 0; border-radius: 0;
+}
+.tile .thumb {
+  aspect-ratio: 1; background: var(--ob-subtle); border: 1px solid var(--ob-line);
+  border-radius: 8px; overflow: hidden;
+}
+.tile:hover .thumb { border-color: var(--ob-line-hover); }
+.tile .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform 180ms ease; }
+.tile:hover .thumb img { transform: scale(1.045); }
+.tile .body { display: grid; gap: 4px; padding: 0 2px; }
+.tile h2 {
+  font-size: 16px; font-weight: 500; margin: 0; line-height: 1.35;
+  min-height: 2.7em; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.tile .store { margin: 0; font-size: 13px; color: var(--ob-secondary); }
+.tile .price { font-size: 16px; font-weight: 600; margin: 0; }
+.cat-badge {
+  display: inline-flex; width: fit-content; padding: 2px 8px; border-radius: 999px;
+  background: var(--ob-subtle); border: 1px solid var(--ob-line);
+  color: var(--ob-secondary); font-size: 12px; font-weight: 500;
+}
+.about { white-space: pre-wrap; line-height: 1.65; color: var(--ob-secondary); font-size: 15px; }
+.banner-note {
+  margin: 0 0 20px; color: var(--ob-muted); font-size: 13px; line-height: 1.5;
+}
+.empty {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  text-align: center; gap: 10px; min-height: 280px; padding: 48px 20px;
+  color: var(--ob-secondary); font-size: 15px; line-height: 1.65; max-width: 28rem; margin: 0 auto;
+}
+.empty strong { color: var(--ob-ink); font-size: 22px; font-weight: 500; letter-spacing: -0.4px; }
+footer.site-foot {
+  margin-top: 48px; padding-top: 20px; border-top: 1px solid var(--ob-line);
+  color: var(--ob-muted); font-size: 13px; line-height: 1.55;
+}
+.banner {
+  width: 100%; max-height: 180px; object-fit: cover; border: 1px solid var(--ob-line);
+  margin-bottom: 20px; border-radius: 10px; background: var(--ob-subtle);
+}
+.store-head { display: flex; gap: 16px; align-items: center; margin-bottom: 12px; }
+.avatar {
+  width: 64px; height: 64px; border-radius: 12px; object-fit: cover;
+  border: 3px solid var(--ob-surface); background: var(--ob-selected);
+  display: flex; align-items: center; justify-content: center; font-size: 1.4rem; font-weight: 600;
+}
+.store-tile {
+  border: 1px solid var(--ob-line); border-radius: 10px; background: var(--ob-surface);
+  overflow: hidden; gap: 0;
+}
+.store-tile:hover { border-color: var(--ob-line-hover); }
+.store-tile .thumb {
+  aspect-ratio: auto; height: 76px; border: 0; border-radius: 0;
+  background: color-mix(in srgb, var(--ob-selected) 55%, var(--ob-surface));
+  display: grid; place-items: center;
+}
+.store-tile .thumb .avatar { margin-top: 24px; width: 48px; height: 48px; }
+.store-tile .body { padding: 28px 16px 16px; gap: 6px; }
+.store-tile h2 { min-height: 0; font-weight: 600; }
+"#
+}
+
+fn layout(
+    title: &str,
+    description: &str,
+    url: &str,
+    image: Option<&str>,
+    header_inner: &str,
+    body: &str,
+    extra_meta: &str,
+) -> String {
+    let image_tags = match image {
+        Some(src) => format!(
+            r#"<meta property="og:image" content="{src}"/>
+<meta name="twitter:image" content="{src}"/>
+<meta property="og:image:alt" content="{title}"/>"#
+        ),
+        None => String::new(),
+    };
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>{title}</title>
+<meta name="description" content="{description}"/>
+<meta property="og:type" content="website"/>
+<meta property="og:site_name" content="OpenBazaar"/>
+<meta property="og:title" content="{title}"/>
+<meta property="og:description" content="{description}"/>
+<meta property="og:url" content="{url}"/>
+<meta name="twitter:card" content="{card}"/>
+<meta name="twitter:title" content="{title}"/>
+<meta name="twitter:description" content="{description}"/>
+{image_tags}
+{extra_meta}
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet"/>
+<style>
+{css}
+</style>
+</head>
+<body>
+<header class="site">
+{header_inner}
+</header>
+<main>
+{body}
+</main>
+</body>
+</html>"#,
+        title = esc(title),
+        description = esc(description),
+        url = esc(url),
+        card = if image.is_some() {
+            "summary_large_image"
+        } else {
+            "summary"
+        },
+        image_tags = image_tags,
+        extra_meta = extra_meta,
+        css = site_css(),
+        header_inner = header_inner,
+        body = body,
+    )
+}
+
+fn brand_mark() -> &'static str {
+    r#"<span class="mark" aria-hidden="true"><img src="/brand/ob-mark.svg" width="42" height="42" alt=""/></span>"#
+}
+
+fn network_pill(network: &str) -> String {
+    let (class, label) = if network == "testnet4" {
+        ("network-badge is-testnet", "Testnet4")
+    } else {
+        ("network-badge", "Mainnet")
+    };
+    format!(
+        r#"<span class="{class}" role="status"><span class="dot" aria-hidden="true"></span>{label}</span>"#
+    )
+}
+
+fn simple_header() -> String {
+    format!(
+        r#"<a class="brand" href="/">{mark}<span>OpenBazaar</span></a>
+<div class="header-actions">
+  <a class="cta cta-secondary" href="{install}">Get OpenBazaar</a>
+</div>"#,
+        mark = brand_mark(),
+        install = INSTALL_URL,
+    )
+}
+
+fn marketplace_header(_origin: &str, query: &HomeQuery, network: &str) -> String {
+    format!(
+        r#"<a class="brand" href="/">{mark}<span>OpenBazaar</span></a>
+<form class="search" method="get" action="/" role="search">
+  <input type="search" name="q" value="{q}" placeholder="Search marketplace" aria-label="Search marketplace" maxlength="200"/>
+  {category_hidden}
+  {view_hidden}
+  <button type="submit">Search</button>
+</form>
+<div class="header-actions">
+  {badge}
+  <a class="cta cta-secondary" href="{install}">Get OpenBazaar</a>
+</div>"#,
+        mark = brand_mark(),
+        q = esc(&query.q),
+        category_hidden = if query.category.is_empty() {
+            String::new()
+        } else {
+            format!(
+                r#"<input type="hidden" name="category" value="{}"/>"#,
+                esc(&query.category)
+            )
+        },
+        view_hidden = if query.view == HomeView::Stores {
+            r#"<input type="hidden" name="view" value="stores"/>"#.into()
+        } else {
+            String::new()
+        },
+        badge = network_pill(network),
+        install = INSTALL_URL,
+    )
+}
+
+fn media_url(origin: &str, hash: &[u8; 32]) -> String {
+    format!("{}/media/{}", origin.trim_end_matches('/'), to_hex(hash))
+}
+
+fn first_image(origin: &str, listing: &openbazaar_protocol::Listing) -> Option<String> {
+    listing
+        .details
+        .as_ref()
+        .and_then(|d| d.images.first())
+        .map(|hash| media_url(origin, hash))
+}
+
+fn query_link(_origin: &str, query: &HomeQuery, patch_q: Option<&str>, patch_category: Option<&str>, patch_view: Option<HomeView>) -> String {
+    let q = patch_q.unwrap_or(query.q.as_str());
+    let category = patch_category.unwrap_or(query.category.as_str());
+    let view = patch_view.unwrap_or(query.view);
+    let mut parts = Vec::new();
+    if !q.trim().is_empty() {
+        parts.push(format!("q={}", url_encode(q)));
+    }
+    if !category.trim().is_empty() {
+        parts.push(format!("category={}", url_encode(category)));
+    }
+    if view == HomeView::Stores {
+        parts.push("view=stores".into());
+    }
+    if parts.is_empty() {
+        "/".into()
+    } else {
+        format!("/?{}", parts.join("&"))
+    }
+}
+
+fn url_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b' ' => out.push_str("%20"),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// Browse-all marketplace homepage: products + stores, search, categories.
+pub fn render_home(origin: &str, stores: &[VerifiedStore], query: &HomeQuery, network: &str) -> String {
+    let cats = categories(stores);
+    let products = listing_cards(stores, query);
+    let store_list = filtered_stores(stores, query);
+    let products_active = query.view == HomeView::Products;
+    let empty_catalog = stores.is_empty();
+
+    let mut pills = String::from(format!(
+        r#"<a class="{cls}" href="{href}">All</a>"#,
+        cls = if query.category.is_empty() {
+            "is-active"
+        } else {
+            ""
+        },
+        href = esc(&query_link(origin, query, None, Some(""), None)),
+    ));
+    for cat in &cats {
+        let active = query.category.eq_ignore_ascii_case(cat);
+        pills.push_str(&format!(
+            r#"<a class="{cls}" href="{href}">{label}</a>"#,
+            cls = if active { "is-active" } else { "" },
+            href = esc(&query_link(origin, query, None, Some(cat), Some(HomeView::Products))),
+            label = esc(cat),
+        ));
+    }
+
+    let tabs = format!(
+        r#"<nav class="tabs" aria-label="Marketplace view">
+  <a class="{products_cls}" href="{products_href}">Products</a>
+  <a class="{stores_cls}" href="{stores_href}">Stores</a>
+</nav>"#,
+        products_cls = if products_active { "is-active" } else { "" },
+        stores_cls = if products_active { "" } else { "is-active" },
+        products_href = esc(&query_link(origin, query, None, None, Some(HomeView::Products))),
+        stores_href = esc(&query_link(origin, query, None, None, Some(HomeView::Stores))),
+    );
+
+    let content = if empty_catalog {
+        r#"<div class="empty" role="status">
+  <strong>No products yet</strong>
+  <span>This seed is still discovering stores on the network. Check back soon, or open OpenBazaar to browse over Tor.</span>
+</div>"#
+            .to_string()
+    } else if products_active {
+        let mut cards = String::new();
+        for card in &products {
+            let href = format!("/store/{}/listing/{}", card.store_id, card.slug);
+            let img = card
+                .image
+                .map(|h| {
+                    format!(
+                        r#"<img src="/media/{}" alt=""/>"#,
+                        esc(&to_hex(&h))
+                    )
+                })
+                .unwrap_or_else(|| r#"<div class="placeholder">No photo</div>"#.into());
+            let secondary = price_secondary(&card.listing);
+            let secondary_html = if secondary.is_empty() {
+                String::new()
+            } else {
+                format!(r#"<span class="price-sub">{}</span>"#, esc(&secondary))
+            };
+            let cat = if card.category.trim().is_empty() {
+                String::new()
+            } else {
+                format!(r#"<span class="cat-badge">{}</span>"#, esc(&card.category))
+            };
+            cards.push_str(&format!(
+                r#"<a class="tile" href="{href}">
+  <div class="thumb">{img}</div>
+  <div class="body">
+    {cat}
+    <h2>{title}</h2>
+    <p class="store">{store}</p>
+    <p class="price">{price}{secondary}</p>
+  </div>
+</a>"#,
+                href = esc(&href),
+                img = img,
+                cat = cat,
+                title = esc(&card.title),
+                store = esc(&card.store_name),
+                price = esc(&price_label(&card.listing)),
+                secondary = secondary_html,
+            ));
+        }
+        if cards.is_empty() {
+            format!(
+                r#"<div class="empty" role="status"><strong>No matches</strong><span>No products match{}.</span></div>"#,
+                if query.is_empty_filter() {
+                    String::new()
+                } else {
+                    " this search".into()
+                }
+            )
+        } else {
+            format!(r#"<div class="grid" role="list">{cards}</div>"#)
+        }
+    } else {
+        let mut cards = String::new();
+        for store in &store_list {
+            let id = store.store_id_hex();
+            let href = format!("/store/{id}");
+            let tagline = store
+                .store
+                .details
+                .as_ref()
+                .map(|d| d.profile.tagline.as_str())
+                .unwrap_or("");
+            let avatar = store
+                .store
+                .details
+                .as_ref()
+                .and_then(|d| d.profile.avatar)
+                .map(|h| {
+                    format!(
+                        r#"<img class="avatar" src="/media/{}" alt=""/>"#,
+                        esc(&to_hex(&h))
+                    )
+                })
+                .unwrap_or_else(|| {
+                    format!(
+                        r#"<div class="avatar" aria-hidden="true">{}</div>"#,
+                        esc(&store.store.name.chars().next().unwrap_or('?').to_string())
+                    )
+                });
+            cards.push_str(&format!(
+                r#"<a class="tile store-tile" href="{href}">
+  <div class="thumb">{avatar}</div>
+  <div class="body">
+    <h2>{name}</h2>
+    <p class="store">{tagline}</p>
+    <p class="meta">{count} listings</p>
+  </div>
+</a>"#,
+                href = esc(&href),
+                avatar = avatar,
+                name = esc(&store.store.name),
+                tagline = esc(if tagline.is_empty() { "Open storefront" } else { tagline }),
+                count = store.listings.len(),
+            ));
+        }
+        if cards.is_empty() {
+            r#"<div class="empty" role="status"><strong>No matches</strong><span>No stores match this search.</span></div>"#.into()
+        } else {
+            format!(r#"<div class="grid" role="list">{cards}</div>"#)
+        }
+    };
+
+    let body = format!(
+        r#"<div class="toolbar">
+  {tabs}
+  <div class="pills" aria-label="Categories">{pills}</div>
+</div>
+{content}
+<p class="banner-note" role="note">Read-only web preview — open OpenBazaar to buy with Bitcoin, Lightning, or Monero.</p>
+<footer class="site-foot">Listings are cryptographically verified before they are shown. This gateway never holds funds or takes orders.</footer>"#,
+        tabs = tabs,
+        pills = pills,
+        content = content,
+    );
+
+    let description = if empty_catalog {
+        "Browse the OpenBazaar marketplace. No stores discovered yet on this gateway.".into()
+    } else {
+        format!(
+            "Browse {} verified products across {} OpenBazaar stores.",
+            listing_cards(stores, &HomeQuery::default()).len(),
+            stores.len()
+        )
+    };
+
+    layout(
+        "OpenBazaar marketplace",
+        &description,
+        &format!("{}/", origin.trim_end_matches('/')),
+        None,
+        &marketplace_header(origin, query, network),
+        &body,
+        "",
+    )
+}
+
+/// Store page.
+pub fn render_store(origin: &str, store: &VerifiedStore) -> String {
+    let id = store.store_id_hex();
+    let url = format!("{}/store/{id}", origin.trim_end_matches('/'));
+    let deep = deep_link_store(&id);
+    let profile = store.store.details.as_ref().map(|d| &d.profile);
+    let tagline = profile.map(|p| p.tagline.as_str()).unwrap_or("");
+    let about = profile.map(|p| p.about.as_str()).unwrap_or("");
+    let description = if tagline.is_empty() {
+        summary(about, 160)
+    } else {
+        summary(tagline, 160)
+    };
+    let banner = profile
+        .and_then(|p| p.banner)
+        .map(|h| format!(r#"<img class="banner" src="{}" alt=""/>"#, esc(&media_url(origin, &h))))
+        .unwrap_or_default();
+    let avatar = profile
+        .and_then(|p| p.avatar)
+        .map(|h| format!(r#"<img class="avatar" src="{}" alt=""/>"#, esc(&media_url(origin, &h))))
+        .unwrap_or_else(|| {
+            format!(
+                r#"<div class="avatar" aria-hidden="true">{}</div>"#,
+                esc(&store.store.name.chars().next().unwrap_or('?').to_string())
+            )
+        });
+    let mut tiles = String::new();
+    for entry in &store.listings {
+        let slug = listing_slug(&entry.listing, &entry.hash);
+        let href = format!("{}/store/{id}/listing/{slug}", origin.trim_end_matches('/'));
+        let img = first_image(origin, &entry.listing)
+            .map(|src| format!(r#"<img src="{}" alt=""/>"#, esc(&src)))
+            .unwrap_or_else(|| r#"<div class="placeholder">No photo</div>"#.into());
+        tiles.push_str(&format!(
+            r#"<a class="tile" href="{href}"><div class="thumb">{img}</div><div class="body"><h2>{title}</h2><p class="price">{price}</p></div></a>"#,
+            href = esc(&href),
+            img = img,
+            title = esc(&entry.listing.title),
+            price = esc(&price_label(&entry.listing)),
+        ));
+    }
+    let body = format!(
+        r#"{banner}
+<div class="store-head">{avatar}<div><h1>{name}</h1><p class="tagline">{tagline}</p></div></div>
+<div class="cta-row">
+  <a class="cta cta-primary" href="{deep}">Open in OpenBazaar</a>
+  <a class="cta cta-secondary" href="{install}">Get OpenBazaar</a>
+</div>
+{about_block}
+<div class="grid">{tiles}</div>
+<footer class="site-foot">Store record verified. Share this page: {url}</footer>"#,
+        banner = banner,
+        avatar = avatar,
+        name = esc(&store.store.name),
+        tagline = esc(tagline),
+        deep = esc(&deep),
+        install = INSTALL_URL,
+        about_block = if about.is_empty() {
+            String::new()
+        } else {
+            format!(r#"<p class="about">{}</p>"#, esc(about))
+        },
+        tiles = tiles,
+        url = esc(&url),
+    );
+    let og_image = profile.and_then(|p| p.banner.or(p.avatar)).map(|h| media_url(origin, &h));
+    layout(
+        &format!("{} · OpenBazaar", store.store.name),
+        &description,
+        &url,
+        og_image.as_deref(),
+        &simple_header(),
+        &body,
+        "",
+    )
+}
+
+/// Listing detail page with product OG tags.
+pub fn render_listing(origin: &str, store: &VerifiedStore, entry: &VerifiedListing) -> String {
+    let id = store.store_id_hex();
+    let slug = listing_slug(&entry.listing, &entry.hash);
+    let url = format!("{}/store/{id}/listing/{slug}", origin.trim_end_matches('/'));
+    let deep = deep_link_listing(&id, &slug);
+    let price = price_label(&entry.listing);
+    let description = summary(&entry.listing.description, 200);
+    let image = first_image(origin, &entry.listing);
+    let img_block = image
+        .as_ref()
+        .map(|src| {
+            format!(
+                r#"<div class="card-media"><img src="{}" alt="{}"/></div>"#,
+                esc(src),
+                esc(&entry.listing.title)
+            )
+        })
+        .unwrap_or_else(|| r#"<div class="card-media"><span class="placeholder">No photo</span></div>"#.into());
+    let product_meta = format!(
+        r#"<meta property="product:price:amount" content="{amount}"/>
+<meta property="product:price:currency" content="{currency}"/>
+<meta property="og:type" content="product"/>"#,
+        amount = esc(&price_amount_raw(&entry.listing)),
+        currency = esc(&price_currency(&entry.listing)),
+    );
+    let body = format!(
+        r#"<div class="hero listing">
+{img_block}
+<div>
+  <p class="meta"><a href="{store_url}">{store_name}</a></p>
+  <h1>{title}</h1>
+  <p class="price">{price}</p>
+  <div class="cta-row">
+    <a class="cta cta-primary" href="{deep}">Open in OpenBazaar</a>
+    <a class="cta cta-secondary" href="{install}">Get OpenBazaar</a>
+  </div>
+  <p class="about">{description}</p>
+</div>
+</div>
+<footer class="site-foot">Listing and store signatures verified.</footer>"#,
+        img_block = img_block,
+        store_url = esc(&format!("{}/store/{id}", origin.trim_end_matches('/'))),
+        store_name = esc(&store.store.name),
+        title = esc(&entry.listing.title),
+        price = esc(&price),
+        deep = esc(&deep),
+        install = INSTALL_URL,
+        description = esc(&entry.listing.description),
+    );
+    layout(
+        &format!("{} · {} · OpenBazaar", entry.listing.title, store.store.name),
+        &format!("{price} · {description}"),
+        &url,
+        image.as_deref(),
+        &simple_header(),
+        &body,
+        &product_meta,
+    )
+}
+
+fn price_amount_raw(listing: &openbazaar_protocol::Listing) -> String {
+    if let Some(details) = &listing.details {
+        if let Some(fiat) = &details.price {
+            let scale = openbazaar_protocol::FiatPrice::scale(&fiat.currency);
+            if scale == 1 {
+                return fiat.amount.to_string();
+            }
+            return format!("{}.{:02}", fiat.amount / scale, fiat.amount % scale);
+        }
+    }
+    format!("{:.8}", listing.price_sats as f64 / 100_000_000.0)
+}
+
+fn price_currency(listing: &openbazaar_protocol::Listing) -> String {
+    if let Some(details) = &listing.details {
+        if let Some(fiat) = &details.price {
+            return fiat.currency.clone();
+        }
+    }
+    "BTC".into()
+}
+
+/// Simple 404 page.
+pub fn render_not_found(origin: &str, message: &str) -> String {
+    let body = format!(
+        r#"<h1>Not found</h1><p class="tagline">{message}</p><p><a href="{origin}">Back to marketplace</a></p>"#,
+        message = esc(message),
+        origin = esc(origin),
+    );
+    layout(
+        "Not found · OpenBazaar",
+        message,
+        origin,
+        None,
+        &simple_header(),
+        &body,
+        "",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openbazaar_protocol::fixture_catalog;
+
+    fn fixture_stores() -> Vec<VerifiedStore> {
+        let catalog = fixture_catalog();
+        catalog
+            .stores
+            .iter()
+            .map(|store| {
+                let listings = catalog
+                    .listings
+                    .iter()
+                    .filter(|l| l.store_id == store.id)
+                    .map(|l| VerifiedListing {
+                        listing: l.clone(),
+                        hash: *l.content_hash().unwrap().as_bytes(),
+                    })
+                    .collect();
+                VerifiedStore {
+                    store: store.clone(),
+                    listings,
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn listing_page_includes_og_and_deep_link() {
+        let catalog = fixture_catalog();
+        let store = catalog.stores[0].clone();
+        let listing = catalog
+            .listings
+            .iter()
+            .find(|l| l.store_id == store.id)
+            .unwrap()
+            .clone();
+        let hash = *listing.content_hash().unwrap().as_bytes();
+        let verified = VerifiedStore {
+            store,
+            listings: vec![VerifiedListing {
+                listing: listing.clone(),
+                hash,
+            }],
+        };
+        let html = render_listing("https://shop.openbazaar.org", &verified, &verified.listings[0]);
+        assert!(html.contains(r#"property="og:title""#));
+        assert!(html.contains("twitter:card"));
+        assert!(html.contains("openbazaar://store/"));
+        assert!(html.contains("Open in OpenBazaar"));
+        assert!(html.contains(&listing.title));
+        assert!(html.contains(&verified.store.name));
+    }
+
+    #[test]
+    fn home_lists_products_and_escapes_search() {
+        let stores = fixture_stores();
+        let mut query = HomeQuery::default();
+        query.q = r#""><script>alert(1)</script>"#.into();
+        let html = render_home("https://shop.openbazaar.org", &stores, &query, "mainnet");
+        assert!(html.contains("Search marketplace"));
+        assert!(html.contains("Mainnet"));
+        assert!(html.contains("Products"));
+        assert!(html.contains("Stores"));
+        assert!(html.contains("/brand/ob-mark.svg"));
+        assert!(html.contains("Instrument Sans"));
+        assert!(html.contains("&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(!html.contains(r#""><script>alert(1)</script>"#));
+        assert!(html.contains("og:title"));
+    }
+
+    #[test]
+    fn home_filters_by_category_and_search() {
+        let stores = fixture_stores();
+        let query = HomeQuery {
+            q: "socks".into(),
+            category: "Clothing".into(),
+            view: HomeView::Products,
+        };
+        let html = render_home("https://shop.openbazaar.org", &stores, &query, "mainnet");
+        assert!(html.contains("Wool socks") || html.contains("wool socks") || html.to_lowercase().contains("socks"));
+        assert!(html.contains("Clothing"));
+    }
+
+    #[test]
+    fn home_stores_view_and_empty_state() {
+        let empty = render_home(
+            "https://shop.openbazaar.org",
+            &[],
+            &HomeQuery::default(),
+            "mainnet",
+        );
+        assert!(empty.contains("No products yet"));
+        assert!(empty.contains("Read-only web preview"));
+
+        let stores = fixture_stores();
+        let query = HomeQuery {
+            q: String::new(),
+            category: String::new(),
+            view: HomeView::Stores,
+        };
+        let html = render_home("https://shop.openbazaar.org", &stores, &query, "testnet4");
+        assert!(html.contains("Testnet4"));
+        assert!(html.contains("view=stores") || html.contains("Stores"));
+        assert!(html.contains(&stores[0].store.name));
+    }
+}

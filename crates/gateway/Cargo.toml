@@ -1,0 +1,27 @@
+[package]
+name = "ob-gateway"
+description = "Clearnet read-only storefront web gateway for OpenBazaar"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "ob_gateway"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ob-gateway"
+path = "src/main.rs"
+
+[dependencies]
+openbazaar-protocol = { path = "../protocol" }
+bitcoin = "0.32.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", default-features = false, features = ["macros", "rt-multi-thread", "time", "net", "io-util", "sync"] }
+ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }
+
+[dev-dependencies]
+tempfile = "3"

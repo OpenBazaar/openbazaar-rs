@@ -4694,6 +4694,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ob-gateway"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "bitcoin",
+ "openbazaar-protocol",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "ureq",
+]
+
+[[package]]
 name = "ob-mobile-tor"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -4755,6 +4769,7 @@ dependencies = [
  "tracing",
  "ureq",
  "url",
+ "webpki-roots 1.0.11",
  "x25519-dalek 2.0.1",
  "zeroize",
 ]
@@ -8862,6 +8877,8 @@ dependencies = [
  "once_cell",
  "rustls",
  "rustls-pki-types",
+ "serde",
+ "serde_json",
  "socks",
  "url",
  "webpki-roots 0.26.11",

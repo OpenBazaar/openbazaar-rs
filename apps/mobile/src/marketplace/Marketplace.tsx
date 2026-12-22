@@ -28,6 +28,7 @@ import { PageHeading } from "./PageHeading";
 import { BuildMismatchWarning, useBuildInfo } from "./BuildInfo";
 import { HomeNodePanel } from "./HomeNodePanel";
 import { HomeNodeBadge, ModeratorDeskLink, OpenSignIn } from "./HomeNodeGate";
+import { BitcoinSettings } from "./BitcoinSettings";
 import { LightningSettings } from "./LightningSettings";
 import { ZcashSettings } from "./ZcashSettings";
 import { MoneroSettings } from "./MoneroSettings";
@@ -38,6 +39,7 @@ import { useDesktopUpdater } from "./useDesktopUpdater";
 import { fetchNetwork } from "../nodeWallet";
 import { LightningOrderPayment } from "./LightningPayment";
 import { priceDrops, rememberPrices, savedHashesAfterRefresh, sameWatches, signedPrice, type WatchedListing } from "../priceNotices";
+import { applyResolvedTheme, persistThemePreference, readThemePreference, resolveTheme, syncDesktopWindowTheme, type ResolvedTheme, type ThemePreference } from "../theme";
 import { fetchProfile, formatPrice, setRole } from "../seller";
 import { readSalesSeen, salesBadge, salesSeenSnapshot, writeSalesSeen, type SaleSight, type SalesSeen } from "../salesBadge";
 import { Onboarding } from "./Onboarding";
@@ -69,6 +71,8 @@ import { StoreDirectory } from "./StoreDirectory";
 import { StoreDirectoryCard } from "./StoreDirectoryCard";
 import { DEFAULT_OPTIONS, directoryCategories, filterAndSortStores, filtersActive, type DirectoryRail, type DirectorySort } from "../storeDirectory";
 import { combineSalesBadge, useOrderMessageAlerts } from "./useOrderMessageAlerts";
+import { deepLinkToHash, parseStoreDeepLink } from "../deepLink";
+import { ChatRail, type ChatOpenRequest, type ChatPeerOption } from "./ChatRail";
 
 type IconName = "settings" | "wallet" | "sun" | "moon" | "compass" | "heart" | "bag" | "arrow" | "search" | "chevron" | "check" | "shield" | "globe" | "close" | "menu" | "book" | "cup" | "home" | "music" | "shirt" | "tool" | "paper" | "grid" | "pin" | "bolt" | "external" | "ticket" | "store";
 export function Icon({ name, size = 20, ...props }: { name: IconName; size?: number; className?: string }) {
@@ -120,12 +124,22 @@ function readWatched(): WatchedListing[] {
 function readCurrency(): CurrencyCode { try { const c = localStorage.getItem("ob-shop-currency"); return ["USD", "EUR", "GBP", "JPY"].includes(c ?? "") ? c as CurrencyCode : "USD"; } catch { return "USD"; } }
 function readSidebarWidth() { try { const n = Number(localStorage.getItem("ob-sidebar-width")); return n >= 224 && n <= 360 ? n : 244; } catch { return 244; } }
 function readCollapsed() { try { return localStorage.getItem("ob-sidebar-collapsed") === "true"; } catch { return false; } }
+function shortChatPeer(hexKey: string) {
+  const trimmed = hexKey.trim();
+  if (trimmed.length >= 8) return `${trimmed.slice(0, 4)}…${trimmed.slice(-4)}`;
+  return trimmed || "Peer";
+}
 function fiat(sats: number, rates: RateTable, currency: CurrencyCode) { const r = rates[currency]; return r ? new Intl.NumberFormat("en-US", { style: "currency", currency }).format(sats / 1e8 * r) : null; }
 function btc(sats: number) { return `${(sats / 1e8).toFixed(8).replace(/0+$/, "").replace(/\.$/, "")} BTC`; }
 export function Money({ sats, rates, currency, large = false }: { sats: number; rates: RateTable; currency: CurrencyCode; large?: boolean }) { const estimate = fiat(sats, rates, currency); return <div className={`ob-money ${large ? "ob-money-large" : ""}`}><span>{sats.toLocaleString("en-US")} <small>sats</small></span>{estimate && <span className="ob-estimate" title={`Estimated value in ${currency}`}>≈ {estimate}</span>}</div>; }
-function Brand({ theme }: { theme: "light" | "dark" }) { return <span className="ob-brand"><span className="ob-brand-icon"><img src={theme === "light" ? "brand/ob-market-logo-light.png" : "brand/ob-market-logo-256.png"} alt="" width={42} height={42}/></span><span>OpenBazaar<span className="ob-brand-dot">.</span></span></span>; }
+function Brand({ theme }: { theme: ResolvedTheme }) { return <span className="ob-brand"><span className="ob-brand-icon"><img src={theme === "light" ? "brand/ob-market-logo-light.png" : "brand/ob-market-logo-256.png"} alt="" width={42} height={42}/></span><span>OpenBazaar<span className="ob-brand-dot">.</span></span></span>; }
+function editableTarget(target: EventTarget | null) {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+}
 
-export type Section = "discover" | "saved" | "orders" | "bag" | "addresses" | "safety" | "wallet" | "store-labels" | "home-node" | "browsers" | "lightning" | "zcash" | "monero" | "tor" | "updates" | "follows" | "classifieds" | "stores" | StoreSection;
+export type Section = "discover" | "saved" | "orders" | "bag" | "addresses" | "safety" | "wallet" | "store-labels" | "home-node" | "browsers" | "bitcoin" | "lightning" | "zcash" | "monero" | "tor" | "updates" | "follows" | "classifieds" | "stores" | StoreSection;
 type StoreSection = "storefront" | "listings" | "coupons" | "sales" | "store";
 const STORE_SECTIONS: readonly Section[] = ["storefront", "listings", "coupons", "sales", "store"];
 type ToastNotice = string | { message: string; action?: { label: string; onClick: () => void } };
@@ -184,6 +198,21 @@ function GuestStoreDirectory({ catalog, onOpen }: { catalog: ShopCatalog | null;
   </section>;
 }
 
+function listingMatchesRef(listing: ListingHeader, ref: string): boolean {
+  const needle = ref.trim().toLowerCase();
+  if (!needle) return false;
+  if (listing.hash.toLowerCase() === needle) return true;
+  if (listing.listingId && listing.listingId.toLowerCase() === needle) return true;
+  if (listing.listingId && needle.endsWith(`-${listing.listingId.toLowerCase()}`)) return true;
+  const slug = listing.title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 64);
+  if (listing.listingId && `${slug}-${listing.listingId.toLowerCase()}` === needle) return true;
+  return slug === needle;
+}
+
 export default function Marketplace() {
   const [catalog, setCatalog] = useState<ShopCatalog | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -211,8 +240,27 @@ export default function Marketplace() {
   const [cart, setCart] = useState<CartLine[]>(() => { try { const a = JSON.parse(localStorage.getItem("ob-shop-cart") ?? "[]"); return Array.isArray(a) ? a.filter(l => typeof l.hash === "string" && Number.isInteger(l.quantity) && l.quantity > 0 && l.quantity <= 99) : []; } catch { return []; } });
   const [menu, setMenu] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [theme, setTheme] = useState<"light" | "dark">(() => { try { const t = localStorage.getItem("ob-theme"); if (t === "light" || t === "dark") return t; } catch {} return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"; });
-  useEffect(() => { document.documentElement.dataset.obTheme = theme; try { localStorage.setItem("ob-theme", theme); } catch {} }, [theme]);
+  const [themePreference, setThemePreference] = useState<ThemePreference>(readThemePreference);
+  const [theme, setTheme] = useState<ResolvedTheme>(() => resolveTheme(readThemePreference()));
+  useEffect(() => {
+    const resolved = resolveTheme(themePreference);
+    setTheme(resolved);
+    applyResolvedTheme(resolved);
+    persistThemePreference(themePreference);
+    syncDesktopWindowTheme(themePreference);
+  }, [themePreference]);
+  useEffect(() => {
+    if (themePreference !== "auto") return;
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = () => {
+      const resolved = resolveTheme("auto");
+      setTheme(resolved);
+      applyResolvedTheme(resolved);
+      syncDesktopWindowTheme("auto");
+    };
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, [themePreference]);
   const [toast, setToast] = useState<ToastNotice>("");
   const toastMessage = typeof toast === "string" ? toast : toast.message;
   const toastAction = typeof toast === "string" ? undefined : toast.action;
@@ -297,6 +345,20 @@ export default function Marketplace() {
   const [labelers, setLabelerState] = useState<LabelerState | null>(null);
   const [sidebarWidth, setSidebarWidth] = useState(readSidebarWidth);
   const [collapsed, setCollapsed] = useState(readCollapsed);
+  const [chatOpenRequest, setChatOpenRequest] = useState<ChatOpenRequest | null>(null);
+  const [chatRailOpen, setChatRailOpen] = useState(() => {
+    try { return localStorage.getItem("ob-chat-rail-collapsed") === "false"; } catch { return false; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem("ob-chat-rail-collapsed", chatRailOpen ? "false" : "true"); } catch {}
+  }, [chatRailOpen]);
+  const openChat = useCallback((request: ChatOpenRequest) => { setChatOpenRequest(request); setChatRailOpen(true); }, []);
+  const chatPeers = useMemo<ChatPeerOption[]>(() => {
+    if (!catalog) return [];
+    return catalog.stores
+      .filter(store => store.key !== storeKey)
+      .map(store => ({ peer: store.key, name: store.name || shortChatPeer(store.key), avatar: store.avatar ?? null }));
+  }, [catalog, storeKey]);
   const [mobile, setMobile] = useState(() => window.innerWidth < 960);
   const [resizing, setResizing] = useState(false);
   const sidebarRef = useRef<HTMLElement>(null);
@@ -412,6 +474,66 @@ export default function Marketplace() {
     }
   }
   useEffect(() => { void load(); document.title = "OpenBazaar"; }, []);
+  // Resolve `#/store/.../listing/...` (and deep links) into a listing detail page.
+  const listingRefTried = useRef<string | null>(null);
+  useEffect(() => {
+    if (page.name !== "store" || !page.listingRef) {
+      listingRefTried.current = null;
+      return;
+    }
+    const storeId = page.storeId;
+    const listingRef = page.listingRef;
+    const key = `${storeId}:${listingRef}`;
+    const fromOpened = openedShop?.id === storeId ? openedShop.listings : [];
+    const fromCatalog = catalog?.listings.filter(l => l.storeId === storeId) ?? [];
+    const pool = fromOpened.length ? fromOpened : fromCatalog;
+    const match = pool.find(listing => listingMatchesRef(listing, listingRef));
+    if (match) {
+      listingRefTried.current = key;
+      open(match, storeId);
+      return;
+    }
+    if (listingRefTried.current === key) return;
+    if (direct || publicMode || !catalog) return;
+    listingRefTried.current = key;
+    void openStore(storeId, listingRef);
+  }, [page, catalog, openedShop, direct, publicMode]);
+  // openbazaar://store/... deep links from the OS, Tauri, or a pasted URL.
+  useEffect(() => {
+    const consume = (raw: string | null | undefined) => {
+      if (!raw) return;
+      applyDeepLink(raw);
+    };
+    try {
+      const params = new URLSearchParams(window.location.search);
+      consume(params.get("ob"));
+      consume(params.get("deeplink"));
+    } catch { /* ignore */ }
+    const onMessage = (event: MessageEvent) => {
+      if (typeof event.data === "string" && /^openbazaar:/i.test(event.data)) consume(event.data);
+      if (event.data && typeof event.data === "object" && typeof (event.data as { deepLink?: string }).deepLink === "string") {
+        consume((event.data as { deepLink: string }).deepLink);
+      }
+    };
+    const onCustom = (event: Event) => {
+      const detail = (event as CustomEvent<string>).detail;
+      if (typeof detail === "string") consume(detail);
+    };
+    window.addEventListener("message", onMessage);
+    window.addEventListener("ob-deep-link", onCustom as EventListener);
+    const w = window as Window & { __obDeepLink?: (url: string) => void; __obPendingDeepLink?: string };
+    w.__obDeepLink = (url: string) => consume(url);
+    if (w.__obPendingDeepLink) {
+      const pending = w.__obPendingDeepLink;
+      delete w.__obPendingDeepLink;
+      consume(pending);
+    }
+    return () => {
+      window.removeEventListener("message", onMessage);
+      window.removeEventListener("ob-deep-link", onCustom as EventListener);
+      delete w.__obDeepLink;
+    };
+  }, []);
   // Live catalog: poll a cheap revision fingerprint so mesh-discovered listings
   // appear without a manual refresh (and without re-downloading /catalog every tick).
   useEffect(() => {
@@ -541,7 +663,19 @@ export default function Marketplace() {
     document.addEventListener("keydown", trap);
     return () => { document.removeEventListener("keydown", trap); previous?.focus(); };
   }, [menu, mobile]);
-  useEffect(() => { const onKey = (e: KeyboardEvent) => { if ((e.metaKey || e.ctrlKey) && e.key === "k") { e.preventDefault(); if (searchRef.current) searchRef.current.focus(); else { focusSearch.current = true; navigate("discover"); } } if (e.key === "Escape") { if (settingsOpen) { setSettingsOpen(false); settingsToggleRef.current?.focus(); } else setMenu(false); } }; document.addEventListener("keydown", onKey); return () => document.removeEventListener("keydown", onKey); }, [settingsOpen]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const focusSearchBar = () => {
+        if (searchRef.current) searchRef.current.focus();
+        else { focusSearch.current = true; jumpToSearch(); }
+      };
+      if ((e.metaKey || e.ctrlKey) && e.key === "k") { e.preventDefault(); focusSearchBar(); return; }
+      if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey && !editableTarget(e.target)) { e.preventDefault(); focusSearchBar(); return; }
+      if (e.key === "Escape") { if (settingsOpen) { setSettingsOpen(false); settingsToggleRef.current?.focus(); } else setMenu(false); }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [settingsOpen]);
   const allowed = useMemo(() => catalog ? visibleListings(catalog.listings, catalog.store.contentRating, safety, labels) : [], [catalog, safety, labels]);
   const categories = useMemo(() => publicMode ? [...CATEGORY_NAMES] : CATEGORY_NAMES.filter(name => new Set(allowed.map(topCategory)).has(name)), [allowed, publicMode]);
   const savedCount = useMemo(() => allowed.filter(l => saved.includes(l.hash)).length, [allowed, saved]);
@@ -585,6 +719,25 @@ export default function Marketplace() {
     setPage({ name: "browse" });
     shopHistory.section({ section: next, category: nextCategory, page: { name: "browse" } });
   }
+  /** Jump to Marketplace results without clearing the query (unlike `navigate`). */
+  function jumpToSearch(nextQuery?: string) {
+    if (nextQuery !== undefined) setQuery(nextQuery);
+    setSettingsOpen(false);
+    setMenu(false);
+    setNewListing(0);
+    setFilters(emptyFilters());
+    setSellerScope("all");
+    setCategory(null);
+    setSection("discover");
+    setPage({ name: "browse" });
+    content.current?.scrollTo({ top: 0, behavior: "instant" });
+    shopHistory.section({ section: "discover", category: null, page: { name: "browse" } });
+  }
+  function onMarketplaceSearch(value: string) {
+    setQuery(value);
+    if (section !== "discover" || page.name !== "browse") jumpToSearch(value);
+    else setPage({ name: "browse" });
+  }
   function toggleSaved(listing: ListingHeader) {
     const exists = saved.includes(listing.hash);
     setSaved(a => exists ? a.filter(x => x !== listing.hash) : [...a, listing.hash]);
@@ -619,8 +772,8 @@ export default function Marketplace() {
   }, [catalog, section, query, storeKey]);
   const admittedNamed = useMemo(() => namedStores.filter(store => admittedIds.has(store.key)), [namedStores, admittedIds]);
   const otherNamed = useMemo(() => namedStores.filter(store => !admittedIds.has(store.key)), [namedStores, admittedIds]);
-  async function openStore(storeId: string) {
-    shopHistory.page({ section, category, page: { name: "store", storeId } });
+  async function openStore(storeId: string, listingRef?: string) {
+    shopHistory.page({ section, category, page: { name: "store", storeId, listingRef } });
     if (direct || publicMode) return;
     try {
       // A store the node dropped (unfollowed, or no longer admitted) is not in its shop, so it is not asked for.
@@ -632,8 +785,22 @@ export default function Marketplace() {
       }
       const shop = await fetchStore(storeId);
       setOpenedShop({ id: storeId, listings: shop.listings });
+      if (listingRef) {
+        const match = shop.listings.find(listing => listingMatchesRef(listing, listingRef));
+        if (match) open(match, storeId);
+      }
       // Avoid a second full /catalog round-trip when we already have a fresh snapshot.
     } catch (error) { setToast(error instanceof Error ? error.message : "This store could not be opened."); }
+  }
+  function applyDeepLink(url: string) {
+    const link = parseStoreDeepLink(url);
+    if (!link) return false;
+    const hash = deepLinkToHash(link);
+    if (typeof window !== "undefined" && window.location.hash !== hash) {
+      window.location.hash = hash;
+    }
+    void openStore(link.storeId, link.kind === "listing" ? link.listing : undefined);
+    return true;
   }
   async function startSelling() { try { profile.update(await setRole("seller")); navigate("store"); } catch (e) { setToast(e instanceof Error ? e.message : "Your node could not open a store."); } }
   // A store save must not call load(): that flips `loading` and the content pane scrolls to the top.
@@ -652,27 +819,26 @@ export default function Marketplace() {
     catch (e) { setLoadError(e instanceof Error ? e.message : "Your node could not be reached."); }
   }
   const followable = (storeId: string) => !!profile.data && storeId !== profile.data.storeKey;
-  const activeTitle = section === "storefront" ? "Your storefront" : section === "listings" ? "Your listings" : section === "coupons" ? "Coupons" : section === "sales" ? "Sales" : section === "store" ? "Store settings" : section === "follows" ? "Followed stores" : section === "classifieds" ? "Classifieds" : section === "stores" ? "Stores" : section === "saved" ? "Saved goods" : section === "orders" ? "Your orders" : section === "bag" ? "Your bag" : section === "addresses" ? "Your addresses" : section === "wallet" ? "Wallet" : section === "safety" ? "Content filters" : section === "store-labels" ? "Store labels" : section === "home-node" ? "Home node" : section === "browsers" ? "Browsers" : section === "lightning" ? "Lightning" : section === "zcash" ? "Zcash" : section === "monero" ? "Monero" : section === "tor" ? "Tor" : section === "updates" ? "App updates" : "Products";
+  const activeTitle = section === "storefront" ? "Your storefront" : section === "listings" ? "Your listings" : section === "coupons" ? "Coupons" : section === "sales" ? "Sales" : section === "store" ? "Store settings" : section === "follows" ? "Followed stores" : section === "classifieds" ? "Classifieds" : section === "stores" ? "Stores" : section === "saved" ? "Saved goods" : section === "orders" ? "Your orders" : section === "bag" ? "Your bag" : section === "addresses" ? "Your addresses" : section === "wallet" ? "Wallet" : section === "safety" ? "Content filters" : section === "store-labels" ? "Store labels" : section === "home-node" ? "Home node" : section === "browsers" ? "Browsers" : section === "bitcoin" ? "Bitcoin" : section === "lightning" ? "Lightning" : section === "zcash" ? "Zcash" : section === "monero" ? "Monero" : section === "tor" ? "Tor" : section === "updates" ? "App updates" : "Products";
   const navSection: Section = page.name === "receipt" || page.name === "order" ? "orders" : page.name === "sale" ? "sales" : section;
-  const inSettings = ["safety", "addresses", "store-labels", "home-node", "browsers", "lightning", "zcash", "monero", "tor", "updates", "follows"].includes(section);
+  const inSettings = ["safety", "addresses", "store-labels", "home-node", "browsers", "bitcoin", "lightning", "zcash", "monero", "tor", "updates", "follows"].includes(section);
   const inStore = STORE_SECTIONS.includes(navSection);
   const merchantWorkspace = inStore && (page.name === "browse" || page.name === "sale");
-  const browsing = page.name === "browse" && (section === "discover" || (section === "saved" && saved.length > 0));
   const verdictOf = (listing: ListingHeader) => catalog ? safetyVerdict(listing, catalog.store.contentRating, safety, labels) : { action: "show" as const };
   const detailVerdict = page.name === "detail" ? verdictOf(page.listing) : null;
 
   const money = { rates, currency };
   const utilityView = !guest && (page.name === "order" || (section === "orders" && page.name === "browse"))
-    ? <Orders {...money} selectedOrderId={page.name === "order" ? page.orderId : null} unreadByOrder={messageAlerts.unreadOrdersById} onSelectOrder={openOrder} onBack={() => shopHistory.backToParent()} onBrowse={() => navigate("discover")}/>
+    ? <Orders {...money} selectedOrderId={page.name === "order" ? page.orderId : null} unreadByOrder={messageAlerts.unreadOrdersById} onSelectOrder={openOrder} onBack={() => shopHistory.backToParent()} onBrowse={() => navigate("discover")} onOpenChat={id => openChat({ kind: "order", orderId: id })}/>
     : !guest && (page.name === "sale" || (section === "sales" && page.name === "browse"))
       ? storeView()
-      : page.name !== "browse" ? null : section === "saved" && saved.length === 0 ? <section><PageHeading title="Saved goods"/><Empty illustration="saved" icon="heart" title="No saved products" text="Save products using the heart button."><button className="ob-primary" onClick={() => navigate("discover")}>Browse products <Icon name="arrow" size={17}/></button></Empty></section> : section === "safety" ? <SafetySettingsPanel settings={safety} onChange={setSafety} labelSources={nodeAvailable ? <LabelersPanel state={labelers} onState={setLabelerState}/> : undefined}/> : guest && section === "orders" ? <TorOrders knownStores={knownVendorStores} catalogLoading={loading} pendingRestore={pendingReceiptRestore} onConsumePendingRestore={handleConsumePendingRestore} onBrowse={() => navigate("discover")}/> : guest && section === "classifieds" ? <Classifieds guest/> : guest && section === "stores" ? <GuestStoreDirectory catalog={catalog} onOpen={id => void openStore(id)}/> : guest ? storeView() : section === "wallet" ? <WalletPage {...money} onOrders={() => navigate("orders")} onSales={seller ? () => navigate("sales") : undefined} onManage={rail => navigate(rail)} onTor={() => navigate("tor")}/> : section === "lightning" ? <LightningSettings/> : section === "zcash" ? <ZcashSettings/> : section === "monero" ? <MoneroSettings/> : section === "tor" ? <TorSettings/> : section === "updates" ? <UpdateSettings updater={updater}/> : section === "home-node" ? <div className="ob-settings-page"><header className="ob-settings-heading"><h1>Home node</h1><p>Run your store on an always-on computer and manage it from anywhere over Tor.</p></header><HomeNodePanel/></div> : section === "browsers" ? <BrowsersSettings/> : section === "addresses" ? <Addresses/> : section === "follows" ? <Follows onChanged={message => { setToast(message); void load(); }} onOpen={id => void openStore(id)}/> : section === "classifieds" ? <Classifieds/> : section === "stores" ? <StoreDirectory onOpen={id => void openStore(id)} onFollowChanged={message => void followChanged(message)}/> : storeView();
+      : page.name !== "browse" ? null : section === "saved" && saved.length === 0 ? <section><PageHeading title="Saved goods"/><Empty illustration="saved" icon="heart" title="No saved products" text="Save products using the heart button."><button className="ob-primary" onClick={() => navigate("discover")}>Browse products <Icon name="arrow" size={17}/></button></Empty></section> : section === "safety" ? <SafetySettingsPanel settings={safety} onChange={setSafety} labelSources={nodeAvailable ? <LabelersPanel state={labelers} onState={setLabelerState}/> : undefined}/> : guest && section === "orders" ? <TorOrders knownStores={knownVendorStores} catalogLoading={loading} pendingRestore={pendingReceiptRestore} onConsumePendingRestore={handleConsumePendingRestore} onBrowse={() => navigate("discover")}/> : guest && section === "classifieds" ? <Classifieds guest/> : guest && section === "stores" ? <GuestStoreDirectory catalog={catalog} onOpen={id => void openStore(id)}/> : guest ? storeView() : section === "wallet" ? <WalletPage {...money} onOrders={() => navigate("orders")} onSales={seller ? () => navigate("sales") : undefined} onManage={rail => navigate(rail)} onTor={() => navigate("tor")}/> : section === "bitcoin" ? <BitcoinSettings/> : section === "lightning" ? <LightningSettings/> : section === "zcash" ? <ZcashSettings/> : section === "monero" ? <MoneroSettings/> : section === "tor" ? <TorSettings/> : section === "updates" ? <UpdateSettings updater={updater}/> : section === "home-node" ? <div className="ob-settings-page"><header className="ob-settings-heading"><h1>Home node</h1><p>Run your store on an always-on computer and manage it from anywhere over Tor.</p></header><HomeNodePanel/></div> : section === "browsers" ? <BrowsersSettings/> : section === "addresses" ? <Addresses/> : section === "follows" ? <Follows onChanged={message => { setToast(message); void load(); }} onOpen={id => void openStore(id)}/> : section === "classifieds" ? <Classifieds/> : section === "stores" ? <StoreDirectory onOpen={id => void openStore(id)} onFollowChanged={message => void followChanged(message)}/> : storeView();
   function storeView() {
     if (guest && inStore) return <SellGate/>;
     const own = profile.data;
     if (!inStore) return null;
     if (!own) return <p role="status">{profile.error || "Loading your store…"}</p>;
-    if (section === "sales" || page.name === "sale") return <Sales sales={sales} {...money} selectedSaleId={page.name === "sale" ? page.saleId : null} unreadBySale={messageAlerts.unreadSalesById} onSelectSale={openSale} onBack={() => shopHistory.backToParent()} onSeen={rememberSales}/>;
+    if (section === "sales" || page.name === "sale") return <Sales sales={sales} {...money} selectedSaleId={page.name === "sale" ? page.saleId : null} unreadBySale={messageAlerts.unreadSalesById} onSelectSale={openSale} onBack={() => shopHistory.backToParent()} onSeen={rememberSales} onOpenChat={id => openChat({ kind: "sale", saleId: id })}/>;
     if (section === "listings") return <StoreListings key={newListing} profile={own} {...money} startNew={newListing > 0} onChanged={storeChanged} onOpenSettings={() => navigate("store")}/>;
     if (section === "coupons") return <Coupons onChanged={storeChanged}/>;
     if (section === "storefront" && own.setUp) return <OwnStore profile={own} listings={catalog?.listings ?? []} {...money} onOpen={open} onEdit={() => navigate("store")} onAddListing={() => { navigate("listings"); setNewListing(n => n + 1); }}/>;
@@ -763,11 +929,31 @@ export default function Marketplace() {
             </>
           )}
         </div>
+        <div className="ob-search ob-topbar-search">
+          <Icon name="search" size={18}/>
+          <input
+            ref={searchRef}
+            aria-label="Search stores and listings"
+            placeholder="Search marketplace"
+            value={query}
+            onChange={e => onMarketplaceSearch(e.target.value)}
+            onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); jumpToSearch(); searchRef.current?.blur(); } }}
+          />
+          {query ? <button type="button" className="ob-icon-button" aria-label="Clear search" onClick={() => setQuery("")}><Icon name="close" size={16}/></button> : <kbd>/</kbd>}
+        </div>
         <div className="ob-topbar-right">
           {openSignIn && <button className="ob-secondary" type="button" onClick={openSignIn}>Sign in</button>}
           {publicMode ? <div className="ob-network-pill" role="status"><span className="ob-status-dot" aria-hidden="true"/><span>Public</span></div> : direct ? null : nodeAvailable ? <NetworkBadge/> : null}
           <button type="button" className={`ob-topbar-bag${navSection === "bag" ? " is-active" : ""}`} aria-label="Your bag" title="Your bag" aria-current={navSection === "bag" ? "page" : undefined} onClick={() => navigate("bag")}><Icon name="bag" size={17}/>{cartCount > 0 && <span className="ob-topbar-bag-count">{cartCount}</span>}</button>
-          <button className="ob-theme-toggle" role="switch" aria-checked={theme === "dark"} aria-label="Dark mode" title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"} onClick={() => setTheme(t => t === "dark" ? "light" : "dark")}><Icon name={theme === "dark" ? "moon" : "sun"} size={17}/><span className="ob-theme-track"><span/></span></button>
+          {nodeAvailable && <button type="button" className={`ob-topbar-chat${chatRailOpen ? " is-open" : ""}`} aria-label={chatRailOpen ? "Hide chat" : "Open chat"} aria-expanded={chatRailOpen} title={chatRailOpen ? "Hide chat" : "Open chat"} onClick={() => setChatRailOpen(o => !o)}><Icon name="paper" size={17}/>{(messageAlerts.unreadOrders + messageAlerts.unreadSales) > 0 && <span className="ob-topbar-chat-count">{messageAlerts.unreadOrders + messageAlerts.unreadSales}</span>}</button>}
+          <label className="ob-theme-picker">
+            <span className="ob-sr-only">Appearance</span>
+            <select aria-label="Appearance" value={themePreference} onChange={e => setThemePreference(e.target.value as ThemePreference)} title="Appearance">
+              <option value="auto">Automatic</option>
+              <option value="light">Light</option>
+              <option value="dark">Dark</option>
+            </select>
+          </label>
         </div>
       </header>
       <HomeNodeBadge/>
@@ -777,8 +963,7 @@ export default function Marketplace() {
       {section !== "updates" && <UpdateBanner updater={updater}/>}
       <main className="ob-content" id="ob-content" ref={content}>
         <div className="ob-content-inner">
-          {browsing && <div className="ob-discovery-bar"><div className="ob-search"><Icon name="search" size={18}/><input ref={searchRef} aria-label="Search stores and listings" placeholder="Search marketplace" value={query} onChange={e => { setQuery(e.target.value); setPage({ name: "browse" }); }}/>{query ? <button className="ob-icon-button" aria-label="Clear search" onClick={() => setQuery("")}><Icon name="close" size={16}/></button> : <kbd>⌘ K</kbd>}</div></div>}
-          {utilityView ?? (loading ? <div className="ob-loading" role="status"><span className="ob-spinner"/><h1>{offline || !hasNodeHost() ? "Opening store" : "Loading products"}</h1><p>{offline || !hasNodeHost() ? "Reading public listings…" : "Connecting to your marketplace…"}</p></div> : loadError || !catalog ? <Empty icon="globe" title={offline ? "No node on this device" : "Unable to connect"} text={loadError || "Your node could not be reached."}>{offline && <OpenStoreForm value={storeDraft} busy={loading} onChange={setStoreDraft} onOpen={(url) => void load(url)}/>}<button className="ob-primary" onClick={() => void load()}>Try again <Icon name="arrow" size={16}/></button></Empty> : page.name === "store" ? <CatalogStore storeId={page.storeId} followable={followable(page.storeId)} onFollowChanged={message => void followChanged(message)} store={catalog.stores.find(store => store.key === page.storeId) ?? null} listings={openedShop?.id === page.storeId ? openedShop.listings : allowed.filter(listing => listing.storeId === page.storeId)} {...money} revealed={revealed} onReveal={hash => setRevealed(list => [...list, hash])} verdictOf={verdictOf} onOpen={listing => open(listing, page.storeId)} onStore={openStore} backLabel={section === "stores" ? "Back to stores" : undefined} onBack={() => shopHistory.back()}/> : page.name === "detail" && detailVerdict && detailVerdict.action !== "show" && !revealed.includes(page.listing.hash) ? <SafetyInterstitial reason={detailVerdict.reason} onShow={() => setRevealed(r => [...r, page.listing.hash])} onBack={() => shopHistory.back()} backLabel={page.fromStore ? "Back to store" : "Back to products"}/> : page.name === "detail" ? <><ProductDetail key={page.listing.hash} guest={!!direct || publicMode} own={!!profile.data && page.listing.storeId === profile.data.storeKey} follow={followable(page.listing.storeId) && <FollowButton storeId={page.listing.storeId} onChanged={message => void followChanged(message)}/>} onEdit={() => navigate("listings")} listing={page.listing} alternatives={page.listing.product ? allowed.filter(l => l.product === page.listing.product && l.hash !== page.listing.hash) : []} onAlternative={open} {...money} saved={saved.includes(page.listing.hash)} onSave={() => toggleSaved(page.listing)} onBack={() => shopHistory.back()} backLabel={page.fromStore ? "Back to store" : "Back to products"} onStore={() => openStore(page.listing.storeId)} onAdd={pick => addToBag(page.listing, pick)} onBuy={pick => shopHistory.page({ section, category, page: { name: "checkout", lines: [{ hash: page.listing.hash, variant: pick.variant, quantity: pick.quantity }], returnTo: page.listing, ...(page.fromStore ? { fromStore: page.fromStore } : {}) } })}/><HideActions listing={page.listing} settings={safety} onChange={next => { setSafety(next); shopHistory.backToBrowse(); setToast("Hidden on this device. Undo in Content filters."); }}/></> : page.name === "checkout" && (direct || publicMode) ? (() => { const checkoutListing = page.returnTo ?? (page.lines.length === 1 ? catalog.listings.find(l => l.hash === page.lines[0].hash) : undefined); const checkoutVendorUrl = direct || (checkoutListing ? storeAddresses.get(checkoutListing.storeId) : undefined); return <DirectPay listing={checkoutListing} vendorUrl={checkoutVendorUrl} settlement="direct" onBack={() => shopHistory.back()} backLabel={page.returnTo ? "Back to product" : "Back to bag"}/>; })() : page.name === "checkout" ? <MarketplaceCheckout lines={page.lines} catalog={catalog} {...money} backLabel={page.returnTo ? "Back to product" : "Back to bag"} onBack={() => shopHistory.back()} onDone={receipt => { const bought = new Set(receipt.orders.flatMap(o => o.lines.map(l => l.listingHash))); setCart(c => c.filter(l => !bought.has(l.hash))); shopHistory.replace({ section, category, page: { name: "receipt", receipt } }); }}/> : page.name === "receipt" ? <CheckoutConfirmation receipt={page.receipt} {...money} onBrowse={() => navigate("discover")}/> : section === "bag" ? <Bag catalog={catalog} lines={cart} {...money} onChange={(key, quantity) => setCart(c => quantity === 0 ? c.filter(l => lineKey(l) !== key) : c.map(l => lineKey(l) === key ? { ...l, quantity } : l))} onCheckout={() => shopHistory.page({ section, category, page: { name: "checkout", lines: cart } })} onBrowse={() => navigate("discover")} onRetry={() => void load()}/> : section === "store-labels" ? <div className="ob-settings-page"><header className="ob-settings-heading"><h1>Store labels</h1><p>Set the content ratings buyers see for your store and listings.</p></header><VendorLabelPicker catalog={catalog} onCatalog={setCatalog}/></div> : <>
+          {utilityView ?? (loading ? <div className="ob-loading" role="status"><span className="ob-spinner"/><h1>{offline || !hasNodeHost() ? "Opening store" : "Loading products"}</h1><p>{offline || !hasNodeHost() ? "Reading public listings…" : "Connecting to your marketplace…"}</p></div> : loadError || !catalog ? <Empty icon="globe" title={offline ? "No node on this device" : "Unable to connect"} text={loadError || "Your node could not be reached."}>{offline && <OpenStoreForm value={storeDraft} busy={loading} onChange={setStoreDraft} onOpen={(url) => void load(url)}/>}<button className="ob-primary" onClick={() => void load()}>Try again <Icon name="arrow" size={16}/></button></Empty> : page.name === "store" ? <CatalogStore storeId={page.storeId} followable={followable(page.storeId)} onFollowChanged={message => void followChanged(message)} onMessage={nodeAvailable && followable(page.storeId) ? () => openChat({ kind: "dm", peer: page.storeId, name: catalog.stores.find(store => store.key === page.storeId)?.name }) : undefined} store={catalog.stores.find(store => store.key === page.storeId) ?? null} listings={openedShop?.id === page.storeId ? openedShop.listings : allowed.filter(listing => listing.storeId === page.storeId)} {...money} revealed={revealed} onReveal={hash => setRevealed(list => [...list, hash])} verdictOf={verdictOf} onOpen={listing => open(listing, page.storeId)} onStore={openStore} backLabel={section === "stores" ? "Back to stores" : undefined} onBack={() => shopHistory.back()}/> : page.name === "detail" && detailVerdict && detailVerdict.action !== "show" && !revealed.includes(page.listing.hash) ? <SafetyInterstitial reason={detailVerdict.reason} onShow={() => setRevealed(r => [...r, page.listing.hash])} onBack={() => shopHistory.back()} backLabel={page.fromStore ? "Back to store" : "Back to products"}/> : page.name === "detail" ? <><ProductDetail key={page.listing.hash} guest={!!direct || publicMode} own={!!profile.data && page.listing.storeId === profile.data.storeKey} follow={followable(page.listing.storeId) && <FollowButton storeId={page.listing.storeId} onChanged={message => void followChanged(message)}/>} onMessage={nodeAvailable && followable(page.listing.storeId) ? () => openChat({ kind: "dm", peer: page.listing.storeId, name: page.listing.seller }) : undefined} onEdit={() => navigate("listings")} listing={page.listing} alternatives={page.listing.product ? allowed.filter(l => l.product === page.listing.product && l.hash !== page.listing.hash) : []} onAlternative={open} {...money} saved={saved.includes(page.listing.hash)} onSave={() => toggleSaved(page.listing)} onBack={() => shopHistory.back()} backLabel={page.fromStore ? "Back to store" : "Back to products"} onStore={() => openStore(page.listing.storeId)} onAdd={pick => addToBag(page.listing, pick)} onBuy={pick => shopHistory.page({ section, category, page: { name: "checkout", lines: [{ hash: page.listing.hash, variant: pick.variant, quantity: pick.quantity }], returnTo: page.listing, ...(page.fromStore ? { fromStore: page.fromStore } : {}) } })}/><HideActions listing={page.listing} settings={safety} onChange={next => { setSafety(next); shopHistory.backToBrowse(); setToast("Hidden on this device. Undo in Content filters."); }}/></> : page.name === "checkout" && (direct || publicMode) ? (() => { const checkoutListing = page.returnTo ?? (page.lines.length === 1 ? catalog.listings.find(l => l.hash === page.lines[0].hash) : undefined); const checkoutVendorUrl = direct || (checkoutListing ? storeAddresses.get(checkoutListing.storeId) : undefined); return <DirectPay listing={checkoutListing} vendorUrl={checkoutVendorUrl} settlement="direct" onBack={() => shopHistory.back()} backLabel={page.returnTo ? "Back to product" : "Back to bag"}/>; })() : page.name === "checkout" ? <MarketplaceCheckout lines={page.lines} catalog={catalog} {...money} backLabel={page.returnTo ? "Back to product" : "Back to bag"} onBack={() => shopHistory.back()} onDone={receipt => { const bought = new Set(receipt.orders.flatMap(o => o.lines.map(l => l.listingHash))); setCart(c => c.filter(l => !bought.has(l.hash))); shopHistory.replace({ section, category, page: { name: "receipt", receipt } }); }}/> : page.name === "receipt" ? <CheckoutConfirmation receipt={page.receipt} {...money} onBrowse={() => navigate("discover")}/> : section === "bag" ? <Bag catalog={catalog} lines={cart} {...money} onChange={(key, quantity) => setCart(c => quantity === 0 ? c.filter(l => lineKey(l) !== key) : c.map(l => lineKey(l) === key ? { ...l, quantity } : l))} onCheckout={() => shopHistory.page({ section, category, page: { name: "checkout", lines: cart } })} onBrowse={() => navigate("discover")} onRetry={() => void load()}/> : section === "store-labels" ? <div className="ob-settings-page"><header className="ob-settings-heading"><h1>Store labels</h1><p>Set the content ratings buyers see for your store and listings.</p></header><VendorLabelPicker catalog={catalog} onCatalog={setCatalog}/></div> : <>
             <section className="ob-catalog" aria-labelledby="ob-catalog-title"><div className="ob-section-heading"><div><h1 id="ob-catalog-title">{section === "saved" ? "Saved goods" : query ? `Results for “${query}”` : category ? category : "All products"}<span aria-label={`${visible.length} products`}>{visible.length}</span></h1></div><div className="ob-sort-row">{section === "discover" && hasMixedSellers && <div className="ob-seller-scope" role="group" aria-label="Filter by seller type"><button type="button" aria-pressed={sellerScope === "all"} onClick={() => setSellerScope("all")}>All</button><button type="button" aria-pressed={sellerScope === "live"} onClick={() => setSellerScope("live")}>Live sellers <span>{liveCount}</span></button></div>}<label className="ob-sort">Sort by <select aria-label="Sort goods" value={sort} onChange={e => setSort(e.target.value)}><option value="name">Name</option><option value="newest">Newest first</option><option value="price-asc">Price: low to high</option><option value="price-desc">Price: high to low</option></select></label><label className="ob-sort">Per page <select aria-label="Products per page" value={pageSize} onChange={e => setPageSize(Number(e.target.value))}><option value={24}>24</option><option value={48}>48</option></select></label></div></div>
               <div className="ob-filter-row" role="group" aria-label="Filter by category"><button className={`ob-filter ${!category ? "is-active" : ""}`} aria-pressed={!category} onClick={() => setCategory(null)}><Icon name="grid" size={15}/>All goods</button>{categories.map(c => <button key={c} className={`ob-filter ${category === c ? "is-active" : ""}`} aria-pressed={category === c} onClick={() => setCategory(c)}><Icon name={categoryIcons.get(c) ?? "grid"} size={15}/>{c}</button>)}</div>
               <details className="ob-advanced-filters"><summary>Filters <span>{filterCount ? `${filterCount} active` : "Seller, price & more"}</span><Icon name="chevron" size={13}/></summary><div className="ob-advanced-filter-grid"><label className="ob-field">Seller<select aria-label="Filter by seller" value={filters.seller} onChange={e => setFilters(f => ({ ...f, seller: e.target.value }))}><option value="">All sellers</option>{[...new Set(catalog.listings.map(l => l.seller))].map(s => <option key={s}>{s}</option>)}</select></label><label className="ob-field">Type of good<select aria-label="Filter by type" value={filters.kind} onChange={e => setFilters(f => ({ ...f, kind: e.target.value }))}><option value="">All goods</option><option value="physical">Physical goods</option><option value="digital">Digital goods</option></select></label><label className="ob-field">Ships from<select aria-label="Filter by origin" value={filters.shipFrom} onChange={e => setFilters(f => ({ ...f, shipFrom: e.target.value }))}><option value="">Anywhere</option>{[...new Set(catalog.listings.map(l => l.shipFrom))].map(s => <option key={s}>{s}</option>)}</select></label>{conditionChoices(allowed).length > 0 && <label className="ob-field">Condition<select aria-label="Filter by condition" value={filters.condition} onChange={e => setFilters(f => ({ ...f, condition: e.target.value }))}><option value="">Any condition</option>{conditionChoices(allowed).map(condition => <option key={condition} value={condition}>{CONDITION_LABELS[condition]}</option>)}</select></label>}<label className="ob-field">Min. price in sats<input type="number" min="0" inputMode="numeric" value={filters.min} placeholder="No minimum" onChange={e => setFilters(f => ({ ...f, min: e.target.value }))}/></label><label className="ob-field">Max. price in sats<input type="number" min="0" inputMode="numeric" value={filters.max} placeholder="No maximum" onChange={e => setFilters(f => ({ ...f, max: e.target.value }))}/></label>{specificChoices(allowed).map(group => <label key={group.key} className="ob-field">{group.label}<select aria-label={`Filter by ${group.label}`} value={Object.hasOwn(filters.specifics, group.key) ? filters.specifics[group.key] : ""} onChange={e => setFilters(f => ({ ...f, specifics: setSpecificChoice(f.specifics, group.key, e.target.value) }))}><option value="">{`Any ${group.label.toLowerCase()}`}</option>{group.values.map(value => <option key={value.signed} value={value.signed}>{value.label}</option>)}</select></label>)}<button className="ob-text-link" onClick={() => setFilters(emptyFilters())}>Reset filters</button></div></details>
@@ -796,6 +981,21 @@ export default function Marketplace() {
       </main>
     </div>
     {toastMessage && <div className="ob-toast" role="status"><Icon name="check" size={17}/><span>{toastMessage}</span>{toastAction && <button type="button" className="ob-toast-action" onClick={toastAction.onClick}>{toastAction.label}</button>}</div>}
+    {nodeAvailable && <ChatRail
+      enabled={nodeAvailable}
+      mobile={mobile}
+      open={chatRailOpen}
+      onOpenChange={setChatRailOpen}
+      storeKey={storeKey || undefined}
+      ownStoreKey={storeKey || undefined}
+      peers={chatPeers}
+      openRequest={chatOpenRequest}
+      onOpenRequestConsumed={() => setChatOpenRequest(null)}
+      unreadOrdersById={messageAlerts.unreadOrdersById}
+      unreadSalesById={messageAlerts.unreadSalesById}
+      onMarkOrderSeen={id => messageAlerts.markOrderSeen("orders", id)}
+      onMarkSaleSeen={id => messageAlerts.markOrderSeen("sales", id)}
+    />}
     <PairingDialog/>
   </div>}</NodePaymentsProvider>;
 }
@@ -807,19 +1007,20 @@ export function ProductImage({ listing, image = listing.images[0], ...props }: {
   const [open, setOpen] = useState(false);
   useEffect(() => { setGallery(Boolean(frame.current?.closest(".ob-gallery"))); }, [image]);
   const src = photo(listing);
-  const placeholder = <Icon name={categoryIcons.get(topCategory(listing)) ?? "bag"} size={55}/>;
+  const category = topCategory(listing);
+  const placeholder = <><span className="ob-product-placeholder-mark" aria-hidden="true"><Icon name={categoryIcons.get(category) ?? "bag"} size={28}/></span><span>{category || "No photo"}</span></>;
   return <div ref={frame} className={`ob-product-image ${src || image ? "" : "ob-product-placeholder"} ${props.className ?? ""}`}>{image ? <MediaImage hash={image} alt={listing.title} fallback={placeholder}/> : src ? <img src={src} alt={listing.title} loading="lazy"/> : placeholder}{gallery && image ? <button type="button" className="ob-photo-zoom" aria-label="View photo larger" onClick={() => setOpen(true)}>View larger</button> : null}{open && image ? <PhotoZoom hash={image} title={listing.title} onClose={() => setOpen(false)}/> : null}</div>;
 }
 export function ProductCard({ listing, rates, currency, saved, onSave, onOpen, onStore }: { listing: ListingHeader; rates: RateTable; currency: CurrencyCode; saved: boolean; onSave?: () => void; onOpen: () => void; onStore?: () => void }) {
   const seller = <><span className="ob-seller-avatar" aria-hidden="true">{listing.seller.charAt(0)}</span>{listing.seller}</>;
   return <article className="ob-product-card"><div className="ob-card-image-wrap"><button className="ob-product-open" onClick={onOpen} aria-label={`View ${listing.title}`}><ProductImage listing={listing}/></button>{onSave && <button className={`ob-save ${saved ? "is-saved" : ""}`} aria-label={`${saved ? "Unsave" : "Save"} ${listing.title}`} aria-pressed={saved} onClick={onSave}><Icon name="heart" size={17}/></button>}{listing.kind === "digital" && <span className="ob-digital-badge"><Icon name="bolt" size={12}/>Digital</span>}{isDemoListing(listing) && <span className="ob-sample-badge">Demo</span>}</div><div className="ob-card-category">{categoryLabel(listing)}<span>{listing.shipFrom}</span></div><button className="ob-product-title" onClick={onOpen}>{listing.title}</button>{listing.price && <span className="ob-seller-price">{formatPrice(listing.price.amount, listing.price.currency)}</span>}<Money sats={listing.priceSats} rates={rates} currency={currency}/>{onStore ? <button type="button" className="ob-card-seller" onClick={onStore} aria-label={`Open store ${listing.seller}`}>{seller}</button> : <div className="ob-card-seller">{seller}</div>}</article>;
 }
-function ProductDetail({ listing, guest = false, own, follow, onEdit, rates, currency, saved, onSave, onBack, backLabel = "Back to products", onStore, onBuy, onAdd, alternatives, onAlternative }: { guest?: boolean; own: boolean; follow: ReactNode; onEdit: () => void; alternatives: ListingHeader[]; onAlternative: (listing: ListingHeader) => void; listing: ListingHeader; rates: RateTable; currency: CurrencyCode; saved: boolean; onSave: () => void; onBack: () => void; backLabel?: string; onStore?: () => void; onBuy: (pick: BuyChoice) => void; onAdd: (pick: BuyChoice) => void }) {
+function ProductDetail({ listing, guest = false, own, follow, onMessage, onEdit, rates, currency, saved, onSave, onBack, backLabel = "Back to products", onStore, onBuy, onAdd, alternatives, onAlternative }: { guest?: boolean; own: boolean; follow: ReactNode; onMessage?: () => void; onEdit: () => void; alternatives: ListingHeader[]; onAlternative: (listing: ListingHeader) => void; listing: ListingHeader; rates: RateTable; currency: CurrencyCode; saved: boolean; onSave: () => void; onBack: () => void; backLabel?: string; onStore?: () => void; onBuy: (pick: BuyChoice) => void; onAdd: (pick: BuyChoice) => void }) {
   const [alternate, setAlternate] = useState(false);
   const buy = useBuyChoice(listing);
   const [shown, setShown] = useState(listing.images[0]);
   const demo = isDemoListing(listing);
-  return <section className="ob-detail"><button className="ob-back" onClick={onBack}><Icon name="arrow" size={16}/>{backLabel}</button><div className="ob-detail-grid"><div className="ob-gallery">{listing.images.length ? <><ProductImage listing={listing} image={shown}/>{listing.images.length > 1 && <div className="ob-thumbnails">{listing.images.map((hash, i) => <button key={hash} aria-label={`Show photo ${i + 1}`} aria-pressed={shown === hash} onClick={() => setShown(hash)}><MediaImage hash={hash} alt={`Photo ${i + 1}`}/></button>)}</div>}</> : alternate ? <div className="ob-product-image"><img src="goods/paperback-open.jpg" alt="Paperback opened to its pages"/></div> : <ProductImage listing={listing}/ >}{listing.title === "Paperback novel" && <div className="ob-thumbnails"><button aria-label="Show book cover" aria-pressed={!alternate} onClick={() => setAlternate(false)}><img src="goods/paperback.jpg" alt="Book cover"/></button><button aria-label="Show inside pages" aria-pressed={alternate} onClick={() => setAlternate(true)}><img src="goods/paperback-open.jpg" alt="Inside pages"/></button></div>}</div><div className="ob-detail-copy"><span className="ob-eyebrow">{categoryLabel(listing)} · {listing.kind === "digital" ? "Digital" : "Physical item"}</span><h1>{listing.title}</h1><div className="ob-detail-seller-row">{onStore ? <button type="button" className="ob-detail-seller" onClick={onStore} aria-label={`Open store ${listing.seller}`}><span className="ob-seller-avatar" aria-hidden="true">{listing.seller.charAt(0)}</span><span>Sold by <strong>{listing.seller}</strong></span></button> : <div className="ob-detail-seller"><span className="ob-seller-avatar">{listing.seller.charAt(0)}</span><span>Sold by <strong>{listing.seller}</strong></span></div>}{demo && <span className="ob-demo-pill">Demo</span>}{follow}</div>{demo && <p className="ob-demo-note" role="note">Built-in testnet demo store — sample listing for browsing and testing, not a live merchant.</p>}{listing.commerce ? <ListingBuyTerms listing={listing} buy={buy} rates={rates}/> : <><Money sats={listing.priceSats} rates={rates} currency={currency} large/><p className="ob-btc-price">{btc(listing.priceSats)}{listing.price && ` · Seller's price ${formatPrice(listing.price.amount, listing.price.currency)}${listing.price.shipping ? ` + ${formatPrice(listing.price.shipping, listing.price.currency)} shipping` : ""}, paid in sats at the rate when you order`}</p></>}<p className="ob-description">{listing.description || "No description provided."}</p><div className="ob-product-facts"><span><Icon name={listing.kind === "digital" ? "bolt" : "pin"} size={18}/>{listing.kind === "digital" ? "Delivered digitally" : `Ships from ${listing.shipFrom}`}</span>{!listing.commerce && <span><span className={`ob-status-dot ${listing.stock <= 0 ? "is-offline" : ""}`}/>{listing.stock > 0 ? `${listing.stock} available` : "Currently out of stock"}</span>}</div><ListingBuyFacts listing={listing}/>{own ? <div className="ob-detail-actions"><p className="ob-page-intro">This is your listing.</p><button className="ob-secondary" onClick={onEdit}>Edit in your listings <Icon name="arrow" size={18}/></button></div> : <div className="ob-detail-actions">{(!listing.commerce || !listing.price) && <QuantityStepper quantity={buy.quantity} max={buy.max} onQuantity={buy.setQuantity}/>}<button className="ob-primary" disabled={!buy.canBuy} onClick={() => onAdd(buy.choice)}>Add to bag <Icon name="bag" size={18}/></button><button className="ob-secondary" disabled={!buy.canBuy} onClick={() => onBuy(buy.choice)}>Buy now <Icon name="arrow" size={18}/></button><button className={`ob-secondary ob-save-detail ${saved ? "is-saved" : ""}`} aria-pressed={saved} onClick={onSave}><Icon name="heart" size={18}/>{saved ? "Saved" : "Save for later"}</button>{guest ? <p className="ob-shipping-note">{PAYMENT_NOTE}</p> : <OfferSheet listing={listing} choice={buy.choice}/>}</div>}<ListingRails listing={listing}/><ListingReviews listing={listing} own={own}/>{alternatives.length > 0 && <div className="ob-other-sellers"><h2>Other sellers</h2>{alternatives.map(other => <button key={other.hash} onClick={() => onAlternative(other)}><span><strong>{other.seller}</strong><small>Ships from {other.shipFrom}</small></span><Money sats={other.priceSats} rates={rates} currency={currency}/><Icon name="arrow" size={16}/></button>)}</div>}</div></div></section>;}
+  return <section className="ob-detail"><button className="ob-back" onClick={onBack}><Icon name="arrow" size={16}/>{backLabel}</button><div className="ob-detail-grid"><div className="ob-gallery">{listing.images.length ? <><ProductImage listing={listing} image={shown}/>{listing.images.length > 1 && <div className="ob-thumbnails">{listing.images.map((hash, i) => <button key={hash} aria-label={`Show photo ${i + 1}`} aria-pressed={shown === hash} onClick={() => setShown(hash)}><MediaImage hash={hash} alt={`Photo ${i + 1}`}/></button>)}</div>}</> : alternate ? <div className="ob-product-image"><img src="goods/paperback-open.jpg" alt="Paperback opened to its pages"/></div> : <ProductImage listing={listing}/ >}{listing.title === "Paperback novel" && <div className="ob-thumbnails"><button aria-label="Show book cover" aria-pressed={!alternate} onClick={() => setAlternate(false)}><img src="goods/paperback.jpg" alt="Book cover"/></button><button aria-label="Show inside pages" aria-pressed={alternate} onClick={() => setAlternate(true)}><img src="goods/paperback-open.jpg" alt="Inside pages"/></button></div>}</div><div className="ob-detail-copy"><span className="ob-eyebrow">{categoryLabel(listing)} · {listing.kind === "digital" ? "Digital" : "Physical item"}</span><h1>{listing.title}</h1><div className="ob-detail-seller-row">{onStore ? <button type="button" className="ob-detail-seller" onClick={onStore} aria-label={`Open store ${listing.seller}`}><span className="ob-seller-avatar" aria-hidden="true">{listing.seller.charAt(0)}</span><span>Sold by <strong>{listing.seller}</strong></span></button> : <div className="ob-detail-seller"><span className="ob-seller-avatar">{listing.seller.charAt(0)}</span><span>Sold by <strong>{listing.seller}</strong></span></div>}{demo && <span className="ob-demo-pill">Demo</span>}{follow}{onMessage && <button type="button" className="ob-secondary ob-message-store" onClick={onMessage}><Icon name="paper" size={16}/>Message store</button>}</div>{demo && <p className="ob-demo-note" role="note">Built-in testnet demo store — sample listing for browsing and testing, not a live merchant.</p>}{listing.commerce ? <ListingBuyTerms listing={listing} buy={buy} rates={rates}/> : <><Money sats={listing.priceSats} rates={rates} currency={currency} large/><p className="ob-btc-price">{btc(listing.priceSats)}{listing.price && ` · Seller's price ${formatPrice(listing.price.amount, listing.price.currency)}${listing.price.shipping ? ` + ${formatPrice(listing.price.shipping, listing.price.currency)} shipping` : ""}, paid in sats at the rate when you order`}</p></>}<p className="ob-description">{listing.description || "No description provided."}</p><div className="ob-product-facts"><span><Icon name={listing.kind === "digital" ? "bolt" : "pin"} size={18}/>{listing.kind === "digital" ? "Delivered digitally" : `Ships from ${listing.shipFrom}`}</span>{!listing.commerce && <span><span className={`ob-status-dot ${listing.stock <= 0 ? "is-offline" : ""}`}/>{listing.stock > 0 ? `${listing.stock} available` : "Currently out of stock"}</span>}</div><ListingBuyFacts listing={listing}/>{own ? <div className="ob-detail-actions"><p className="ob-page-intro">This is your listing.</p><button className="ob-secondary" onClick={onEdit}>Edit in your listings <Icon name="arrow" size={18}/></button></div> : <div className="ob-detail-actions">{(!listing.commerce || !listing.price) && <QuantityStepper quantity={buy.quantity} max={buy.max} onQuantity={buy.setQuantity}/>}<button className="ob-primary" disabled={!buy.canBuy} onClick={() => onAdd(buy.choice)}>Add to bag <Icon name="bag" size={18}/></button><button className="ob-secondary" disabled={!buy.canBuy} onClick={() => onBuy(buy.choice)}>Buy now <Icon name="arrow" size={18}/></button><button className={`ob-secondary ob-save-detail ${saved ? "is-saved" : ""}`} aria-pressed={saved} onClick={onSave}><Icon name="heart" size={18}/>{saved ? "Saved" : "Save for later"}</button>{guest ? <p className="ob-shipping-note">{PAYMENT_NOTE}</p> : <OfferSheet listing={listing} choice={buy.choice}/>}</div>}<ListingRails listing={listing}/><ListingReviews listing={listing} own={own}/>{alternatives.length > 0 && <div className="ob-other-sellers"><h2>Other sellers</h2>{alternatives.map(other => <button key={other.hash} onClick={() => onAlternative(other)}><span><strong>{other.seller}</strong><small>Ships from {other.shipFrom}</small></span><Money sats={other.priceSats} rates={rates} currency={currency}/><Icon name="arrow" size={16}/></button>)}</div>}</div></div></section>;}
 export function Payment({ receipt, hideStatus = false }: { receipt: BuyerOrder | import("../catalog").SellerOrder; hideStatus?: boolean }) {
   const id = "id" in receipt ? receipt.id : receipt.orderId;
   if (receipt.payment?.ln) return <LightningOrderPayment key={id} id={id} initial={receipt} invoice={receipt.payment.ln} hideStatus={hideStatus}/>;

@@ -107,7 +107,7 @@ function FulfillForm({ sale, onDone, drafts }: { sale: Sale; onDone: (sale: Sale
   </form>;
 }
 
-function SaleDetail({ sale, rates, currency, onChange, drafts }: { sale: Sale; rates: RateTable; currency: CurrencyCode; onChange: (sale: Sale) => void; drafts: Drafts }) {
+function SaleDetail({ sale, rates, currency, onChange, drafts, onOpenChat }: { sale: Sale; rates: RateTable; currency: CurrencyCode; onChange: (sale: Sale) => void; drafts: Drafts; onOpenChat?: () => void }) {
   const physical = sale.lines.some(line => line.kind === "physical");
   const paid = sale.status === "Paid";
   const received = sale.zcash ? `${sale.zcash.receivedZec} / ${sale.zcash.amountZec} ZEC` : `${sale.receivedSats.toLocaleString("en-US")} / ${sale.totalSats.toLocaleString("en-US")} sats`;
@@ -146,6 +146,7 @@ function SaleDetail({ sale, rates, currency, onChange, drafts }: { sale: Sale; r
           {sale.fulfillment && <section className="ob-order-delivery"><h3>Delivery record</h3>{physical ? <TrackingTimeline tracking={sale.tracking} carrier={sale.fulfillment.carrier} trackingNumber={sale.fulfillment.tracking}/> : <p>Delivered digitally</p>}{sale.fulfillment.note && <p>{sale.fulfillment.note}</p>}{sale.fulfillment.content && <p className="ob-sale-content">{sale.fulfillment.content}</p>}</section>}
           {sale.zcash?.expired ? <p className="ob-form-error" role="alert">The Zcash quote for this sale ran out before it was paid in full, so the sale stays unpaid. Do not ship it. What arrives at the address is still counted in the payment records.</p> : pending && !sale.fulfillment && <div className="ob-sale-payment-hold"><strong>{sale.status === "Payment seen" ? "Payment detected" : sale.sentTxid ? "Buyer reported payment" : "Payment outstanding"}</strong><p>{paymentSent(sale) ? "Wait for confirmation before fulfilling this order." : "The buyer has not completed payment. No delivery action is needed yet."}</p></div>}
           <ReturnCase viewer="seller" status={sale.status} policy={sale.returnPolicy} returnCase={sale.returnCase} allowShipment={physical} onDecide={async (decision, text) => { onChange(await decideReturn(sale.id, decision, text)); }}/>
+          {onOpenChat && <div className="ob-chat-inline-actions"><button type="button" className="ob-secondary ob-message-store" onClick={onOpenChat}>Open in Chat</button></div>}
           <MessageThread messages={sale.messages} viewer="seller" otherLabel="Buyer" onSend={async text => { onChange(await sendSaleMessage(sale.id, text)); }}/>
           <details className="ob-order-record">
             <summary>Payment & transaction records</summary>
@@ -178,9 +179,10 @@ type SalesProps = {
   unreadBySale?: Record<string, number>;
   onSelectSale: (id: string) => void;
   onBack: () => void;
+  onOpenChat?: (saleId: string) => void;
 };
 
-export function Sales({ sales, rates, currency, onSeen, selectedSaleId = null, unreadBySale = {}, onSelectSale, onBack }: SalesProps) {
+export function Sales({ sales, rates, currency, onSeen, selectedSaleId = null, unreadBySale = {}, onSelectSale, onBack, onOpenChat }: SalesProps) {
   const [view, setView] = useState("orders");
   const list = sales.data ?? [];
   const seen = useRef(onSeen);
@@ -213,6 +215,7 @@ export function Sales({ sales, rates, currency, onSeen, selectedSaleId = null, u
                   rates={rates}
                   currency={currency}
                   drafts={drafts}
+                  onOpenChat={onOpenChat ? () => onOpenChat(sale.id) : undefined}
                   onChange={updated => {
                     sales.update(latest.current.map(item => item.id === updated.id ? updated : item));
                     void sales.refresh();

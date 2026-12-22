@@ -60,7 +60,12 @@ fn fetch_until(data_root: &Path, onions: &[&str], want: u64, low: &Serve, low_lo
             panic!("the low introduction exited\n{}", tail(low_log));
         }
         let mut command = Command::new(env!("CARGO_BIN_EXE_ob-node"));
-        command.arg("fetch-seed").arg("--data-dir").arg(data_root);
+        command
+            .arg("fetch-seed")
+            .arg("--network")
+            .arg("testnet4")
+            .arg("--data-dir")
+            .arg(data_root);
         for onion in onions {
             command.arg("--from").arg(onion);
         }
@@ -130,6 +135,8 @@ impl Serve {
             .args([
                 "serve",
                 "0",
+                "--network",
+                "testnet4",
                 "--vault",
                 "file",
                 "--data-dir",

@@ -14,6 +14,7 @@
 /// instead: its own data folder and webview storage, its node's keys in a file
 /// vault rather than the OS keychain, and no hand-off to an app already open.
 mod build;
+mod deep_link;
 mod node;
 mod tray;
 mod updates;
@@ -32,8 +33,11 @@ struct NodeState(Mutex<Option<node::Sidecar>>);
 pub fn run() {
     let mut builder = tauri::Builder::default();
     if separate_profile().is_none() {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             focus_main_window(app);
+            if let Some(url) = deep_link::from_args(args) {
+                deliver_deep_link(app, &url);
+            }
         }));
     }
     let app = builder
@@ -43,11 +47,16 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             home_node_mode,
             set_home_node_mode,
+            set_theme,
+            desktop_bitcoin,
+            set_desktop_network,
+            set_desktop_esplora,
             update_status,
             check_for_updates,
             install_available_update,
             cancel_update_download,
-            set_automatic_updates
+            set_automatic_updates,
+            open_external_url
         ])
         .menu(build::menu)
         .on_menu_event(|app, event| {
@@ -67,6 +76,13 @@ pub fn run() {
             app.manage(updates::UpdaterState::for_app(app.handle()));
             tray::install(app.handle())?;
             updates::start_schedule(app.handle().clone());
+            if let Some(url) = deep_link::from_args(std::env::args()) {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    deliver_deep_link(&handle, &url);
+                });
+            }
             let handle = app.handle().clone();
             std::thread::spawn(move || start(handle));
             Ok(())
@@ -147,13 +163,39 @@ fn open_main_window(
         .title("OpenBazaar")
         .inner_size(960.0, 720.0)
         .resizable(true)
-        .background_color(tauri::window::Color(0x0b, 0x17, 0x24, 0xff))
+        // Follow the OS until the shop page reports its preference via `set_theme`.
+        .theme(None)
+        .background_color(window_background(None))
         .initialization_script(format!(
             "window.__OB_NODE_ORIGIN__ = {origin:?}; {}",
             build::init_script()
         ))
         .build()
         .map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+fn window_background(theme: Option<tauri::Theme>) -> tauri::window::Color {
+    match theme {
+        Some(tauri::Theme::Light) => tauri::window::Color(0xf8, 0xfa, 0xfc, 0xff),
+        _ => tauri::window::Color(0x0b, 0x17, 0x24, 0xff),
+    }
+}
+
+/// Match the native title bar (and window background) to the shop's appearance.
+/// `theme` is `"light"`, `"dark"`, or omitted/`null` for Automatic (follow the OS).
+#[tauri::command]
+fn set_theme(app: AppHandle, theme: Option<String>) -> Result<(), String> {
+    let resolved = match theme.as_deref() {
+        Some("light") => Some(tauri::Theme::Light),
+        Some("dark") => Some(tauri::Theme::Dark),
+        _ => None,
+    };
+    let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
+        return Ok(());
+    };
+    let _ = window.set_theme(resolved);
+    let _ = window.set_background_color(Some(window_background(resolved)));
     Ok(())
 }
 
@@ -168,20 +210,72 @@ fn home_node_mode(app: AppHandle) -> Result<bool, String> {
 fn set_home_node_mode(app: AppHandle, on: bool) -> Result<bool, String> {
     let dir = app_data_dir(&app)?;
     node::set_home_mode(&dir, on).map_err(|err| format!("Could not save the setting: {err}"))?;
+    restart_node(&app)?;
+    Ok(on)
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopBitcoin {
+    network: String,
+    saved_network: String,
+    env_override: bool,
+    esplora: Option<String>,
+}
+
+fn desktop_bitcoin_state(app: &AppHandle) -> Result<DesktopBitcoin, String> {
+    let dir = app_data_dir(app)?;
+    Ok(DesktopBitcoin {
+        network: node::resolve_network(&dir).to_string(),
+        saved_network: node::saved_network(&dir).to_string(),
+        env_override: node::env_network().is_some(),
+        esplora: node::saved_esplora(&dir),
+    })
+}
+
+/// Network and custom chain servers the desktop node will use on the next launch.
+#[tauri::command]
+fn desktop_bitcoin(app: AppHandle) -> Result<DesktopBitcoin, String> {
+    desktop_bitcoin_state(&app)
+}
+
+/// Save the Bitcoin network and restart the node. Wallets stay in separate data folders.
+#[tauri::command]
+fn set_desktop_network(app: AppHandle, network: String) -> Result<DesktopBitcoin, String> {
+    if node::env_network().is_some() {
+        return Err("OB_NETWORK is set, so it chooses the network until you unset it.".into());
+    }
+    let dir = app_data_dir(&app)?;
+    node::set_network(&dir, network.trim()).map_err(|err| format!("Could not save the network: {err}"))?;
+    restart_node(&app)?;
+    desktop_bitcoin_state(&app)
+}
+
+/// Save custom chain servers and restart the node. An empty value returns to compact filters.
+#[tauri::command]
+fn set_desktop_esplora(app: AppHandle, urls: String) -> Result<DesktopBitcoin, String> {
+    let dir = app_data_dir(&app)?;
+    node::set_esplora(&dir, &urls).map_err(|err| format!("Could not save the chain servers: {err}"))?;
+    restart_node(&app)?;
+    desktop_bitcoin_state(&app)
+}
+
+fn restart_node(app: &AppHandle) -> Result<(), String> {
+    let dir = app_data_dir(app)?;
     let state = app.state::<NodeState>();
     let mut slot = state.0.lock().unwrap();
     let port = slot.as_ref().map(|sidecar| sidecar.port);
-    tray::set_running(&app, false, None);
+    tray::set_running(app, false, None);
     if let Some(mut old) = slot.take() {
         old.stop();
     }
-    let shop = shop_dir(&app).ok_or_else(|| "The shop files are missing from this app.".to_string())?;
-    let on_keychain = || tell_keychain_wait(&app);
+    let shop = shop_dir(app).ok_or_else(|| "The shop files are missing from this app.".to_string())?;
+    let on_keychain = || tell_keychain_wait(app);
     let started = node::Sidecar::start(&dir, port, separate_profile().is_some(), Some(&shop), &on_keychain)?;
     let origin = started.origin.clone();
     *slot = Some(started);
-    tray::set_running(&app, true, Some(&origin));
-    Ok(on)
+    tray::set_running(app, true, Some(&origin));
+    Ok(())
 }
 
 /// The update's state, as the shop page draws it. See `updates`.
@@ -212,7 +306,26 @@ fn set_automatic_updates(app: AppHandle, enabled: bool) -> Result<updates::Updat
     updates::apply_automatic(&app, enabled)
 }
 
-pub(crate) fn app_data_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+/// Open an http(s) URL in the system browser. Required for non-custodial
+/// on-ramps (Coinbase Onramp blocks WebViews). Rejects other schemes.
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    let parsed: tauri::Url = trimmed
+        .parse()
+        .map_err(|_| "That is not a valid link.".to_string())?;
+    match parsed.scheme() {
+        "http" | "https" => {
+            if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                return Err("That link is not safe to open.".into());
+            }
+            node::open_url(trimmed)
+        }
+        _ => Err("Only http(s) links can be opened in the system browser.".into()),
+    }
+}
+
+pub(crate) fn app_data_dir<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<std::path::PathBuf, String> {
     if let Some(dir) = separate_profile() {
         return Ok(dir);
     }
@@ -276,6 +389,15 @@ pub(crate) fn focus_main_window(app: &AppHandle) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+    }
+}
+
+/// Forward an `openbazaar://store/...` link into the shop webview.
+fn deliver_deep_link(app: &AppHandle, url: &str) {
+    focus_main_window(app);
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        let script = deep_link::inject_script(url);
+        let _ = window.eval(&script);
     }
 }
 

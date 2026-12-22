@@ -14,7 +14,7 @@ use openbazaar_protocol::{
     SKEW_BLOCKS,
 };
 
-use crate::seeds::{DOCUMENT_KEY, INTRODUCTIONS};
+use crate::seeds::{introductions_for_key, is_shipped_document_key};
 
 /// One `sign-seed` run.
 #[derive(Clone, Debug, Default)]
@@ -72,11 +72,12 @@ pub struct SignedHeads {
 }
 
 /// Sign the head `plan` describes with the operator secret. Refuses a secret
-/// whose public key is not [`DOCUMENT_KEY`].
+/// whose public key is not a shipped directory operator key (testnet4 or mainnet).
 pub fn sign_head(plan: HeadPlan, secret_bytes: [u8; 32]) -> Result<SignedHeads, String> {
     let secret = SecretKey::from_slice(&secret_bytes).map_err(|_| "the document key is not a secret key".to_string())?;
-    if secret.x_only_public_key(&Secp256k1::new()).0.serialize() != DOCUMENT_KEY {
-        return Err("this key does not match the public key shipped in the binary".into());
+    let key = secret.x_only_public_key(&Secp256k1::new()).0.serialize();
+    if !is_shipped_document_key(&key) {
+        return Err("this key does not match a public key shipped in the binary".into());
     }
     sign_with(&plan, &secret)
 }
@@ -101,7 +102,10 @@ pub(crate) fn sign_with(plan: &HeadPlan, secret: &SecretKey) -> Result<SignedHea
         previous.schedule.successor(&schedule, view).map_err(|refusal| format!("nodes would refuse this head: {}", refusal.reason()))?;
     }
     let introductions = if plan.introductions.is_empty() {
-        INTRODUCTIONS.iter().map(|onion| (*onion).to_string()).collect()
+        introductions_for_key(&key)
+            .iter()
+            .map(|onion| (*onion).to_string())
+            .collect()
     } else {
         plan.introductions.clone()
     };
@@ -193,11 +197,12 @@ pub struct AdmissionIndexPlan {
 }
 
 /// Sign an admission snapshot (`OBAX`) with the operator secret. Refuses a
-/// secret whose public key is not [`DOCUMENT_KEY`].
+/// secret whose public key is not a shipped directory operator key.
 pub fn sign_admission_index(plan: AdmissionIndexPlan, secret_bytes: [u8; 32]) -> Result<Vec<u8>, String> {
     let secret = SecretKey::from_slice(&secret_bytes).map_err(|_| "the document key is not a secret key".to_string())?;
-    if secret.x_only_public_key(&Secp256k1::new()).0.serialize() != DOCUMENT_KEY {
-        return Err("this key does not match the public key shipped in the binary".into());
+    let key = secret.x_only_public_key(&Secp256k1::new()).0.serialize();
+    if !is_shipped_document_key(&key) {
+        return Err("this key does not match a public key shipped in the binary".into());
     }
     sign_admission_index_with(&plan, &secret)
 }

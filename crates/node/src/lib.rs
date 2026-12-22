@@ -29,6 +29,8 @@ mod checkout_terms;
 mod classifieds;
 mod classifieds_http;
 mod coin_locks;
+mod dms;
+mod dms_http;
 mod coin_provenance;
 mod commerce_draft;
 mod commerce_http;
@@ -82,6 +84,9 @@ mod moderator_identity;
 mod moderator_track;
 mod moderators;
 mod network;
+mod nostr;
+mod nostr_http;
+mod nostr_publish;
 mod offers;
 mod onion_mail;
 mod order_mail;
@@ -141,6 +146,8 @@ mod buyer_light_tests;
 mod checkout_tests;
 #[cfg(test)]
 mod classifieds_tests;
+#[cfg(test)]
+mod dms_tests;
 #[cfg(test)]
 mod discovery_phase4_tests;
 #[cfg(test)]
@@ -253,16 +260,18 @@ pub use tor_socks::TorSocks;
 pub fn pull_seed(
     data_dir: &std::path::Path,
     onions: &[String],
+    network: NetworkMode,
 ) -> Result<(u64, Vec<String>), String> {
-    directory::pull_onions(data_dir, onions)
+    directory::pull_onions(data_dir, onions, network)
 }
 
 /// Read `(head_sequence, next_snapshot_sequence, admitted_store_ids)` from the
 /// pulled directory replica in `data_dir`.
 pub fn replica_admission_state(
     data_dir: &std::path::Path,
+    network: NetworkMode,
 ) -> Result<(u64, u64, Vec<[u8; 32]>), String> {
-    directory::replica_admission_state(data_dir)
+    directory::replica_admission_state(data_dir, network)
 }
 
 /// Submit a signed admission snapshot (`OBAX`) to each introduction onion.
@@ -270,8 +279,9 @@ pub fn submit_admission_index(
     data_dir: &std::path::Path,
     onions: &[String],
     bytes: &[u8],
+    network: NetworkMode,
 ) -> Result<Vec<(String, bool)>, String> {
-    directory::submit_admission_index(data_dir, onions, bytes)
+    directory::submit_admission_index(data_dir, onions, bytes, network)
 }
 pub use orders::OrderError;
 pub use pay_order::PayError;
@@ -404,6 +414,8 @@ pub struct Node {
     pub(crate) offers: Mutex<offers::OfferBook>,
     /// Local WTB / WTS board and contact threads.
     pub(crate) classifieds: Mutex<classifieds::ClassifiedBoard>,
+    /// Direct-message threads outside a specific order.
+    pub(crate) dms: Mutex<dms::DmBook>,
     pub(crate) reviews: Mutex<reviews::ReviewPool>,
     /// Order letters and replies on their way to other nodes.
     pub(crate) order_outbox: escrow_outbox::Outbox,
@@ -534,7 +546,7 @@ impl Node {
         let own_store = own.id;
         catalog.stores.retain(|store| store.id != own_store);
         catalog.stores.extend(own.record);
-        let mut seed_replica = directory::Replica::open(&dir)?;
+        let mut seed_replica = directory::Replica::open(&dir, network)?;
         let discovery = discovery::Discovery::open_with_policy(&dir, local.discovery_abuse.clone())?;
         let discovery_root = dir.join("discovery");
         let discovery_curation = discovery_curation::CurationOverlay::open(&discovery_root)?;
@@ -640,6 +652,7 @@ impl Node {
             coupons: Mutex::new(coupons::CouponBook::open(&dir, vault.clone())?),
             offers: Mutex::new(offers::OfferBook::open(&dir, vault.clone())?),
             classifieds: Mutex::new(classifieds::ClassifiedBoard::open(&dir, vault.clone())?),
+            dms: Mutex::new(dms::DmBook::open(&dir, vault.clone())?),
             reviews: Mutex::new(reviews::ReviewPool::open(&dir, vault.clone())?),
             order_outbox: order_mail::open_outbox(&dir, vault.clone(), Arc::clone(&peers))?,
             peers,

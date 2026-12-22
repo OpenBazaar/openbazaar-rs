@@ -43,11 +43,13 @@ pub(crate) struct DirectoryTransport {
     backend: Backend,
     /// How many Arti clients this transport opened (0 for SOCKS5, 1 for Arti).
     arti_opens: AtomicUsize,
+    query_magic: &'static [u8; 4],
+    submit_magic: &'static [u8; 4],
 }
 
 impl DirectoryTransport {
     /// Shared Arti client under `state_dir` (`{data}/tor-client`).
-    pub(crate) fn open_arti(state_dir: &Path) -> Result<Arc<Self>, String> {
+    pub(crate) fn open_arti(state_dir: &Path, mainnet: bool) -> Result<Arc<Self>, String> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("ob-dir-transport")
@@ -65,24 +67,35 @@ impl DirectoryTransport {
                 client,
             },
             arti_opens: AtomicUsize::new(1),
+            query_magic: tormail::query_magic(mainnet),
+            submit_magic: tormail::submit_magic(mainnet),
         }))
     }
 
     /// Outbound directory traffic through an already-running SOCKS5 proxy.
-    pub(crate) fn open_socks5(proxy: impl Into<String>) -> Result<Arc<Self>, String> {
+    pub(crate) fn open_socks5(
+        proxy: impl Into<String>,
+        mainnet: bool,
+    ) -> Result<Arc<Self>, String> {
         let proxy = proxy.into();
         crate::egress::proxy_addr(&proxy)?;
         Ok(Arc::new(Self {
             backend: Backend::Socks5 { proxy },
             arti_opens: AtomicUsize::new(0),
+            query_magic: tormail::query_magic(mainnet),
+            submit_magic: tormail::submit_magic(mainnet),
         }))
     }
 
     /// Prefer SOCKS5 when a proxy is configured; otherwise the shared Arti client.
-    pub(crate) fn open(state_dir: &Path, proxy: Option<&str>) -> Result<Arc<Self>, String> {
+    pub(crate) fn open(
+        state_dir: &Path,
+        proxy: Option<&str>,
+        mainnet: bool,
+    ) -> Result<Arc<Self>, String> {
         match proxy {
-            Some(proxy) => Self::open_socks5(proxy),
-            None => Self::open_arti(state_dir),
+            Some(proxy) => Self::open_socks5(proxy, mainnet),
+            None => Self::open_arti(state_dir, mainnet),
         }
     }
 
@@ -115,14 +128,23 @@ impl DirectoryTransport {
     ) -> Result<Option<Vec<u8>>, String> {
         let onion = tormail::OnionAddress::parse(onion).map_err(|err| err.to_string())?;
         match &self.backend {
-            Backend::Socks5 { proxy } => ask_via_socks5(proxy, &onion, kind, id, body),
+            Backend::Socks5 { proxy } => {
+                ask_via_socks5(proxy, &onion, kind, id, body, self.query_magic)
+            }
             Backend::Arti {
                 _runtime, client, ..
             } => _runtime
                 .block_on(async {
                     tokio::time::timeout(
                         DIRECTORY_TIMEOUT,
-                        tormail::ask_directory_with_body(client, &onion, kind, id, body),
+                        tormail::ask_directory_with_magic(
+                            client,
+                            &onion,
+                            kind,
+                            id,
+                            body,
+                            self.query_magic,
+                        ),
                     )
                     .await
                     .map_err(|_| tormail::Error::Transport("introduction timed out"))?
@@ -134,14 +156,22 @@ impl DirectoryTransport {
     pub(crate) fn submit(&self, onion: &str, kind: u8, body: &[u8]) -> Result<bool, String> {
         let onion = tormail::OnionAddress::parse(onion).map_err(|err| err.to_string())?;
         match &self.backend {
-            Backend::Socks5 { proxy } => submit_via_socks5(proxy, &onion, kind, body),
+            Backend::Socks5 { proxy } => {
+                submit_via_socks5(proxy, &onion, kind, body, self.submit_magic)
+            }
             Backend::Arti {
                 _runtime, client, ..
             } => _runtime
                 .block_on(async {
                     tokio::time::timeout(
                         DIRECTORY_TIMEOUT,
-                        tormail::submit_directory(client, &onion, kind, body),
+                        tormail::submit_directory_with_magic(
+                            client,
+                            &onion,
+                            kind,
+                            body,
+                            self.submit_magic,
+                        ),
                     )
                     .await
                     .map_err(|_| tormail::Error::Transport("introduction timed out"))?
@@ -247,6 +277,7 @@ fn submit_via_socks5(
     onion: &tormail::OnionAddress,
     kind: u8,
     body: &[u8],
+    magic: &[u8; 4],
 ) -> Result<bool, String> {
     if body.len() > tormail::MAX_QUERY_LEN {
         return Err("directory submission too large".into());
@@ -259,9 +290,7 @@ fn submit_via_socks5(
         tormail::ORDER_PORT,
         DIRECTORY_TIMEOUT,
     )?;
-    stream
-        .write_all(tormail::SUBMIT_MAGIC)
-        .map_err(|err| err.to_string())?;
+    stream.write_all(magic).map_err(|err| err.to_string())?;
     stream
         .write_all(&[FRAME_VERSION, kind])
         .map_err(|err| err.to_string())?;
@@ -287,6 +316,7 @@ fn ask_via_socks5(
     kind: u8,
     id: [u8; 32],
     request_body: &[u8],
+    magic: &[u8; 4],
 ) -> Result<Option<Vec<u8>>, String> {
     if !request_body.is_empty() && !tormail::query_kind_has_body(kind) {
         return Err("unexpected directory query body".into());
@@ -300,9 +330,7 @@ fn ask_via_socks5(
         tormail::ORDER_PORT,
         DIRECTORY_TIMEOUT,
     )?;
-    stream
-        .write_all(tormail::QUERY_MAGIC)
-        .map_err(|err| err.to_string())?;
+    stream.write_all(magic).map_err(|err| err.to_string())?;
     stream
         .write_all(&[FRAME_VERSION, kind])
         .map_err(|err| err.to_string())?;
@@ -352,7 +380,7 @@ mod tests {
 
     #[test]
     fn socks5_transport_does_not_open_an_arti_client() {
-        let transport = DirectoryTransport::open_socks5("socks5h://127.0.0.1:9050").unwrap();
+        let transport = DirectoryTransport::open_socks5("socks5h://127.0.0.1:9050", false).unwrap();
         assert_eq!(transport.kind(), TransportKind::Socks5);
         assert_eq!(transport.arti_opens(), 0);
     }
@@ -361,7 +389,7 @@ mod tests {
     fn arti_transport_opens_exactly_one_shared_client() {
         let dir = TempDir::new();
         let state = dir.0.join("tor-client");
-        let transport = DirectoryTransport::open_arti(&state).unwrap();
+        let transport = DirectoryTransport::open_arti(&state, false).unwrap();
         assert_eq!(transport.kind(), TransportKind::Arti);
         assert_eq!(transport.arti_opens(), 1);
         // A second open is a different transport with its own client; reuse is
@@ -374,9 +402,12 @@ mod tests {
     #[test]
     fn open_prefers_socks5_when_proxy_is_set() {
         let dir = TempDir::new();
-        let transport =
-            DirectoryTransport::open(&dir.0.join("tor-client"), Some("socks5h://127.0.0.1:9050"))
-                .unwrap();
+        let transport = DirectoryTransport::open(
+            &dir.0.join("tor-client"),
+            Some("socks5h://127.0.0.1:9050"),
+            false,
+        )
+        .unwrap();
         assert_eq!(transport.kind(), TransportKind::Socks5);
         assert_eq!(transport.arti_opens(), 0);
     }

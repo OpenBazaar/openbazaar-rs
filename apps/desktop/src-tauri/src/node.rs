@@ -11,18 +11,111 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Bitcoin network for these builds, passed to the node as `--network`. The
-/// node keeps each network's keys in `<data dir>/<network>/`.
-pub const NETWORK: &str = "testnet4";
+/// Default network for packaged desktop builds.
+pub const DEFAULT_NETWORK: &str = "mainnet";
+const NETWORK_FILE: &str = "network";
 
-/// Public Zcash testnet indexer from docs/zcash.md. Override with a
-/// `zec-indexer` file in the app data folder (one URL).
+/// Public Zcash testnet indexer from docs/zcash.md. Used on testnet4 unless a
+/// `zec-indexer` file in the app data folder names another URL.
 const DEFAULT_ZEC_INDEXER: &str = "https://testnet.zec.rocks";
 const ZEC_INDEXER_FILE: &str = "zec-indexer";
-/// The node's own list of public Monero stagenet onion daemons. Override with
-/// an `xmr-daemon` file in the app data folder (one line, comma-separated URLs).
+/// The node's own list of public Monero stagenet onion daemons. Testnet4 only;
+/// mainnet has no default. Override with an `xmr-daemon` file in the app data
+/// folder (one line, comma-separated URLs).
 const DEFAULT_XMR_DAEMONS: &str = "default";
 const XMR_DAEMON_FILE: &str = "xmr-daemon";
+/// Optional Esplora URLs, comma-separated, used instead of compact filters.
+const ESPLORA_FILE: &str = "esplora";
+
+/// Resolve Bitcoin network: `OB_NETWORK` env, else `network` file in app data, else mainnet.
+/// Only `mainnet` and `testnet4` are accepted; anything else falls back to mainnet with a log/eprintln.
+pub fn resolve_network(app_data_dir: &Path) -> &'static str {
+    if let Ok(value) = std::env::var("OB_NETWORK") {
+        let value = value.trim();
+        if !value.is_empty() {
+            return accept_network(value, "OB_NETWORK");
+        }
+    }
+    if let Some(value) = setting_line(app_data_dir, NETWORK_FILE) {
+        return accept_network(&value, NETWORK_FILE);
+    }
+    DEFAULT_NETWORK
+}
+
+fn accept_network(value: &str, source: &str) -> &'static str {
+    match value {
+        "mainnet" => "mainnet",
+        "testnet4" => "testnet4",
+        other => {
+            eprintln!("openbazaar: {source} {other:?} is not mainnet or testnet4; using mainnet");
+            DEFAULT_NETWORK
+        }
+    }
+}
+
+/// `OB_NETWORK` when it is set to a non-empty value. The Settings page cannot
+/// override it: the next launch still reads the variable first.
+pub fn env_network() -> Option<&'static str> {
+    std::env::var("OB_NETWORK").ok().and_then(|value| {
+        let value = value.trim();
+        if value.is_empty() {
+            None
+        } else {
+            Some(accept_network(value, "OB_NETWORK"))
+        }
+    })
+}
+
+/// The network saved in the `network` file, or mainnet when the file is absent.
+pub fn saved_network(app_data_dir: &Path) -> &'static str {
+    setting_line(app_data_dir, NETWORK_FILE)
+        .map(|value| accept_network(&value, NETWORK_FILE))
+        .unwrap_or(DEFAULT_NETWORK)
+}
+
+/// Save `mainnet` or `testnet4` for the next launch. Does not change a running node.
+pub fn set_network(app_data_dir: &Path, network: &str) -> io::Result<()> {
+    if network != "mainnet" && network != "testnet4" {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "network must be mainnet or testnet4",
+        ));
+    }
+    fs::write(app_data_dir.join(NETWORK_FILE), format!("{network}\n"))
+}
+
+/// Custom Esplora URLs saved for the next launch, if any.
+pub fn saved_esplora(app_data_dir: &Path) -> Option<String> {
+    setting_line(app_data_dir, ESPLORA_FILE)
+}
+
+/// Save comma-separated Esplora URLs, or clear them so the node uses compact filters.
+pub fn set_esplora(app_data_dir: &Path, urls: &str) -> io::Result<()> {
+    let cleaned: Vec<&str> = urls
+        .split(',')
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .collect();
+    let path = app_data_dir.join(ESPLORA_FILE);
+    if cleaned.is_empty() {
+        return if path.exists() {
+            fs::remove_file(path)
+        } else {
+            Ok(())
+        };
+    }
+    for url in &cleaned {
+        if !(url.starts_with("https://") || url.starts_with("http://"))
+            || url.contains(char::is_whitespace)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "each chain server must be an http or https URL",
+            ));
+        }
+    }
+    fs::write(path, format!("{}\n", cleaned.join(",")))
+}
 
 /// How long the node may go without writing to its log, and without waiting
 /// on the OS keychain, before startup counts as stuck. Longer than Tor's own
@@ -140,7 +233,7 @@ impl Sidecar {
     ) -> Result<Self, String> {
         create_private_dir(app_data_dir)
             .map_err(|err| format!("Could not create {}: {err}", app_data_dir.display()))?;
-        let data_dir = app_data_dir.join(NETWORK);
+        let data_dir = app_data_dir.join(resolve_network(app_data_dir));
         create_private_dir(&data_dir)
             .map_err(|err| format!("Could not create {}: {err}", data_dir.display()))?;
         let log_path = data_dir.join("node.log");
@@ -150,7 +243,12 @@ impl Sidecar {
         // past here belongs in this launch's error message.
         let log_from = fs::metadata(&log_path).map(|meta| meta.len()).unwrap_or(0);
         let port = match port {
-            Some(port) => port,
+            Some(port) => {
+                // Keep the same origin across network switches so the shop
+                // webview does not need a new URL; remember it for cold starts.
+                let _ = fs::write(data_dir.join("node.port"), port.to_string());
+                port
+            }
             None => node_port(&data_dir).map_err(|err| format!("No free loopback port: {err}"))?,
         };
         let binary = sidecar_path().map_err(|err| format!("Could not find ob-node: {err}"))?;
@@ -192,9 +290,35 @@ impl Sidecar {
         Ok(sidecar)
     }
 
+    /// Stop the node: close stdin so it can exit cleanly, wait briefly, then kill.
+    /// Also waits until the loopback port is free so a restart can bind it.
     pub fn stop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        drop(self.child.stdin.take());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
+                _ => {
+                    let _ = self.child.kill();
+                    let _ = self.child.wait();
+                    break;
+                }
+            }
+        }
+        wait_until_port_free(self.port, Duration::from_secs(2));
+    }
+}
+
+/// Poll until nothing is listening on `port`, or until `budget` elapses.
+fn wait_until_port_free(port: u16, budget: Duration) {
+    let deadline = Instant::now() + budget;
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    while Instant::now() < deadline {
+        if TcpStream::connect_timeout(&addr, Duration::from_millis(50)).is_err() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(40));
     }
 }
 
@@ -288,22 +412,24 @@ fn launch_log(log_path: &Path, from: u64) -> Option<String> {
 }
 
 /// Arguments after the binary: `serve`, the loopback port, and the flags this
-/// packaged testnet app always wants. `--tor` runs Tor inside the node on a
-/// free loopback port, so nothing needs to be installed and a Tor already on
-/// 9050 is left alone. `zec-indexer` and `xmr-daemon` files in the app data
-/// folder override the Zcash and Monero defaults. Lightning runs on Mutinynet
-/// signet through the node's default LSP, over the same Tor.
+/// packaged app wants. `--tor` runs Tor inside the node on a free loopback
+/// port, so nothing needs to be installed and a Tor already on 9050 is left
+/// alone. On testnet4, `zec-indexer` and `xmr-daemon` files override the Zcash
+/// and Monero defaults, and Lightning runs on Mutinynet signet through the
+/// node's default LSP. On mainnet those rails stay off unless the matching
+/// settings file is present; Lightning is omitted until the user enables it.
 fn sidecar_args(
     port: u16,
     app_data_dir: &Path,
     file_vault: bool,
     shop: Option<&Path>,
 ) -> Vec<String> {
+    let network = resolve_network(app_data_dir);
     let mut args = vec![
         "serve".into(),
         port.to_string(),
         "--network".into(),
-        NETWORK.into(),
+        network.into(),
         "--data-dir".into(),
         app_data_dir.display().to_string(),
         "--no-pair-codes".into(),
@@ -323,15 +449,27 @@ fn sidecar_args(
         // answers other nodes and a browser gets "not found".
         args.extend(["--web-dir".into(), shop.display().to_string()]);
     }
-    args.extend([
-        "--zec-indexer".into(),
-        setting_line(app_data_dir, ZEC_INDEXER_FILE).unwrap_or_else(|| DEFAULT_ZEC_INDEXER.into()),
-    ]);
-    args.extend([
-        "--xmr-daemon".into(),
-        setting_line(app_data_dir, XMR_DAEMON_FILE).unwrap_or_else(|| DEFAULT_XMR_DAEMONS.into()),
-        "--lightning".into(),
-    ]);
+    if network == "testnet4" {
+        args.extend([
+            "--zec-indexer".into(),
+            setting_line(app_data_dir, ZEC_INDEXER_FILE).unwrap_or_else(|| DEFAULT_ZEC_INDEXER.into()),
+        ]);
+        args.extend([
+            "--xmr-daemon".into(),
+            setting_line(app_data_dir, XMR_DAEMON_FILE).unwrap_or_else(|| DEFAULT_XMR_DAEMONS.into()),
+            "--lightning".into(),
+        ]);
+    } else {
+        if let Some(url) = setting_line(app_data_dir, ZEC_INDEXER_FILE) {
+            args.extend(["--zec-indexer".into(), url]);
+        }
+        if let Some(daemons) = setting_line(app_data_dir, XMR_DAEMON_FILE) {
+            args.extend(["--xmr-daemon".into(), daemons]);
+        }
+    }
+    if let Some(esplora) = setting_line(app_data_dir, ESPLORA_FILE) {
+        args.extend(["--esplora".into(), esplora]);
+    }
     args
 }
 
@@ -574,6 +712,9 @@ pub(crate) fn tor_proxy_from_log(log: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    static OB_NETWORK_LOCK: Mutex<()> = Mutex::new(());
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("ob-desktop-{name}-{}", std::process::id()));
@@ -644,14 +785,16 @@ mod tests {
 
     #[test]
     fn the_bundled_shop_is_also_the_store_onions_public_page() {
-        let dir = temp_dir("sidecar-web-dir");
-        let shop = dir.join("shop");
-        let args = sidecar_args(18787, &dir, false, Some(&shop));
-        let shop = shop.display().to_string();
-        assert!(has_flag(&args, "--local-shop", &shop), "{args:?}");
-        assert!(has_flag(&args, "--web-dir", &shop), "{args:?}");
-        let without = sidecar_args(18787, &dir, false, None);
-        assert!(!without.iter().any(|arg| arg == "--web-dir"), "{without:?}");
+        with_ob_network(None, || {
+            let dir = temp_dir("sidecar-web-dir");
+            let shop = dir.join("shop");
+            let args = sidecar_args(18787, &dir, false, Some(&shop));
+            let shop = shop.display().to_string();
+            assert!(has_flag(&args, "--local-shop", &shop), "{args:?}");
+            assert!(has_flag(&args, "--web-dir", &shop), "{args:?}");
+            let without = sidecar_args(18787, &dir, false, None);
+            assert!(!without.iter().any(|arg| arg == "--web-dir"), "{without:?}");
+        });
     }
 
     fn has_flag(args: &[String], name: &str, value: &str) -> bool {
@@ -659,60 +802,215 @@ mod tests {
             .any(|pair| pair[0] == name && pair[1] == value)
     }
 
+    fn with_ob_network<T>(value: Option<&str>, f: impl FnOnce() -> T) -> T {
+        let _guard = OB_NETWORK_LOCK.lock().unwrap();
+        let previous = std::env::var("OB_NETWORK").ok();
+        match value {
+            Some(value) => std::env::set_var("OB_NETWORK", value),
+            None => std::env::remove_var("OB_NETWORK"),
+        }
+        let result = f();
+        match previous {
+            Some(value) => std::env::set_var("OB_NETWORK", value),
+            None => std::env::remove_var("OB_NETWORK"),
+        }
+        result
+    }
+
     #[test]
-    fn the_sidecar_runs_built_in_tor_with_zcash_monero_and_lightning_on() {
-        let dir = temp_dir("sidecar-args");
-        let args = sidecar_args(18787, &dir, false, None);
-        assert!(args.iter().any(|arg| arg == "--tor"), "{args:?}");
-        assert!(
-            !args.iter().any(|arg| arg == "--proxy"),
-            "no system Tor is needed or used: {args:?}"
-        );
-        assert!(
-            has_flag(&args, "--zec-indexer", DEFAULT_ZEC_INDEXER),
-            "{args:?}"
-        );
-        assert!(has_flag(&args, "--xmr-daemon", "default"), "{args:?}");
-        assert!(args.iter().any(|arg| arg == "--lightning"), "{args:?}");
-        assert!(
-            args.iter().any(|arg| arg == "--remote"),
-            "escrow and order mail use the store onion: {args:?}"
-        );
-        assert!(!args.iter().any(|arg| arg == "--lan"), "{args:?}");
-        fs::write(
-            dir.join(ZEC_INDEXER_FILE),
-            "# local Zaino\nhttp://127.0.0.1:8137\n",
-        )
-        .unwrap();
-        fs::write(dir.join(XMR_DAEMON_FILE), "http://127.0.0.1:38081\n").unwrap();
-        let args = sidecar_args(18787, &dir, true, None);
-        assert!(
-            has_flag(&args, "--zec-indexer", "http://127.0.0.1:8137"),
-            "{args:?}"
-        );
-        assert!(
-            has_flag(&args, "--xmr-daemon", "http://127.0.0.1:38081"),
-            "{args:?}"
-        );
-        assert!(has_flag(&args, "--vault", "file"), "{args:?}");
-        set_home_mode(&dir, true).unwrap();
-        let args = sidecar_args(18787, &dir, false, None);
-        assert!(args.iter().any(|arg| arg == "--remote"), "{args:?}");
-        assert!(args.iter().any(|arg| arg == "--lan"), "{args:?}");
-        fs::remove_dir_all(dir).unwrap();
+    fn resolve_network_defaults_to_mainnet_and_accepts_testnet4() {
+        with_ob_network(None, || {
+            let dir = temp_dir("resolve-network");
+            assert_eq!(resolve_network(&dir), "mainnet");
+            fs::write(dir.join(NETWORK_FILE), "testnet4\n").unwrap();
+            assert_eq!(resolve_network(&dir), "testnet4");
+            fs::write(dir.join(NETWORK_FILE), "# comment\nmainnet\n").unwrap();
+            assert_eq!(resolve_network(&dir), "mainnet");
+            fs::write(dir.join(NETWORK_FILE), "bitcoin\n").unwrap();
+            assert_eq!(resolve_network(&dir), "mainnet");
+            fs::remove_dir_all(dir).unwrap();
+        });
+        with_ob_network(Some("testnet4"), || {
+            let dir = temp_dir("resolve-network-env");
+            fs::write(dir.join(NETWORK_FILE), "mainnet\n").unwrap();
+            assert_eq!(resolve_network(&dir), "testnet4", "env wins over the file");
+            fs::remove_dir_all(dir).unwrap();
+        });
+        with_ob_network(Some("signet"), || {
+            let dir = temp_dir("resolve-network-bad-env");
+            fs::write(dir.join(NETWORK_FILE), "testnet4\n").unwrap();
+            assert_eq!(resolve_network(&dir), "mainnet", "invalid env falls back to mainnet");
+            fs::remove_dir_all(dir).unwrap();
+        });
+    }
+
+    #[test]
+    fn settings_can_save_the_network_and_custom_chain_servers() {
+        with_ob_network(None, || {
+            let dir = temp_dir("settings-network");
+            assert_eq!(saved_network(&dir), "mainnet");
+            set_network(&dir, "testnet4").unwrap();
+            assert_eq!(saved_network(&dir), "testnet4");
+            assert_eq!(resolve_network(&dir), "testnet4");
+            assert!(set_network(&dir, "signet").is_err());
+            assert!(saved_esplora(&dir).is_none());
+            set_esplora(&dir, " https://mempool.space/api , https://blockstream.info/api ").unwrap();
+            assert_eq!(
+                saved_esplora(&dir).as_deref(),
+                Some("https://mempool.space/api,https://blockstream.info/api")
+            );
+            let args = sidecar_args(18787, &dir, false, None);
+            assert!(
+                has_flag(
+                    &args,
+                    "--esplora",
+                    "https://mempool.space/api,https://blockstream.info/api"
+                ),
+                "{args:?}"
+            );
+            assert!(set_esplora(&dir, "ftp://example").is_err());
+            set_esplora(&dir, "").unwrap();
+            assert!(saved_esplora(&dir).is_none());
+            fs::remove_dir_all(dir).unwrap();
+        });
+    }
+
+    #[test]
+    fn switching_networks_rewrites_the_file_and_isolates_sidecar_args() {
+        with_ob_network(None, || {
+            let dir = temp_dir("network-switch");
+            set_network(&dir, "mainnet").unwrap();
+            let mainnet = sidecar_args(19001, &dir, false, None);
+            assert!(has_flag(&mainnet, "--network", "mainnet"), "{mainnet:?}");
+            assert!(
+                !mainnet.iter().any(|arg| arg == "--lightning"),
+                "mainnet must not enable lightning by default: {mainnet:?}"
+            );
+
+            set_network(&dir, "testnet4").unwrap();
+            assert_eq!(
+                fs::read_to_string(dir.join("network")).unwrap().trim(),
+                "testnet4"
+            );
+            let testnet = sidecar_args(19001, &dir, false, None);
+            assert!(has_flag(&testnet, "--network", "testnet4"), "{testnet:?}");
+            assert!(
+                testnet.iter().any(|arg| arg == "--lightning"),
+                "testnet4 keeps lightning on: {testnet:?}"
+            );
+            // Same loopback port across switches keeps the shop origin stable.
+            assert_eq!(mainnet.get(1).map(String::as_str), Some("19001"));
+            assert_eq!(testnet.get(1).map(String::as_str), Some("19001"));
+
+            set_network(&dir, "mainnet").unwrap();
+            assert_eq!(resolve_network(&dir), "mainnet");
+            fs::remove_dir_all(dir).unwrap();
+        });
+    }
+
+    #[test]
+    fn the_sidecar_defaults_to_mainnet_without_testnet_rails() {
+        with_ob_network(None, || {
+            let dir = temp_dir("sidecar-mainnet");
+            let args = sidecar_args(18787, &dir, false, None);
+            assert!(has_flag(&args, "--network", "mainnet"), "{args:?}");
+            assert!(args.iter().any(|arg| arg == "--tor"), "{args:?}");
+            assert!(
+                !args.iter().any(|arg| arg == "--proxy"),
+                "no system Tor is needed or used: {args:?}"
+            );
+            assert!(!args.iter().any(|arg| arg == "--zec-indexer"), "{args:?}");
+            assert!(!args.iter().any(|arg| arg == "--xmr-daemon"), "{args:?}");
+            assert!(!args.iter().any(|arg| arg == "--lightning"), "{args:?}");
+            assert!(!args.iter().any(|arg| arg == "--esplora"), "{args:?}");
+            assert!(
+                args.iter().any(|arg| arg == "--remote"),
+                "escrow and order mail use the store onion: {args:?}"
+            );
+            assert!(!args.iter().any(|arg| arg == "--lan"), "{args:?}");
+            fs::write(
+                dir.join(ZEC_INDEXER_FILE),
+                "# local Zaino\nhttp://127.0.0.1:8137\n",
+            )
+            .unwrap();
+            fs::write(dir.join(XMR_DAEMON_FILE), "http://127.0.0.1:18081\n").unwrap();
+            fs::write(
+                dir.join(ESPLORA_FILE),
+                "# own chain\nhttps://mempool.space/api,https://blockstream.info/api\n",
+            )
+            .unwrap();
+            let args = sidecar_args(18787, &dir, true, None);
+            assert!(
+                has_flag(
+                    &args,
+                    "--esplora",
+                    "https://mempool.space/api,https://blockstream.info/api"
+                ),
+                "{args:?}"
+            );
+            assert!(
+                has_flag(&args, "--zec-indexer", "http://127.0.0.1:8137"),
+                "{args:?}"
+            );
+            assert!(
+                has_flag(&args, "--xmr-daemon", "http://127.0.0.1:18081"),
+                "{args:?}"
+            );
+            assert!(!args.iter().any(|arg| arg == "--lightning"), "{args:?}");
+            assert!(has_flag(&args, "--vault", "file"), "{args:?}");
+            set_home_mode(&dir, true).unwrap();
+            let args = sidecar_args(18787, &dir, false, None);
+            assert!(args.iter().any(|arg| arg == "--remote"), "{args:?}");
+            assert!(args.iter().any(|arg| arg == "--lan"), "{args:?}");
+            fs::remove_dir_all(dir).unwrap();
+        });
+    }
+
+    #[test]
+    fn the_sidecar_keeps_testnet4_zcash_monero_and_lightning_on() {
+        with_ob_network(None, || {
+            let dir = temp_dir("sidecar-testnet4");
+            fs::write(dir.join(NETWORK_FILE), "testnet4\n").unwrap();
+            let args = sidecar_args(18787, &dir, false, None);
+            assert!(has_flag(&args, "--network", "testnet4"), "{args:?}");
+            assert!(
+                has_flag(&args, "--zec-indexer", DEFAULT_ZEC_INDEXER),
+                "{args:?}"
+            );
+            assert!(has_flag(&args, "--xmr-daemon", "default"), "{args:?}");
+            assert!(args.iter().any(|arg| arg == "--lightning"), "{args:?}");
+            fs::write(
+                dir.join(ZEC_INDEXER_FILE),
+                "# local Zaino\nhttp://127.0.0.1:8137\n",
+            )
+            .unwrap();
+            fs::write(dir.join(XMR_DAEMON_FILE), "http://127.0.0.1:38081\n").unwrap();
+            let args = sidecar_args(18787, &dir, false, None);
+            assert!(
+                has_flag(&args, "--zec-indexer", "http://127.0.0.1:8137"),
+                "{args:?}"
+            );
+            assert!(
+                has_flag(&args, "--xmr-daemon", "http://127.0.0.1:38081"),
+                "{args:?}"
+            );
+            fs::remove_dir_all(dir).unwrap();
+        });
     }
 
     #[test]
     fn a_chosen_file_vault_is_remembered_across_launches() {
-        let dir = temp_dir("file-vault");
-        let args = sidecar_args(18787, &dir, false, None);
-        assert!(!args.iter().any(|arg| arg == "--vault"), "{args:?}");
-        assert!(!file_vault_chosen(&dir));
-        choose_file_vault(&dir).unwrap();
-        assert!(file_vault_chosen(&dir));
-        let args = sidecar_args(18787, &dir, false, None);
-        assert!(has_flag(&args, "--vault", "file"), "{args:?}");
-        fs::remove_dir_all(dir).unwrap();
+        with_ob_network(None, || {
+            let dir = temp_dir("file-vault");
+            let args = sidecar_args(18787, &dir, false, None);
+            assert!(!args.iter().any(|arg| arg == "--vault"), "{args:?}");
+            assert!(!file_vault_chosen(&dir));
+            choose_file_vault(&dir).unwrap();
+            assert!(file_vault_chosen(&dir));
+            let args = sidecar_args(18787, &dir, false, None);
+            assert!(has_flag(&args, "--vault", "file"), "{args:?}");
+            fs::remove_dir_all(dir).unwrap();
+        });
     }
 
     #[test]
