@@ -69,6 +69,7 @@ import { StoreDirectory } from "./StoreDirectory";
 import { StoreDirectoryCard } from "./StoreDirectoryCard";
 import { DEFAULT_OPTIONS, directoryCategories, filterAndSortStores, filtersActive, type DirectoryRail, type DirectorySort } from "../storeDirectory";
 import { combineSalesBadge, useOrderMessageAlerts } from "./useOrderMessageAlerts";
+import { deepLinkToHash, parseStoreDeepLink } from "../deepLink";
 
 type IconName = "settings" | "wallet" | "sun" | "moon" | "compass" | "heart" | "bag" | "arrow" | "search" | "chevron" | "check" | "shield" | "globe" | "close" | "menu" | "book" | "cup" | "home" | "music" | "shirt" | "tool" | "paper" | "grid" | "pin" | "bolt" | "external" | "ticket" | "store";
 export function Icon({ name, size = 20, ...props }: { name: IconName; size?: number; className?: string }) {
@@ -182,6 +183,21 @@ function GuestStoreDirectory({ catalog, onOpen }: { catalog: ShopCatalog | null;
       <div className="ob-directory-grid">{visible.map(store => <article key={store.key} className="ob-directory-card"><div className="ob-directory-banner" aria-hidden="true">{store.banner && <MediaImage hash={store.banner} alt="" className="ob-directory-banner-img"/>}</div><div className="ob-directory-body"><div className="ob-directory-head"><span className="ob-directory-avatar" aria-hidden="true">{store.avatar ? <MediaImage hash={store.avatar} alt="" fallback={store.name.charAt(0).toUpperCase()}/> : store.name.charAt(0).toUpperCase()}</span><div className="ob-directory-title"><h2><button type="button" className="ob-directory-open" aria-label={`Open store ${store.name}`} onClick={() => onOpen(store.key)}>{store.name}</button></h2>{isDemoStore(store) && <span className="ob-directory-demo">Demo</span>}</div></div>{store.tagline && <p className="ob-directory-tagline">{store.tagline}</p>}<p className="ob-directory-meta">{store.region && <span>{store.region}</span>}<span>{store.listingCount} {store.listingCount === 1 ? "item" : "items"}</span></p></div></article>)}</div>
     </> : <Empty icon="store" title="No stores yet" text="No stores are published on this node right now."/>}
   </section>;
+}
+
+function listingMatchesRef(listing: ListingHeader, ref: string): boolean {
+  const needle = ref.trim().toLowerCase();
+  if (!needle) return false;
+  if (listing.hash.toLowerCase() === needle) return true;
+  if (listing.listingId && listing.listingId.toLowerCase() === needle) return true;
+  if (listing.listingId && needle.endsWith(`-${listing.listingId.toLowerCase()}`)) return true;
+  const slug = listing.title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 64);
+  if (listing.listingId && `${slug}-${listing.listingId.toLowerCase()}` === needle) return true;
+  return slug === needle;
 }
 
 export default function Marketplace() {
@@ -412,6 +428,66 @@ export default function Marketplace() {
     }
   }
   useEffect(() => { void load(); document.title = "OpenBazaar"; }, []);
+  // Resolve `#/store/.../listing/...` (and deep links) into a listing detail page.
+  const listingRefTried = useRef<string | null>(null);
+  useEffect(() => {
+    if (page.name !== "store" || !page.listingRef) {
+      listingRefTried.current = null;
+      return;
+    }
+    const storeId = page.storeId;
+    const listingRef = page.listingRef;
+    const key = `${storeId}:${listingRef}`;
+    const fromOpened = openedShop?.id === storeId ? openedShop.listings : [];
+    const fromCatalog = catalog?.listings.filter(l => l.storeId === storeId) ?? [];
+    const pool = fromOpened.length ? fromOpened : fromCatalog;
+    const match = pool.find(listing => listingMatchesRef(listing, listingRef));
+    if (match) {
+      listingRefTried.current = key;
+      open(match, storeId);
+      return;
+    }
+    if (listingRefTried.current === key) return;
+    if (direct || publicMode || !catalog) return;
+    listingRefTried.current = key;
+    void openStore(storeId, listingRef);
+  }, [page, catalog, openedShop, direct, publicMode]);
+  // openbazaar://store/... deep links from the OS, Tauri, or a pasted URL.
+  useEffect(() => {
+    const consume = (raw: string | null | undefined) => {
+      if (!raw) return;
+      applyDeepLink(raw);
+    };
+    try {
+      const params = new URLSearchParams(window.location.search);
+      consume(params.get("ob"));
+      consume(params.get("deeplink"));
+    } catch { /* ignore */ }
+    const onMessage = (event: MessageEvent) => {
+      if (typeof event.data === "string" && /^openbazaar:/i.test(event.data)) consume(event.data);
+      if (event.data && typeof event.data === "object" && typeof (event.data as { deepLink?: string }).deepLink === "string") {
+        consume((event.data as { deepLink: string }).deepLink);
+      }
+    };
+    const onCustom = (event: Event) => {
+      const detail = (event as CustomEvent<string>).detail;
+      if (typeof detail === "string") consume(detail);
+    };
+    window.addEventListener("message", onMessage);
+    window.addEventListener("ob-deep-link", onCustom as EventListener);
+    const w = window as Window & { __obDeepLink?: (url: string) => void; __obPendingDeepLink?: string };
+    w.__obDeepLink = (url: string) => consume(url);
+    if (w.__obPendingDeepLink) {
+      const pending = w.__obPendingDeepLink;
+      delete w.__obPendingDeepLink;
+      consume(pending);
+    }
+    return () => {
+      window.removeEventListener("message", onMessage);
+      window.removeEventListener("ob-deep-link", onCustom as EventListener);
+      delete w.__obDeepLink;
+    };
+  }, []);
   // Live catalog: poll a cheap revision fingerprint so mesh-discovered listings
   // appear without a manual refresh (and without re-downloading /catalog every tick).
   useEffect(() => {
@@ -619,8 +695,8 @@ export default function Marketplace() {
   }, [catalog, section, query, storeKey]);
   const admittedNamed = useMemo(() => namedStores.filter(store => admittedIds.has(store.key)), [namedStores, admittedIds]);
   const otherNamed = useMemo(() => namedStores.filter(store => !admittedIds.has(store.key)), [namedStores, admittedIds]);
-  async function openStore(storeId: string) {
-    shopHistory.page({ section, category, page: { name: "store", storeId } });
+  async function openStore(storeId: string, listingRef?: string) {
+    shopHistory.page({ section, category, page: { name: "store", storeId, listingRef } });
     if (direct || publicMode) return;
     try {
       // A store the node dropped (unfollowed, or no longer admitted) is not in its shop, so it is not asked for.
@@ -632,8 +708,22 @@ export default function Marketplace() {
       }
       const shop = await fetchStore(storeId);
       setOpenedShop({ id: storeId, listings: shop.listings });
+      if (listingRef) {
+        const match = shop.listings.find(listing => listingMatchesRef(listing, listingRef));
+        if (match) open(match, storeId);
+      }
       // Avoid a second full /catalog round-trip when we already have a fresh snapshot.
     } catch (error) { setToast(error instanceof Error ? error.message : "This store could not be opened."); }
+  }
+  function applyDeepLink(url: string) {
+    const link = parseStoreDeepLink(url);
+    if (!link) return false;
+    const hash = deepLinkToHash(link);
+    if (typeof window !== "undefined" && window.location.hash !== hash) {
+      window.location.hash = hash;
+    }
+    void openStore(link.storeId, link.kind === "listing" ? link.listing : undefined);
+    return true;
   }
   async function startSelling() { try { profile.update(await setRole("seller")); navigate("store"); } catch (e) { setToast(e instanceof Error ? e.message : "Your node could not open a store."); } }
   // A store save must not call load(): that flips `loading` and the content pane scrolls to the top.
