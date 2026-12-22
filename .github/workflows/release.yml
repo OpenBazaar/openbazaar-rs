@@ -44,6 +44,10 @@ on:
         description: "Publish a GitHub Release tagged v<version> at this commit"
         type: boolean
         default: false
+      use_self_hosted_macos:
+        description: "Build macos-universal (desktop + home node) on the self-hosted openbazaar-mac runner"
+        type: boolean
+        default: false
 
 concurrency:
   group: release-${{ github.ref }}
@@ -120,7 +124,9 @@ jobs:
   desktop:
     name: tauri (${{ matrix.name }})
     needs: [verify, ui-gate]
-    runs-on: ${{ matrix.os }}
+    # Tag pushes stay on macos-latest. Manual runs can opt into the labeled
+    # self-hosted Mac when hosted arm64 capacity is unavailable.
+    runs-on: ${{ (matrix.name == 'macos-universal' && inputs.use_self_hosted_macos == true) && fromJSON('["self-hosted","macOS","ARM64","openbazaar-mac"]') || matrix.os }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -407,7 +413,8 @@ jobs:
   home-node:
     name: home node (${{ matrix.name }})
     needs: [verify, ui-gate]
-    runs-on: ${{ matrix.os }}
+    # Same macos-universal routing as the desktop job (see comment there).
+    runs-on: ${{ (matrix.name == 'macos-universal' && inputs.use_self_hosted_macos == true) && fromJSON('["self-hosted","macOS","ARM64","openbazaar-mac"]') || matrix.os }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -492,8 +499,17 @@ jobs:
             echo "Home node: signing secrets missing; ob-node keeps its ad-hoc signature."
             exit 0
           fi
+          # Temp keychain + restore the search list so a persistent self-hosted
+          # Mac is not left pointing at a deleted keychain after the job.
           keychain="$RUNNER_TEMP/ob-sign.keychain-db"
           keychain_password="$(openssl rand -hex 16)"
+          original_keychains="$(security list-keychains -d user | tr -d '"')"
+          cleanup_keychain() {
+            # shellcheck disable=SC2086
+            security list-keychains -d user -s $original_keychains || true
+            security delete-keychain "$keychain" 2>/dev/null || true
+          }
+          trap cleanup_keychain EXIT
           security create-keychain -p "$keychain_password" "$keychain"
           security set-keychain-settings -lut 3600 "$keychain"
           security unlock-keychain -p "$keychain_password" "$keychain"
@@ -501,7 +517,8 @@ jobs:
           security import "$RUNNER_TEMP/ob-sign.p12" -k "$keychain" -P "$S_APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
           rm -f "$RUNNER_TEMP/ob-sign.p12"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
-          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          # shellcheck disable=SC2086
+          security list-keychains -d user -s "$keychain" $original_keychains
           codesign --force --options runtime --timestamp --keychain "$keychain" \
             --sign "$S_APPLE_SIGNING_IDENTITY" target/release/ob-node
           codesign --verify --strict --verbose=2 target/release/ob-node
@@ -514,7 +531,6 @@ jobs:
           else
             echo "Home node: signed; notarization secrets missing, so Gatekeeper still warns."
           fi
-          security delete-keychain "$keychain"
 
       - name: refuse OpenSSL-linked Linux home nodes
         if: runner.os == 'Linux'
