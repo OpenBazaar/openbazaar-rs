@@ -11,11 +11,13 @@ import { MediaImage } from "./SellerKit";
 import { FollowButton } from "./FollowButton";
 
 /** A store this node already holds: its signed record and the catalog listings for that key. */
-export function CatalogStore({ storeId, followable, onFollowChanged, store, listings, rates, currency, revealed, onReveal, verdictOf, onOpen, onStore, backLabel = "Back to products", onBack }: {
+export function CatalogStore({ storeId, followable, onFollowChanged, onMessage, store, listings, rates, currency, revealed, onReveal, verdictOf, onOpen, onStore, backLabel = "Back to products", onBack }: {
   storeId: string;
   /** False for this node's own store. */
   followable: boolean;
   onFollowChanged: (message: string) => void;
+  /** Opens the persistent chat rail to this store. */
+  onMessage?: () => void;
   store: StoreSummary | null;
   listings: ListingHeader[];
   rates: RateTable;
@@ -72,7 +74,10 @@ export function CatalogStore({ storeId, followable, onFollowChanged, store, list
         {tagline && <p className="ob-storefront-tagline">{tagline}</p>}
         <p className="ob-meta">{meta}</p>
       </div>
-      {followable && <FollowButton storeId={storeId} onChanged={onFollowChanged}/>}
+      <div className="ob-storefront-actions">
+        {followable && <FollowButton storeId={storeId} onChanged={onFollowChanged}/>}
+        {onMessage && <button type="button" className="ob-secondary ob-message-store" onClick={onMessage}><Icon name="paper" size={16}/>Message store</button>}
+      </div>
     </header>
     <div className="ob-storefront-body">
       <div>

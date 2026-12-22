@@ -29,6 +29,8 @@ mod checkout_terms;
 mod classifieds;
 mod classifieds_http;
 mod coin_locks;
+mod dms;
+mod dms_http;
 mod coin_provenance;
 mod commerce_draft;
 mod commerce_http;
@@ -141,6 +143,8 @@ mod buyer_light_tests;
 mod checkout_tests;
 #[cfg(test)]
 mod classifieds_tests;
+#[cfg(test)]
+mod dms_tests;
 #[cfg(test)]
 mod discovery_phase4_tests;
 #[cfg(test)]
@@ -404,6 +408,8 @@ pub struct Node {
     pub(crate) offers: Mutex<offers::OfferBook>,
     /// Local WTB / WTS board and contact threads.
     pub(crate) classifieds: Mutex<classifieds::ClassifiedBoard>,
+    /// Direct-message threads outside a specific order.
+    pub(crate) dms: Mutex<dms::DmBook>,
     pub(crate) reviews: Mutex<reviews::ReviewPool>,
     /// Order letters and replies on their way to other nodes.
     pub(crate) order_outbox: escrow_outbox::Outbox,
@@ -640,6 +646,7 @@ impl Node {
             coupons: Mutex::new(coupons::CouponBook::open(&dir, vault.clone())?),
             offers: Mutex::new(offers::OfferBook::open(&dir, vault.clone())?),
             classifieds: Mutex::new(classifieds::ClassifiedBoard::open(&dir, vault.clone())?),
+            dms: Mutex::new(dms::DmBook::open(&dir, vault.clone())?),
             reviews: Mutex::new(reviews::ReviewPool::open(&dir, vault.clone())?),
             order_outbox: order_mail::open_outbox(&dir, vault.clone(), Arc::clone(&peers))?,
             peers,
