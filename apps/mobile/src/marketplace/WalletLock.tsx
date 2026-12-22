@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { portalHost } from './portalHost'
-import { shopPairingMessage } from '../catalog'
+import { shopPairingMessage, type CurrencyCode } from '../catalog'
 import { nodeTarget, servedByHomeNode } from '../homeNode/transport'
 import { bitcoinAmount } from '../nodeWallet'
 import { useNodeResource } from '../useNodeResource'
+import { fetchWalletRates, fiatView } from '../walletFiat'
 import { CopyAddress } from './CopyAddress'
 import {
   confirmBackup,
@@ -25,6 +26,15 @@ import {
 
 const ACTIVITY_PING_MS = 30_000
 const AUTO_LOCK_CHOICES = [1, 5, 15, 30, 60]
+
+function shopCurrency(): CurrencyCode {
+  try {
+    const value = localStorage.getItem('ob-shop-currency')
+    return value === 'USD' || value === 'EUR' || value === 'GBP' || value === 'JPY' ? value : 'USD'
+  } catch {
+    return 'USD'
+  }
+}
 
 /** The node's lock status, plus activity pings while the user is at the app. */
 export function useLockState(enabled = true) {
@@ -528,6 +538,11 @@ export function SpendConfirmDialog({
   const [passphrase, setPassphrase] = useState('')
   const { busy, error, run } = useSubmit()
   const mainnet = quote.network === 'mainnet'
+  const rates = useNodeResource(fetchWalletRates, 60000, mainnet)
+  const currency = shopCurrency()
+  const fiat = mainnet
+    ? fiatView({ coins: quote.amountSats / 1e8, rate: rates.data?.btc, currency, testCoins: false })
+    : null
   return (
     <Dialog label={mainnet ? 'Send real bitcoin?' : 'Confirm payment'} onCancel={onCancel}>
       <form className='ob-spend-confirm'
@@ -549,6 +564,10 @@ export function SpendConfirmDialog({
           <dd>
             At most {quote.feeCapSats.toLocaleString()} sats ({quote.feeRateSatVb} sat/vB now)
           </dd>
+          {fiat && <>
+            <dt>Estimated value</dt>
+            <dd>{fiat.estimate ?? fiat.note ?? 'Price unavailable'}{fiat.estimate && fiat.note ? ` · ${fiat.note}` : ''}</dd>
+          </>}
           <dt>Address</dt>
           <dd>
             <CopyAddress value={quote.address} label='Copy payment address'/>

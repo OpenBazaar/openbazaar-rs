@@ -74,7 +74,7 @@ The filer pays the invoice from its own Lightning node like any remote invoice (
 
 | Mode | Lightning network | Chain view | LSP | Status |
 |---|---|---|---|---|
-| `--network testnet4` (default) | Mutinynet signet (`--ln-network signet`) | `mutinynet.com/api` | Megalith LSPS2 `03e30fda…9d7579@64.23.192.68:9736`, no token | A JIT invoice was issued over Tor from the live LSP (November 2026). The C= LSP (`0371d6fd…f5ef2b`) no longer answered at either published address. |
+| `--network testnet4` | Mutinynet signet (`--ln-network signet`) | `mutinynet.com/api` | Megalith LSPS2 `03e30fda…9d7579@64.23.192.68:9736`, no token | A JIT invoice was issued over Tor from the live LSP (November 2026). The C= LSP (`0371d6fd…f5ef2b`) no longer answered at either published address. |
 | `--network testnet4 --ln-network testnet4` | testnet4 | `mempool.space/testnet4/api` | none: pass `--lsp` or `--no-lsp` | No public testnet4 LSP was found (November 2026). |
 | `--network testnet4 --ln-network regtest` | regtest | `--ln-chain bitcoind:…` | `--lsp` or `--no-lsp` | Used by the integration tests. |
 | `--network mainnet --tor --lsp …` or `--no-lsp` | bitcoin | an Esplora or your own node you name with `--ln-chain` | the LSP you name, or none | Runs. Public chain and gossip go through Tor. |

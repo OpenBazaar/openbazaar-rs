@@ -667,7 +667,7 @@ jobs:
             update_note="$(printf 'From this version on, the desktop app (macOS, Windows, and the AppImage) finds new versions itself and asks before installing them. Updates are checked over Tor and installed only when they are signed by the OpenBazaar release key. The .deb cannot update itself.')"
           fi
           cat > release-notes.md <<EOF
-          OpenBazaar ${version} desktop app. It runs on Bitcoin testnet4, not mainnet. Do not send real bitcoin.
+          OpenBazaar ${version} desktop app. It runs on Bitcoin mainnet by default. For test coins, set OB_NETWORK=testnet4 or write testnet4 in a network file in the app data folder. Confirm your recovery phrase backup before receiving real bitcoin.
 
           Download the file for your computer, install it, and open OpenBazaar. The app starts its own node and stops it when you quit. There is nothing else to run.
 
@@ -690,7 +690,7 @@ jobs:
           else
             gh release create "$tag" release-assets/* \
               --target "$GITHUB_SHA" \
-              --title "OpenBazaar ${version} (testnet4)" \
+              --title "OpenBazaar ${version}" \
               --notes-file release-notes.md \
               "${flags[@]}"
           fi

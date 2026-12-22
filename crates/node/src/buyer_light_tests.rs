@@ -269,8 +269,8 @@ fn retained_contract_allows_offline_seller_dispute_and_rejects_tampered_escrow_a
 }
 
 #[test]
-fn mainnet_escrow_refusal_and_testnet4_default_remain_intact() {
-    assert_eq!(ServeOptions::parse(&[]).unwrap().network, NetworkMode::Testnet4);
+fn mainnet_escrow_refusal_and_serve_default_remain_intact() {
+    assert_eq!(ServeOptions::parse(&[]).unwrap().network, NetworkMode::Mainnet);
     let dir = TempDir::new();
     let main = open_node(&dir.0, NetworkMode::Mainnet, &MockChain::new(), 1, EscrowConfig::default());
     assert_eq!(

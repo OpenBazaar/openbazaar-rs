@@ -251,10 +251,13 @@ impl Node {
             |incoming| {
                 let discovery_in_flight = Arc::clone(&discovery_in_flight);
                 async move {
+                    let mainnet = self.network == NetworkMode::Mainnet;
                     let result = tormail::serve_request(
                         incoming,
                         &self.mailbox,
                         gate,
+                        tormail::query_magic(mainnet),
+                        tormail::submit_magic(mainnet),
                         |kind, id, body| {
                             if tormail::is_discovery_query(kind) {
                                 let current = discovery_in_flight.fetch_add(1, Ordering::Relaxed);
@@ -376,7 +379,7 @@ impl SendLetter {
             })?,
             file: file.ok_or_else(|| "--file needs a sealed letter".to_string())?,
             data_root,
-            network: network.unwrap_or(NetworkMode::Testnet4),
+            network: network.unwrap_or_else(NetworkMode::from_env_or_default),
             timeout: Duration::from_secs(timeout),
         })
     }
@@ -434,7 +437,7 @@ impl PollMail {
         }
         Ok(Self {
             data_root,
-            network: network.unwrap_or(NetworkMode::Testnet4),
+            network: network.unwrap_or_else(NetworkMode::from_env_or_default),
             expect,
         })
     }
@@ -703,6 +706,9 @@ mod tests {
 
     #[test]
     fn send_and_poll_flags_parse() {
+        let _lock = crate::network::tests_env_lock();
+        let previous = std::env::var("OB_NETWORK").ok();
+        std::env::remove_var("OB_NETWORK");
         let send = SendLetter::parse(&[
             "--to".into(),
             TEST_ONION.into(),
@@ -716,7 +722,22 @@ mod tests {
         .unwrap();
         assert_eq!(send.peer, TEST_ONION);
         assert_eq!(send.timeout, Duration::from_secs(30));
-        assert_eq!(send.tor_dir(), PathBuf::from("/tmp/ob-buyer/testnet4/tor"));
+        assert_eq!(send.tor_dir(), PathBuf::from("/tmp/ob-buyer/mainnet/tor"));
+        let send_test = SendLetter::parse(&[
+            "--to".into(),
+            TEST_ONION.into(),
+            "--file".into(),
+            "letter.bin".into(),
+            "--data-dir".into(),
+            "/tmp/ob-buyer".into(),
+            "--network".into(),
+            "testnet4".into(),
+        ])
+        .unwrap();
+        assert_eq!(
+            send_test.tor_dir(),
+            PathBuf::from("/tmp/ob-buyer/testnet4/tor")
+        );
         assert!(SendLetter::parse(&["--to".into(), TEST_ONION.into()]).is_err());
         assert!(SendLetter::parse(&[
             "--timeout".into(),
@@ -737,9 +758,26 @@ mod tests {
         .unwrap();
         assert_eq!(
             poll.mailbox(),
+            PathBuf::from("/tmp/ob-vendor/mainnet/mailbox")
+        );
+        let poll_test = PollMail::parse(&[
+            "--data-dir".into(),
+            "/tmp/ob-vendor".into(),
+            "--network".into(),
+            "testnet4".into(),
+            "--expect".into(),
+            "ab".repeat(32),
+        ])
+        .unwrap();
+        assert_eq!(
+            poll_test.mailbox(),
             PathBuf::from("/tmp/ob-vendor/testnet4/mailbox")
         );
         assert!(PollMail::parse(&["--expect".into(), "abcd".into()]).is_err());
+        match previous {
+            Some(value) => std::env::set_var("OB_NETWORK", value),
+            None => std::env::remove_var("OB_NETWORK"),
+        }
     }
 
     #[test]

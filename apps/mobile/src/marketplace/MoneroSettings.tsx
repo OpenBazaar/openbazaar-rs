@@ -15,12 +15,14 @@ export function MoneroSettings() {
   const backend = useNodeResource(fetchXmrBackend, 15000)
   const stores = useNodeResource(fetchXmrStores, 30000)
   const toggle = useSubmit()
-  const [daemonUrl, setDaemonUrl] = useState('http://127.0.0.1:38081')
   const xmr = backend.data
+  const defaultDaemon = xmr?.network === 'mainnet' ? 'http://127.0.0.1:18081' : 'http://127.0.0.1:38081'
+  const [daemonUrl, setDaemonUrl] = useState<string | null>(null)
+  const daemon = daemonUrl ?? defaultDaemon
   function submitEnable(e: FormEvent) {
     e.preventDefault()
     void toggle.run(async () => {
-      backend.update(await enableMonero(daemonUrl))
+      backend.update(await enableMonero(daemon))
       await stores.refresh()
     }, 'Monero could not be enabled.')
   }
@@ -44,17 +46,19 @@ export function MoneroSettings() {
         <section className='ob-settings-card'>
           <h2>Monero is off on this node</h2>
           <p>
-            Connect a <code>monerod</code> RPC URL to enable Monero on the fly (your own node locally, or a remote node over Tor).
-            {xmr.network === 'stagenet' ? ' On testnet4 the node pays on Monero stagenet.' : ''}
+            Connect a <code>monerod</code> RPC URL to enable Monero (your own node locally, or a remote node over Tor).
+            {xmr.network === 'stagenet'
+              ? ' On testnet4 the node pays on Monero stagenet.'
+              : ' On mainnet there is no public daemon default: name your own node, or a remote node reached over Tor.'}
           </p>
           <form onSubmit={submitEnable} className='ob-form-stack'>
             <label className='ob-field'>
               <span>Monero daemon URL</span>
-              <input value={daemonUrl} onChange={e => setDaemonUrl(e.target.value)} placeholder='http://127.0.0.1:38081' required />
+              <input value={daemon} onChange={e => setDaemonUrl(e.target.value)} placeholder={defaultDaemon} required />
             </label>
             <FormError message={toggle.error} />
             <div className='ob-form-actions'>
-              <button type='submit' className='ob-primary' disabled={toggle.busy || !daemonUrl.trim()}>
+              <button type='submit' className='ob-primary' disabled={toggle.busy || !daemon.trim()}>
                 {toggle.busy ? 'Enabling…' : 'Enable Monero'}
               </button>
             </div>

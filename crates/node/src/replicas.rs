@@ -765,7 +765,7 @@ mod tests {
         // `seed_replica.apply` loads a directory-replicated listing into `catalog.listings` at boot).
         let mod_dir = TempDir::new();
         {
-            let mut seed = crate::directory::Replica::open(&mod_dir.0).unwrap();
+            let mut seed = crate::directory::Replica::open(&mod_dir.0, crate::NetworkMode::Testnet4).unwrap();
             seed.accept_store(&vendor_store.encode().unwrap()).unwrap();
             seed.accept_listing(&stale_listing.encode().unwrap()).unwrap();
             seed.follow(*vendor_store.id.as_bytes()).unwrap();

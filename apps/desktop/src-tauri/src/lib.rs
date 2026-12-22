@@ -43,6 +43,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             home_node_mode,
             set_home_node_mode,
+            desktop_bitcoin,
+            set_desktop_network,
+            set_desktop_esplora,
             update_status,
             check_for_updates,
             install_available_update,
@@ -168,20 +171,72 @@ fn home_node_mode(app: AppHandle) -> Result<bool, String> {
 fn set_home_node_mode(app: AppHandle, on: bool) -> Result<bool, String> {
     let dir = app_data_dir(&app)?;
     node::set_home_mode(&dir, on).map_err(|err| format!("Could not save the setting: {err}"))?;
+    restart_node(&app)?;
+    Ok(on)
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopBitcoin {
+    network: String,
+    saved_network: String,
+    env_override: bool,
+    esplora: Option<String>,
+}
+
+fn desktop_bitcoin_state(app: &AppHandle) -> Result<DesktopBitcoin, String> {
+    let dir = app_data_dir(app)?;
+    Ok(DesktopBitcoin {
+        network: node::resolve_network(&dir).to_string(),
+        saved_network: node::saved_network(&dir).to_string(),
+        env_override: node::env_network().is_some(),
+        esplora: node::saved_esplora(&dir),
+    })
+}
+
+/// Network and custom chain servers the desktop node will use on the next launch.
+#[tauri::command]
+fn desktop_bitcoin(app: AppHandle) -> Result<DesktopBitcoin, String> {
+    desktop_bitcoin_state(&app)
+}
+
+/// Save the Bitcoin network and restart the node. Wallets stay in separate data folders.
+#[tauri::command]
+fn set_desktop_network(app: AppHandle, network: String) -> Result<DesktopBitcoin, String> {
+    if node::env_network().is_some() {
+        return Err("OB_NETWORK is set, so it chooses the network until you unset it.".into());
+    }
+    let dir = app_data_dir(&app)?;
+    node::set_network(&dir, network.trim()).map_err(|err| format!("Could not save the network: {err}"))?;
+    restart_node(&app)?;
+    desktop_bitcoin_state(&app)
+}
+
+/// Save custom chain servers and restart the node. An empty value returns to compact filters.
+#[tauri::command]
+fn set_desktop_esplora(app: AppHandle, urls: String) -> Result<DesktopBitcoin, String> {
+    let dir = app_data_dir(&app)?;
+    node::set_esplora(&dir, &urls).map_err(|err| format!("Could not save the chain servers: {err}"))?;
+    restart_node(&app)?;
+    desktop_bitcoin_state(&app)
+}
+
+fn restart_node(app: &AppHandle) -> Result<(), String> {
+    let dir = app_data_dir(app)?;
     let state = app.state::<NodeState>();
     let mut slot = state.0.lock().unwrap();
     let port = slot.as_ref().map(|sidecar| sidecar.port);
-    tray::set_running(&app, false, None);
+    tray::set_running(app, false, None);
     if let Some(mut old) = slot.take() {
         old.stop();
     }
-    let shop = shop_dir(&app).ok_or_else(|| "The shop files are missing from this app.".to_string())?;
-    let on_keychain = || tell_keychain_wait(&app);
+    let shop = shop_dir(app).ok_or_else(|| "The shop files are missing from this app.".to_string())?;
+    let on_keychain = || tell_keychain_wait(app);
     let started = node::Sidecar::start(&dir, port, separate_profile().is_some(), Some(&shop), &on_keychain)?;
     let origin = started.origin.clone();
     *slot = Some(started);
-    tray::set_running(&app, true, Some(&origin));
-    Ok(on)
+    tray::set_running(app, true, Some(&origin));
+    Ok(())
 }
 
 /// The update's state, as the shop page draws it. See `updates`.
@@ -212,7 +267,7 @@ fn set_automatic_updates(app: AppHandle, enabled: bool) -> Result<updates::Updat
     updates::apply_automatic(&app, enabled)
 }
 
-pub(crate) fn app_data_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+pub(crate) fn app_data_dir<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<std::path::PathBuf, String> {
     if let Some(dir) = separate_profile() {
         return Ok(dir);
     }

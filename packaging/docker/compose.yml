@@ -13,6 +13,11 @@
 # Windows cannot share the host network. Without it, pair with the words or
 # the QR from `ob-node pair` above and use Tor.
 #
+# The image starts on Bitcoin mainnet. Test coins: add `--network testnet4`
+# (and, if you want the old test rails, `--xmr-daemon default --lightning`).
+# Mainnet Monero and Lightning need explicit daemon/LSP config; they are off
+# in the default command.
+#
 # See docs/home-node.md.
 
 services:
@@ -28,7 +33,7 @@ services:
     volumes:
       - ob-node-data:/data
     # network_mode: host
-    # command: ["serve", "8787", "--remote", "--lan", "--web-dir", "/usr/share/openbazaar/web", "--data-dir", "/data", "--vault", "passphrase", "--tor", "--xmr-daemon", "default", "--lightning"]
+    # command: ["serve", "8787", "--remote", "--lan", "--web-dir", "/usr/share/openbazaar/web", "--data-dir", "/data", "--vault", "passphrase", "--tor", "--network", "mainnet"]
     read_only: true
     tmpfs:
       - /tmp

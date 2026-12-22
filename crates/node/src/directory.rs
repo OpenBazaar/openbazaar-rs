@@ -34,7 +34,7 @@ use crate::directory_head::Heads;
 use crate::discovery_transport::DirectoryTransport;
 use crate::http::{json_body, json_error, local_guard, Client};
 use crate::orders::OrderError;
-use crate::seeds::DOCUMENT_KEY;
+use crate::network::NetworkMode;
 use crate::{listing_value, Error, Node};
 
 /// One compiled introduction. A checksum that Arti refuses is "down": the
@@ -232,6 +232,7 @@ fn page_cap() -> usize {
 
 pub(crate) struct Replica {
     dir: PathBuf,
+    network: NetworkMode,
     heads: Heads,
     followed: BTreeSet<[u8; 32]>,
     /// Store keys submitted before admissions existed. Not a way to join.
@@ -273,15 +274,20 @@ impl Held for RefCell<&mut Replica> {
 }
 
 impl Replica {
-    pub(crate) fn open(dir: &Path) -> Result<Self, Error> {
+    pub(crate) fn open(dir: &Path, network: NetworkMode) -> Result<Self, Error> {
         let dir = dir.join("directory");
         fs::create_dir_all(dir.join("stores")).map_err(|err| Error::Detail(err.to_string()))?;
         fs::create_dir_all(dir.join("listings")).map_err(|err| Error::Detail(err.to_string()))?;
         fs::create_dir_all(dir.join("admissions")).map_err(|err| Error::Detail(err.to_string()))?;
         fs::create_dir_all(dir.join("indexes")).map_err(|err| Error::Detail(err.to_string()))?;
+        let heads = match crate::seeds::document_key(network) {
+            Some(key) => Heads::load(&dir, key),
+            None => Heads::load_unkeyed(&dir),
+        };
         let mut replica = Self {
-            heads: Heads::load(&dir, &DOCUMENT_KEY),
+            heads,
             dir,
+            network,
             followed: BTreeSet::new(),
             inbox: BTreeSet::new(),
             admissions: BTreeMap::new(),
@@ -317,7 +323,7 @@ impl Replica {
                 .take(openbazaar_protocol::MAX_INTRODUCTIONS)
                 .cloned()
                 .collect(),
-            _ => crate::seeds::INTRODUCTIONS
+            _ => crate::seeds::introductions(self.network)
                 .iter()
                 .map(|onion| (*onion).to_string())
                 .collect(),
@@ -1566,7 +1572,10 @@ impl Node {
     pub fn set_admission_signer(&self, secret_bytes: [u8; 32]) -> Result<(), String> {
         let secret = SecretKey::from_slice(&secret_bytes)
             .map_err(|_| "the admission signing key is not a valid secret key".to_string())?;
-        if secret.x_only_public_key(&Secp256k1::new()).0.serialize() != DOCUMENT_KEY {
+        let Some(expected) = crate::seeds::document_key(self.network) else {
+            return Err("no mainnet directory operator".into());
+        };
+        if secret.x_only_public_key(&Secp256k1::new()).0.serialize() != *expected {
             return Err(
                 "the admission signing key does not match the directory key shipped in this binary"
                     .into(),
@@ -1604,6 +1613,7 @@ impl Node {
         let transport = DirectoryTransport::open(
             &self.data_dir.join("tor-client"),
             self.directory_proxy().as_deref(),
+            self.network == crate::NetworkMode::Mainnet,
         )?;
         eprintln!(
             "ob-node: directory transport {:?} arti_opens={}",
@@ -1657,7 +1667,10 @@ impl Node {
         let Some(secret) = secret else {
             return Ok(None);
         };
-        self.try_issue_admission_index_with(&secret, &DOCUMENT_KEY)
+        let Some(key) = crate::seeds::document_key(self.network) else {
+            return Err("no mainnet directory operator".into());
+        };
+        self.try_issue_admission_index_with(&secret, key)
     }
 
     pub(crate) fn try_issue_admission_index_with(
@@ -1753,14 +1766,16 @@ impl Node {
             match kind {
                 tormail::SUBMIT_STORE => replica.accept_store(body).map(|_| ()),
                 tormail::SUBMIT_LISTING => replica.accept_listing(body),
-                tormail::SUBMIT_DOCUMENT => replica
-                    .accept_document_at(body, &DOCUMENT_KEY, tip)
-                    .map(|_| ()),
+                tormail::SUBMIT_DOCUMENT => match crate::seeds::document_key(self.network) {
+                    Some(key) => replica.accept_document_at(body, key, tip).map(|_| ()),
+                    None => Err("no mainnet directory operator".into()),
+                },
                 tormail::SUBMIT_ADMISSION => replica.accept_admission(body).map(|_| ()),
                 tormail::SUBMIT_CATALOG_INDEX => replica.accept_catalog_index(body),
-                tormail::SUBMIT_ADMISSION_INDEX => {
-                    replica.accept_admission_index(body, &DOCUMENT_KEY)
-                }
+                tormail::SUBMIT_ADMISSION_INDEX => match crate::seeds::document_key(self.network) {
+                    Some(key) => replica.accept_admission_index(body, key),
+                    None => Err("no mainnet directory operator".into()),
+                },
                 tormail::SUBMIT_POW_LEASE => Ok(()),
                 _ => Err("unknown directory submission".into()),
             }
@@ -2030,12 +2045,10 @@ impl Node {
             .discovery_curation
             .lock()
             .unwrap_or_else(|err| err.into_inner());
-        if curation
-            .directories()
-            .iter()
-            .any(|dir| dir.key == DOCUMENT_KEY)
-        {
-            curation.set_listed(DOCUMENT_KEY, listed_for_curation);
+        if let Some(key) = crate::seeds::document_key(self.network) {
+            if curation.directories().iter().any(|dir| dir.key == *key) {
+                curation.set_listed(*key, listed_for_curation);
+            }
         }
     }
 
@@ -2426,7 +2439,13 @@ impl Node {
     pub(crate) fn pull_directory(&self, sources: &[&dyn Source]) -> Result<(), String> {
         let own = *self.own_store.as_bytes();
         let tip = self.chain.tip_height().ok();
-        pull_into(&self.seed_replica, sources, &DOCUMENT_KEY, own, tip)?;
+        let Some(key) = crate::seeds::document_key(self.network) else {
+            self.recheck_admissions();
+            let pull = self.pull_discovery(sources);
+            self.refresh_market();
+            return pull;
+        };
+        pull_into(&self.seed_replica, sources, key, own, tip)?;
         self.recheck_admissions();
         let pull = self.pull_discovery(sources);
         self.refresh_market();
@@ -3542,9 +3561,20 @@ impl Node {
 /// verifies under the shipped key and extends the held terms. `dir` is one
 /// network's data directory (`…/testnet4`). No chain is asked, so a head that
 /// drops terms is not taken here.
-pub(crate) fn pull_onions(dir: &Path, onions: &[String]) -> Result<(u64, Vec<String>), String> {
-    let mut replica = Replica::open(dir).map_err(|err| err.to_string())?;
-    let transport = DirectoryTransport::open(&dir.join("tor-client"), None)?;
+pub(crate) fn pull_onions(
+    dir: &Path,
+    onions: &[String],
+    network: NetworkMode,
+) -> Result<(u64, Vec<String>), String> {
+    let key = crate::seeds::document_key(network).ok_or_else(|| {
+        "mainnet has no shipped directory operator yet; fetch-seed cannot verify a head".to_string()
+    })?;
+    let mut replica = Replica::open(dir, network).map_err(|err| err.to_string())?;
+    let transport = DirectoryTransport::open(
+        &dir.join("tor-client"),
+        None,
+        network == NetworkMode::Mainnet,
+    )?;
     let sources: Vec<Introduction> = onions
         .iter()
         .map(|onion| Introduction {
@@ -3560,7 +3590,7 @@ pub(crate) fn pull_onions(dir: &Path, onions: &[String]) -> Result<(u64, Vec<Str
         .iter()
         .map(|source| source as &dyn Source)
         .collect();
-    replica.pull(&refs, &DOCUMENT_KEY, [0u8; 32])?;
+    replica.pull(&refs, key, [0u8; 32])?;
     let document = replica
         .head()
         .ok_or_else(|| "no introduction returned a document".to_string())?;
@@ -3572,9 +3602,12 @@ pub(crate) fn pull_onions(dir: &Path, onions: &[String]) -> Result<(u64, Vec<Str
 }
 
 /// Read `(head_sequence, next_snapshot_sequence, admitted_store_ids)` from the
-/// directory replica stored in `dir` (`…/testnet4`).
-pub(crate) fn replica_admission_state(dir: &Path) -> Result<(u64, u64, Vec<[u8; 32]>), String> {
-    Replica::open(dir)
+/// directory replica stored in `dir` (`…/testnet4` or `…/mainnet`).
+pub(crate) fn replica_admission_state(
+    dir: &Path,
+    network: NetworkMode,
+) -> Result<(u64, u64, Vec<[u8; 32]>), String> {
+    Replica::open(dir, network)
         .map_err(|err| err.to_string())?
         .admission_state()
 }
@@ -3584,12 +3617,21 @@ pub(crate) fn submit_admission_index(
     dir: &Path,
     onions: &[String],
     bytes: &[u8],
+    network: NetworkMode,
 ) -> Result<Vec<(String, bool)>, String> {
+    let key = crate::seeds::document_key(network).ok_or_else(|| {
+        "mainnet has no shipped directory operator yet; an admission snapshot cannot be verified"
+            .to_string()
+    })?;
     let index = AdmissionIndex::decode(bytes).map_err(|err| err.to_string())?;
     index
-        .verify_signer(&DOCUMENT_KEY)
+        .verify_signer(key)
         .map_err(|err| err.to_string())?;
-    let transport = DirectoryTransport::open(&dir.join("tor-client"), None)?;
+    let transport = DirectoryTransport::open(
+        &dir.join("tor-client"),
+        None,
+        network == NetworkMode::Mainnet,
+    )?;
     let mut results = Vec::with_capacity(onions.len());
     for onion in onions {
         let kept = submit_record(&transport, onion, tormail::SUBMIT_ADMISSION_INDEX, bytes)?;
@@ -3904,7 +3946,7 @@ mod tests {
         };
 
         let dir = TempDir::new();
-        let mut peer = Replica::open(&dir.0).unwrap();
+        let mut peer = Replica::open(&dir.0, crate::NetworkMode::Testnet4).unwrap();
         peer.follow(*store.id.as_bytes()).unwrap();
         peer.pull(&[&stopped, &high], &key, [0u8; 32]).unwrap();
         assert_eq!(peer.head().unwrap().sequence, 5);
@@ -3927,9 +3969,9 @@ mod tests {
         drop(peer);
         // The document file is signed by the test key, not DOCUMENT_KEY, so a
         // reload ignores it. Following the store is what keeps it in the index.
-        let mut kept = Replica::open(&dir.0).unwrap();
+        let mut kept = Replica::open(&dir.0, crate::NetworkMode::Testnet4).unwrap();
         kept.follow(*store.id.as_bytes()).unwrap();
-        let reloaded = Replica::open(&dir.0).unwrap();
+        let reloaded = Replica::open(&dir.0, crate::NetworkMode::Testnet4).unwrap();
         let mut fresh = Catalog {
             stores: vec![],
             moderator: catalog.moderator.clone(),
@@ -4313,7 +4355,7 @@ mod tests {
         let named =
             SeedDocument::sign(2, vec![onion('a'), onion('b')], terms, None, &secret).unwrap();
         let intro_dir = TempDir::new();
-        let mut intro = Replica::open(&intro_dir.0).unwrap();
+        let mut intro = Replica::open(&intro_dir.0, crate::NetworkMode::Testnet4).unwrap();
         intro
             .accept_document(&empty.encode().unwrap(), &key)
             .unwrap();
@@ -4333,7 +4375,7 @@ mod tests {
         assert!(intro.accept_listing(&tampered).is_err());
 
         let peer_dir = TempDir::new();
-        let mut peer = Replica::open(&peer_dir.0).unwrap();
+        let mut peer = Replica::open(&peer_dir.0, crate::NetworkMode::Testnet4).unwrap();
         peer.pull(&[&intro], &key, [0u8; 32]).unwrap();
         assert!(
             peer.stores.is_empty(),
@@ -4342,7 +4384,7 @@ mod tests {
         assert_eq!(peer.head().unwrap().sequence, 1);
 
         let other_dir = TempDir::new();
-        let mut other = Replica::open(&other_dir.0).unwrap();
+        let mut other = Replica::open(&other_dir.0, crate::NetworkMode::Testnet4).unwrap();
         other
             .accept_document(&empty.encode().unwrap(), &key)
             .unwrap();
@@ -4522,6 +4564,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn mainnet_replica_does_not_dial_testnet4_introductions() {
+        let dir = TempDir::new();
+        let replica = Replica::open(&dir.0, crate::NetworkMode::Mainnet).unwrap();
+        assert!(replica.introduction_hosts().is_empty());
+        assert!(replica.head().is_none());
+    }
+
+    #[test]
+    fn mainnet_fetch_seed_refuses_without_a_directory_operator() {
+        let dir = TempDir::new();
+        let err = pull_onions(
+            &dir.0,
+            &["a5kon2xfzc2myexkxvvrdcw73jare5ptov4cyu3zp6alfcthge7ilmqd.onion".into()],
+            NetworkMode::Mainnet,
+        )
+        .unwrap_err();
+        assert!(err.contains("no shipped directory operator"), "{err}");
+    }
+
     fn terms_for(secret: &bitcoin::secp256k1::SecretKey) -> DirectoryTerms {
         DirectoryTerms::standard(xonly(secret))
     }
@@ -4548,7 +4610,7 @@ mod tests {
         )
         .unwrap();
         let dir = TempDir::new();
-        let mut intro = Replica::open(&dir.0).unwrap();
+        let mut intro = Replica::open(&dir.0, crate::NetworkMode::Testnet4).unwrap();
         assert_eq!(
             intro.introduction_hosts(),
             crate::seeds::INTRODUCTIONS
@@ -4571,7 +4633,7 @@ mod tests {
             .iter()
             .any(|onion| *onion == third));
         let peer_dir = TempDir::new();
-        let mut peer = Replica::open(&peer_dir.0).unwrap();
+        let mut peer = Replica::open(&peer_dir.0, crate::NetworkMode::Testnet4).unwrap();
         peer.accept_document(&next.encode().unwrap(), &key).unwrap();
         assert_eq!(peer.introduction_hosts(), next.introductions);
         assert!(peer
@@ -4591,7 +4653,7 @@ mod tests {
             up: true,
         };
         let fresh_dir = TempDir::new();
-        let mut fresh = Replica::open(&fresh_dir.0).unwrap();
+        let mut fresh = Replica::open(&fresh_dir.0, crate::NetworkMode::Testnet4).unwrap();
         fresh.pull(&[&down, &up, &up], &key, [0u8; 32]).unwrap();
         assert_eq!(
             fresh.head().unwrap().sequence,
@@ -4689,7 +4751,7 @@ mod tests {
         let head =
             SeedDocument::sign(1, vec![onion('a')], terms_for(&secret), None, &secret).unwrap();
         let intro_dir = TempDir::new();
-        let mut intro = Replica::open(&intro_dir.0).unwrap();
+        let mut intro = Replica::open(&intro_dir.0, crate::NetworkMode::Testnet4).unwrap();
         intro
             .accept_document(&head.encode().unwrap(), &key)
             .unwrap();
@@ -4705,7 +4767,7 @@ mod tests {
                 .unwrap();
         }
         let peer_dir = TempDir::new();
-        let mut peer = Replica::open(&peer_dir.0).unwrap();
+        let mut peer = Replica::open(&peer_dir.0, crate::NetworkMode::Testnet4).unwrap();
         let own_secret = secret_from_label("phase3-own");
         let own = xonly(&own_secret);
         let own_store = openbazaar_protocol::Store::sign(
@@ -4885,7 +4947,7 @@ mod tests {
             listings: std::cell::RefCell::new(Vec::new()),
         };
         let dir = TempDir::new();
-        let mut peer = Replica::open(&dir.0).unwrap();
+        let mut peer = Replica::open(&dir.0, crate::NetworkMode::Testnet4).unwrap();
         peer.pull(&[&source], &key, [0u8; 32]).unwrap();
         assert!(
             peer.admissions.contains_key(&id),
@@ -5089,7 +5151,7 @@ mod tests {
         );
 
         let dir = TempDir::new();
-        let mut intro = Replica::open(&dir.0).unwrap();
+        let mut intro = Replica::open(&dir.0, crate::NetworkMode::Testnet4).unwrap();
         intro
             .accept_document(&head.encode().unwrap(), &key)
             .unwrap();
@@ -5187,7 +5249,7 @@ mod tests {
             "admitted stores' listings appear in the catalog"
         );
         let hidden = TempDir::new();
-        let mut bare = Replica::open(&hidden.0).unwrap();
+        let mut bare = Replica::open(&hidden.0, crate::NetworkMode::Testnet4).unwrap();
         bare.accept_document(&head.encode().unwrap(), &key).unwrap();
         bare.accept_admission(&admission.encode().unwrap()).unwrap();
         let mut empty = Catalog {
@@ -5430,7 +5492,7 @@ mod tests {
         let snapshot =
             AdmissionIndex::sign(1, 20261123, 4, vec![*store.id.as_bytes()], &dir_secret).unwrap();
         let intro_dir = TempDir::new();
-        let mut intro = Replica::open(&intro_dir.0).unwrap();
+        let mut intro = Replica::open(&intro_dir.0, crate::NetworkMode::Testnet4).unwrap();
         intro
             .accept_document(&head.encode().unwrap(), &dir_key)
             .unwrap();
@@ -5448,7 +5510,7 @@ mod tests {
         );
 
         let peer_dir = TempDir::new();
-        let mut peer = Replica::open(&peer_dir.0).unwrap();
+        let mut peer = Replica::open(&peer_dir.0, crate::NetworkMode::Testnet4).unwrap();
         peer.pull(&[&intro], &dir_key, [0u8; 32]).unwrap();
         assert!(
             peer.stores.contains_key(store.id.as_bytes()),
@@ -5490,7 +5552,7 @@ mod tests {
         let kept_hash = *kept.content_hash().unwrap().as_bytes();
         let digest = store.record_digest().unwrap();
         let intro_dir = TempDir::new();
-        let mut intro = Replica::open(&intro_dir.0).unwrap();
+        let mut intro = Replica::open(&intro_dir.0, crate::NetworkMode::Testnet4).unwrap();
         intro.accept_store(&store.encode().unwrap()).unwrap();
         intro.accept_listing(&kept.encode().unwrap()).unwrap();
         intro.accept_listing(&dropped.encode().unwrap()).unwrap();
@@ -5500,7 +5562,7 @@ mod tests {
             .accept_catalog_index(&mismatch.encode().unwrap())
             .unwrap();
         let loose_dir = TempDir::new();
-        let mut loose = Replica::open(&loose_dir.0).unwrap();
+        let mut loose = Replica::open(&loose_dir.0, crate::NetworkMode::Testnet4).unwrap();
         loose.follow(*store.id.as_bytes()).unwrap();
         loose.pull(&[&intro], &[0u8; 32], [0u8; 32]).unwrap();
         assert_eq!(
@@ -5538,7 +5600,7 @@ mod tests {
         );
 
         let peer_dir = TempDir::new();
-        let mut peer = Replica::open(&peer_dir.0).unwrap();
+        let mut peer = Replica::open(&peer_dir.0, crate::NetworkMode::Testnet4).unwrap();
         peer.follow(*store.id.as_bytes()).unwrap();
         peer.pull(&[&intro], &[0u8; 32], [0u8; 32]).unwrap();
         peer.keep_listings(
@@ -5745,7 +5807,7 @@ mod tests {
     fn replica_admission_state_reads_head_next_sequence_and_admitted_stores() {
         let dir = TempDir::new();
         assert!(
-            replica_admission_state(&dir.0).is_err(),
+            replica_admission_state(&dir.0, NetworkMode::Testnet4).is_err(),
             "empty dir has no head"
         );
         let dir_secret = secret_from_label("state-directory");
@@ -5761,7 +5823,7 @@ mod tests {
         let store_secret = secret_from_label("state-store");
         let store_id = xonly(&store_secret);
         let admission = Admission::sign(store_id, [9u8; 32], 0, 100, &store_secret).unwrap();
-        let mut replica = Replica::open(&dir.0).unwrap();
+        let mut replica = Replica::open(&dir.0, crate::NetworkMode::Testnet4).unwrap();
         replica
             .accept_document(&head.encode().unwrap(), &dir_key)
             .unwrap();
@@ -5936,7 +5998,7 @@ mod tests {
         );
 
         // 5. Persisted atomically to disk and survives reload.
-        let reloaded = Replica::open(&dir.0).unwrap();
+        let reloaded = Replica::open(&dir.0, crate::NetworkMode::Testnet4).unwrap();
         assert_eq!(reloaded.admission_index_sequence(), 1);
         assert_eq!(reloaded.admission_index.as_ref().unwrap().stores, expected);
 
@@ -6034,7 +6096,7 @@ mod tests {
     #[test]
     fn older_admission_cannot_downgrade_newer_admission() {
         let dir = TempDir::new();
-        let mut replica = Replica::open(&dir.0).unwrap();
+        let mut replica = Replica::open(&dir.0, crate::NetworkMode::Testnet4).unwrap();
         let secret = secret_from_label("downgrade-seller");
         let id = xonly(&secret);
         let newer = Admission::sign(id, [2u8; 32], 0, 200, &secret).unwrap();
@@ -6134,7 +6196,7 @@ mod tests {
             .accept_document(&head.encode().unwrap(), &dir_key)
             .unwrap();
 
-        let intro_b_replica = Arc::new(Mutex::new(Replica::open(&intro_b_dir.0).unwrap()));
+        let intro_b_replica = Arc::new(Mutex::new(Replica::open(&intro_b_dir.0, crate::NetworkMode::Testnet4).unwrap()));
         intro_b_replica
             .lock()
             .unwrap()
@@ -6209,7 +6271,7 @@ mod tests {
                     continue;
                 }
                 let kind = vh[1];
-                if &magic == tormail::QUERY_MAGIC {
+                if &magic == tormail::query_magic(false) {
                     let mut id = [0u8; 32];
                     if stream.read_exact(&mut id).is_err() {
                         continue;
@@ -6245,7 +6307,7 @@ mod tests {
                             let _ = stream.write_all(&[1, 0, 0, 0, 0]);
                         }
                     }
-                } else if &magic == tormail::SUBMIT_MAGIC {
+                } else if &magic == tormail::submit_magic(false) {
                     let mut lb = [0u8; 4];
                     if stream.read_exact(&mut lb).is_err() {
                         continue;
@@ -6286,7 +6348,7 @@ mod tests {
 
         // Simulate vendor submitting store + admission through SOCKS5 proxy (no Arti tor-client created).
         let vendor_state = TempDir::new();
-        let vendor_transport = DirectoryTransport::open_socks5(&proxy_url).unwrap();
+        let vendor_transport = DirectoryTransport::open_socks5(&proxy_url, false).unwrap();
         assert_eq!(vendor_transport.arti_opens(), 0);
         assert!(submit_record(
             &vendor_transport,
@@ -6319,7 +6381,7 @@ mod tests {
             .unwrap()
             .expect("intro_a issues OBAX seq 1");
         assert_eq!(seq, 1);
-        let intro_transport = DirectoryTransport::open_socks5(&proxy_url).unwrap();
+        let intro_transport = DirectoryTransport::open_socks5(&proxy_url, false).unwrap();
         assert!(submit_record(
             &intro_transport,
             &onion_b,
@@ -6331,9 +6393,9 @@ mod tests {
         // Moderator pulls from intro_b via SOCKS5 and sees the seller admitted!
         let source_b = Introduction {
             onion: onion_b,
-            transport: DirectoryTransport::open_socks5(&proxy_url).unwrap(),
+            transport: DirectoryTransport::open_socks5(&proxy_url, false).unwrap(),
         };
-        let mut moderator = Replica::open(&mod_dir.0).unwrap();
+        let mut moderator = Replica::open(&mod_dir.0, crate::NetworkMode::Testnet4).unwrap();
         moderator.pull(&[&source_b], &dir_key, [0u8; 32]).unwrap();
         assert_eq!(moderator.admission_index_sequence(), 1);
         assert!(
@@ -6367,7 +6429,7 @@ mod tests {
             AdmissionIndex::sign(1, 20261128, 4, vec![*store.id.as_bytes()], &dir_secret).unwrap();
 
         let intro_dir = TempDir::new();
-        let mut intro = Replica::open(&intro_dir.0).unwrap();
+        let mut intro = Replica::open(&intro_dir.0, crate::NetworkMode::Testnet4).unwrap();
         intro
             .accept_document(&head.encode().unwrap(), &dir_key)
             .unwrap();
@@ -6378,7 +6440,7 @@ mod tests {
             .unwrap();
 
         let peer_dir = TempDir::new();
-        let mut peer = Replica::open(&peer_dir.0).unwrap();
+        let mut peer = Replica::open(&peer_dir.0, crate::NetworkMode::Testnet4).unwrap();
         peer.pull(&[&intro], &dir_key, [0u8; 32]).unwrap();
         assert!(
             peer.listing_wanted(store.id.as_bytes(), &[0u8; 32]),
@@ -6434,7 +6496,7 @@ mod tests {
         .unwrap();
 
         let intro_dir = TempDir::new();
-        let mut intro = Replica::open(&intro_dir.0).unwrap();
+        let mut intro = Replica::open(&intro_dir.0, crate::NetworkMode::Testnet4).unwrap();
         intro
             .accept_document(&head.encode().unwrap(), &dir_key)
             .unwrap();
@@ -6446,7 +6508,7 @@ mod tests {
         intro.accept_listing(&second.encode().unwrap()).unwrap();
 
         let peer_dir = TempDir::new();
-        let mut peer = Replica::open(&peer_dir.0).unwrap();
+        let mut peer = Replica::open(&peer_dir.0, crate::NetworkMode::Testnet4).unwrap();
         peer.follow(*store.id.as_bytes()).unwrap();
         peer.accept_store(&store.encode().unwrap()).unwrap();
         peer.accept_catalog_index(&index.encode().unwrap()).unwrap();
@@ -6492,7 +6554,7 @@ mod tests {
         .unwrap();
 
         let intro_dir = TempDir::new();
-        let mut intro = Replica::open(&intro_dir.0).unwrap();
+        let mut intro = Replica::open(&intro_dir.0, crate::NetworkMode::Testnet4).unwrap();
         intro.accept_store(&store.encode().unwrap()).unwrap();
         intro
             .accept_catalog_index(&index.encode().unwrap())
