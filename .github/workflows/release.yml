@@ -263,8 +263,12 @@ jobs:
 
           keychain="$RUNNER_TEMP/ob-tauri-sign.keychain-db"
           keychain_password="$(openssl rand -hex 16)"
-          security list-keychains -d user | tr -d '"' > "$RUNNER_TEMP/ob-tauri-original-keychains.txt"
-          security default-keychain -d user | tr -d '"' > "$RUNNER_TEMP/ob-tauri-original-default.txt"
+          # security prints leading spaces and quotes; strip both so restore
+          # paths stay absolute (otherwise default-keychain treats the path
+          # as relative under ~/Library/Keychains/).
+          strip_kc() { sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//'; }
+          security list-keychains -d user | strip_kc > "$RUNNER_TEMP/ob-tauri-original-keychains.txt"
+          security default-keychain -d user | strip_kc > "$RUNNER_TEMP/ob-tauri-original-default.txt"
           original_keychains="$(tr '\n' ' ' < "$RUNNER_TEMP/ob-tauri-original-keychains.txt")"
 
           security delete-keychain "$keychain" 2>/dev/null || true
@@ -382,12 +386,16 @@ jobs:
           if [ -z "${OB_TAURI_SIGN_KEYCHAIN:-}" ]; then
             exit 0
           fi
+          strip_kc() { sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//'; }
           if [ -f "$RUNNER_TEMP/ob-tauri-original-keychains.txt" ]; then
             # shellcheck disable=SC2046
-            security list-keychains -d user -s $(tr '\n' ' ' < "$RUNNER_TEMP/ob-tauri-original-keychains.txt") || true
+            security list-keychains -d user -s $(strip_kc < "$RUNNER_TEMP/ob-tauri-original-keychains.txt" | tr '\n' ' ') || true
           fi
           if [ -f "$RUNNER_TEMP/ob-tauri-original-default.txt" ]; then
-            security default-keychain -d user -s "$(tr -d '\n' < "$RUNNER_TEMP/ob-tauri-original-default.txt")" || true
+            original_default="$(strip_kc < "$RUNNER_TEMP/ob-tauri-original-default.txt" | tr -d '\n')"
+            if [ -n "$original_default" ]; then
+              security default-keychain -d user -s "$original_default" || true
+            fi
           fi
           security delete-keychain "$OB_TAURI_SIGN_KEYCHAIN" 2>/dev/null || true
           rm -f "$RUNNER_TEMP/ob-tauri-original-keychains.txt" \
@@ -601,12 +609,18 @@ jobs:
           fi
           # Temp keychain + restore the search list so a persistent self-hosted
           # Mac is not left pointing at a deleted keychain after the job.
+          # security prints leading spaces and quotes; strip both.
+          strip_kc() { sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//'; }
           keychain="$RUNNER_TEMP/ob-sign.keychain-db"
           keychain_password="$(openssl rand -hex 16)"
-          original_keychains="$(security list-keychains -d user | tr -d '"')"
+          original_keychains="$(security list-keychains -d user | strip_kc | tr '\n' ' ')"
+          original_default="$(security default-keychain -d user | strip_kc | tr -d '\n')"
           cleanup_keychain() {
             # shellcheck disable=SC2086
             security list-keychains -d user -s $original_keychains || true
+            if [ -n "$original_default" ]; then
+              security default-keychain -d user -s "$original_default" || true
+            fi
             security delete-keychain "$keychain" 2>/dev/null || true
           }
           trap cleanup_keychain EXIT
