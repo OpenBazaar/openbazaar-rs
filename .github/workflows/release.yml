@@ -161,12 +161,40 @@ jobs:
           cache-dependency-path: |
             apps/mobile/package-lock.json
             apps/desktop/package-lock.json
+      # Persistent self-hosted Macs: rust-cache otherwise deletes rustc/cargo
+      # from ~/.cargo/bin after a job, and the next queued job on the same
+      # machine then fails with "rustc: command not found" (Homebrew rustup
+      # can still be on PATH). Recreate the proxies if a previous cleanup
+      # already removed them, and put them ahead of Homebrew.
+      - name: restore rustup proxies on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+          mkdir -p "$cargo_bin"
+          if ! command -v rustc >/dev/null 2>&1; then
+            if ! command -v rustup >/dev/null 2>&1; then
+              echo "macOS: rustc and rustup are both missing from PATH." >&2
+              exit 1
+            fi
+            rustup_bin="$(command -v rustup)"
+            echo "macOS: recreating rustup proxies in $cargo_bin."
+            for proxy in cargo rustc rustdoc rustfmt cargo-clippy clippy-driver cargo-fmt; do
+              ln -sfn "$rustup_bin" "$cargo_bin/$proxy"
+            done
+          fi
+          echo "$cargo_bin" >> "$GITHUB_PATH"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.rust-targets }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.name }}
+          # cache-bin cleanup removes pre-existing ~/.cargo/bin entries
+          # (rustc, cargo, rustup). That is fine on ephemeral hosted runners
+          # and destructive on the persistent self-hosted Mac.
+          cache-bin: ${{ (matrix.name == 'macos-universal' && inputs.use_self_hosted_macos == true) && 'false' || 'true' }}
           workspaces: |
             . -> target
             apps/desktop/src-tauri -> target
@@ -443,12 +471,33 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: apps/mobile/package-lock.json
+      # Same persistent-runner rustup repair as the desktop job.
+      - name: restore rustup proxies on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+          mkdir -p "$cargo_bin"
+          if ! command -v rustc >/dev/null 2>&1; then
+            if ! command -v rustup >/dev/null 2>&1; then
+              echo "macOS: rustc and rustup are both missing from PATH." >&2
+              exit 1
+            fi
+            rustup_bin="$(command -v rustup)"
+            echo "macOS: recreating rustup proxies in $cargo_bin."
+            for proxy in cargo rustc rustdoc rustfmt cargo-clippy clippy-driver cargo-fmt; do
+              ln -sfn "$rustup_bin" "$cargo_bin/$proxy"
+            done
+          fi
+          echo "$cargo_bin" >> "$GITHUB_PATH"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.targets && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: home-node-${{ matrix.name }}
+          cache-bin: ${{ (matrix.name == 'macos-universal' && inputs.use_self_hosted_macos == true) && 'false' || 'true' }}
       - name: install Linux build dependencies
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev
