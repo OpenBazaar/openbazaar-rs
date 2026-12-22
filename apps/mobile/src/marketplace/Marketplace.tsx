@@ -38,6 +38,7 @@ import { useDesktopUpdater } from "./useDesktopUpdater";
 import { fetchNetwork } from "../nodeWallet";
 import { LightningOrderPayment } from "./LightningPayment";
 import { priceDrops, rememberPrices, savedHashesAfterRefresh, sameWatches, signedPrice, type WatchedListing } from "../priceNotices";
+import { applyResolvedTheme, persistThemePreference, readThemePreference, resolveTheme, syncDesktopWindowTheme, type ResolvedTheme, type ThemePreference } from "../theme";
 import { fetchProfile, formatPrice, setRole } from "../seller";
 import { readSalesSeen, salesBadge, salesSeenSnapshot, writeSalesSeen, type SaleSight, type SalesSeen } from "../salesBadge";
 import { Onboarding } from "./Onboarding";
@@ -123,7 +124,12 @@ function readCollapsed() { try { return localStorage.getItem("ob-sidebar-collaps
 function fiat(sats: number, rates: RateTable, currency: CurrencyCode) { const r = rates[currency]; return r ? new Intl.NumberFormat("en-US", { style: "currency", currency }).format(sats / 1e8 * r) : null; }
 function btc(sats: number) { return `${(sats / 1e8).toFixed(8).replace(/0+$/, "").replace(/\.$/, "")} BTC`; }
 export function Money({ sats, rates, currency, large = false }: { sats: number; rates: RateTable; currency: CurrencyCode; large?: boolean }) { const estimate = fiat(sats, rates, currency); return <div className={`ob-money ${large ? "ob-money-large" : ""}`}><span>{sats.toLocaleString("en-US")} <small>sats</small></span>{estimate && <span className="ob-estimate" title={`Estimated value in ${currency}`}>≈ {estimate}</span>}</div>; }
-function Brand({ theme }: { theme: "light" | "dark" }) { return <span className="ob-brand"><span className="ob-brand-icon"><img src={theme === "light" ? "brand/ob-market-logo-light.png" : "brand/ob-market-logo-256.png"} alt="" width={42} height={42}/></span><span>OpenBazaar<span className="ob-brand-dot">.</span></span></span>; }
+function Brand({ theme }: { theme: ResolvedTheme }) { return <span className="ob-brand"><span className="ob-brand-icon"><img src={theme === "light" ? "brand/ob-market-logo-light.png" : "brand/ob-market-logo-256.png"} alt="" width={42} height={42}/></span><span>OpenBazaar<span className="ob-brand-dot">.</span></span></span>; }
+function editableTarget(target: EventTarget | null) {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+}
 
 export type Section = "discover" | "saved" | "orders" | "bag" | "addresses" | "safety" | "wallet" | "store-labels" | "home-node" | "browsers" | "lightning" | "zcash" | "monero" | "tor" | "updates" | "follows" | "classifieds" | "stores" | StoreSection;
 type StoreSection = "storefront" | "listings" | "coupons" | "sales" | "store";
@@ -211,8 +217,27 @@ export default function Marketplace() {
   const [cart, setCart] = useState<CartLine[]>(() => { try { const a = JSON.parse(localStorage.getItem("ob-shop-cart") ?? "[]"); return Array.isArray(a) ? a.filter(l => typeof l.hash === "string" && Number.isInteger(l.quantity) && l.quantity > 0 && l.quantity <= 99) : []; } catch { return []; } });
   const [menu, setMenu] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [theme, setTheme] = useState<"light" | "dark">(() => { try { const t = localStorage.getItem("ob-theme"); if (t === "light" || t === "dark") return t; } catch {} return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"; });
-  useEffect(() => { document.documentElement.dataset.obTheme = theme; try { localStorage.setItem("ob-theme", theme); } catch {} }, [theme]);
+  const [themePreference, setThemePreference] = useState<ThemePreference>(readThemePreference);
+  const [theme, setTheme] = useState<ResolvedTheme>(() => resolveTheme(readThemePreference()));
+  useEffect(() => {
+    const resolved = resolveTheme(themePreference);
+    setTheme(resolved);
+    applyResolvedTheme(resolved);
+    persistThemePreference(themePreference);
+    syncDesktopWindowTheme(themePreference);
+  }, [themePreference]);
+  useEffect(() => {
+    if (themePreference !== "auto") return;
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = () => {
+      const resolved = resolveTheme("auto");
+      setTheme(resolved);
+      applyResolvedTheme(resolved);
+      syncDesktopWindowTheme("auto");
+    };
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, [themePreference]);
   const [toast, setToast] = useState<ToastNotice>("");
   const toastMessage = typeof toast === "string" ? toast : toast.message;
   const toastAction = typeof toast === "string" ? undefined : toast.action;
@@ -541,7 +566,19 @@ export default function Marketplace() {
     document.addEventListener("keydown", trap);
     return () => { document.removeEventListener("keydown", trap); previous?.focus(); };
   }, [menu, mobile]);
-  useEffect(() => { const onKey = (e: KeyboardEvent) => { if ((e.metaKey || e.ctrlKey) && e.key === "k") { e.preventDefault(); if (searchRef.current) searchRef.current.focus(); else { focusSearch.current = true; navigate("discover"); } } if (e.key === "Escape") { if (settingsOpen) { setSettingsOpen(false); settingsToggleRef.current?.focus(); } else setMenu(false); } }; document.addEventListener("keydown", onKey); return () => document.removeEventListener("keydown", onKey); }, [settingsOpen]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const focusSearchBar = () => {
+        if (searchRef.current) searchRef.current.focus();
+        else { focusSearch.current = true; jumpToSearch(); }
+      };
+      if ((e.metaKey || e.ctrlKey) && e.key === "k") { e.preventDefault(); focusSearchBar(); return; }
+      if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey && !editableTarget(e.target)) { e.preventDefault(); focusSearchBar(); return; }
+      if (e.key === "Escape") { if (settingsOpen) { setSettingsOpen(false); settingsToggleRef.current?.focus(); } else setMenu(false); }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [settingsOpen]);
   const allowed = useMemo(() => catalog ? visibleListings(catalog.listings, catalog.store.contentRating, safety, labels) : [], [catalog, safety, labels]);
   const categories = useMemo(() => publicMode ? [...CATEGORY_NAMES] : CATEGORY_NAMES.filter(name => new Set(allowed.map(topCategory)).has(name)), [allowed, publicMode]);
   const savedCount = useMemo(() => allowed.filter(l => saved.includes(l.hash)).length, [allowed, saved]);
@@ -584,6 +621,25 @@ export default function Marketplace() {
     setCategory(nextCategory);
     setPage({ name: "browse" });
     shopHistory.section({ section: next, category: nextCategory, page: { name: "browse" } });
+  }
+  /** Jump to Marketplace results without clearing the query (unlike `navigate`). */
+  function jumpToSearch(nextQuery?: string) {
+    if (nextQuery !== undefined) setQuery(nextQuery);
+    setSettingsOpen(false);
+    setMenu(false);
+    setNewListing(0);
+    setFilters(emptyFilters());
+    setSellerScope("all");
+    setCategory(null);
+    setSection("discover");
+    setPage({ name: "browse" });
+    content.current?.scrollTo({ top: 0, behavior: "instant" });
+    shopHistory.section({ section: "discover", category: null, page: { name: "browse" } });
+  }
+  function onMarketplaceSearch(value: string) {
+    setQuery(value);
+    if (section !== "discover" || page.name !== "browse") jumpToSearch(value);
+    else setPage({ name: "browse" });
   }
   function toggleSaved(listing: ListingHeader) {
     const exists = saved.includes(listing.hash);
@@ -657,7 +713,6 @@ export default function Marketplace() {
   const inSettings = ["safety", "addresses", "store-labels", "home-node", "browsers", "lightning", "zcash", "monero", "tor", "updates", "follows"].includes(section);
   const inStore = STORE_SECTIONS.includes(navSection);
   const merchantWorkspace = inStore && (page.name === "browse" || page.name === "sale");
-  const browsing = page.name === "browse" && (section === "discover" || (section === "saved" && saved.length > 0));
   const verdictOf = (listing: ListingHeader) => catalog ? safetyVerdict(listing, catalog.store.contentRating, safety, labels) : { action: "show" as const };
   const detailVerdict = page.name === "detail" ? verdictOf(page.listing) : null;
 
@@ -763,11 +818,30 @@ export default function Marketplace() {
             </>
           )}
         </div>
+        <div className="ob-search ob-topbar-search">
+          <Icon name="search" size={18}/>
+          <input
+            ref={searchRef}
+            aria-label="Search stores and listings"
+            placeholder="Search marketplace"
+            value={query}
+            onChange={e => onMarketplaceSearch(e.target.value)}
+            onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); jumpToSearch(); searchRef.current?.blur(); } }}
+          />
+          {query ? <button type="button" className="ob-icon-button" aria-label="Clear search" onClick={() => setQuery("")}><Icon name="close" size={16}/></button> : <kbd>/</kbd>}
+        </div>
         <div className="ob-topbar-right">
           {openSignIn && <button className="ob-secondary" type="button" onClick={openSignIn}>Sign in</button>}
           {publicMode ? <div className="ob-network-pill" role="status"><span className="ob-status-dot" aria-hidden="true"/><span>Public</span></div> : direct ? null : nodeAvailable ? <NetworkBadge/> : null}
           <button type="button" className={`ob-topbar-bag${navSection === "bag" ? " is-active" : ""}`} aria-label="Your bag" title="Your bag" aria-current={navSection === "bag" ? "page" : undefined} onClick={() => navigate("bag")}><Icon name="bag" size={17}/>{cartCount > 0 && <span className="ob-topbar-bag-count">{cartCount}</span>}</button>
-          <button className="ob-theme-toggle" role="switch" aria-checked={theme === "dark"} aria-label="Dark mode" title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"} onClick={() => setTheme(t => t === "dark" ? "light" : "dark")}><Icon name={theme === "dark" ? "moon" : "sun"} size={17}/><span className="ob-theme-track"><span/></span></button>
+          <label className="ob-theme-picker">
+            <span className="ob-sr-only">Appearance</span>
+            <select aria-label="Appearance" value={themePreference} onChange={e => setThemePreference(e.target.value as ThemePreference)} title="Appearance">
+              <option value="auto">Automatic</option>
+              <option value="light">Light</option>
+              <option value="dark">Dark</option>
+            </select>
+          </label>
         </div>
       </header>
       <HomeNodeBadge/>
@@ -777,7 +851,6 @@ export default function Marketplace() {
       {section !== "updates" && <UpdateBanner updater={updater}/>}
       <main className="ob-content" id="ob-content" ref={content}>
         <div className="ob-content-inner">
-          {browsing && <div className="ob-discovery-bar"><div className="ob-search"><Icon name="search" size={18}/><input ref={searchRef} aria-label="Search stores and listings" placeholder="Search marketplace" value={query} onChange={e => { setQuery(e.target.value); setPage({ name: "browse" }); }}/>{query ? <button className="ob-icon-button" aria-label="Clear search" onClick={() => setQuery("")}><Icon name="close" size={16}/></button> : <kbd>⌘ K</kbd>}</div></div>}
           {utilityView ?? (loading ? <div className="ob-loading" role="status"><span className="ob-spinner"/><h1>{offline || !hasNodeHost() ? "Opening store" : "Loading products"}</h1><p>{offline || !hasNodeHost() ? "Reading public listings…" : "Connecting to your marketplace…"}</p></div> : loadError || !catalog ? <Empty icon="globe" title={offline ? "No node on this device" : "Unable to connect"} text={loadError || "Your node could not be reached."}>{offline && <OpenStoreForm value={storeDraft} busy={loading} onChange={setStoreDraft} onOpen={(url) => void load(url)}/>}<button className="ob-primary" onClick={() => void load()}>Try again <Icon name="arrow" size={16}/></button></Empty> : page.name === "store" ? <CatalogStore storeId={page.storeId} followable={followable(page.storeId)} onFollowChanged={message => void followChanged(message)} store={catalog.stores.find(store => store.key === page.storeId) ?? null} listings={openedShop?.id === page.storeId ? openedShop.listings : allowed.filter(listing => listing.storeId === page.storeId)} {...money} revealed={revealed} onReveal={hash => setRevealed(list => [...list, hash])} verdictOf={verdictOf} onOpen={listing => open(listing, page.storeId)} onStore={openStore} backLabel={section === "stores" ? "Back to stores" : undefined} onBack={() => shopHistory.back()}/> : page.name === "detail" && detailVerdict && detailVerdict.action !== "show" && !revealed.includes(page.listing.hash) ? <SafetyInterstitial reason={detailVerdict.reason} onShow={() => setRevealed(r => [...r, page.listing.hash])} onBack={() => shopHistory.back()} backLabel={page.fromStore ? "Back to store" : "Back to products"}/> : page.name === "detail" ? <><ProductDetail key={page.listing.hash} guest={!!direct || publicMode} own={!!profile.data && page.listing.storeId === profile.data.storeKey} follow={followable(page.listing.storeId) && <FollowButton storeId={page.listing.storeId} onChanged={message => void followChanged(message)}/>} onEdit={() => navigate("listings")} listing={page.listing} alternatives={page.listing.product ? allowed.filter(l => l.product === page.listing.product && l.hash !== page.listing.hash) : []} onAlternative={open} {...money} saved={saved.includes(page.listing.hash)} onSave={() => toggleSaved(page.listing)} onBack={() => shopHistory.back()} backLabel={page.fromStore ? "Back to store" : "Back to products"} onStore={() => openStore(page.listing.storeId)} onAdd={pick => addToBag(page.listing, pick)} onBuy={pick => shopHistory.page({ section, category, page: { name: "checkout", lines: [{ hash: page.listing.hash, variant: pick.variant, quantity: pick.quantity }], returnTo: page.listing, ...(page.fromStore ? { fromStore: page.fromStore } : {}) } })}/><HideActions listing={page.listing} settings={safety} onChange={next => { setSafety(next); shopHistory.backToBrowse(); setToast("Hidden on this device. Undo in Content filters."); }}/></> : page.name === "checkout" && (direct || publicMode) ? (() => { const checkoutListing = page.returnTo ?? (page.lines.length === 1 ? catalog.listings.find(l => l.hash === page.lines[0].hash) : undefined); const checkoutVendorUrl = direct || (checkoutListing ? storeAddresses.get(checkoutListing.storeId) : undefined); return <DirectPay listing={checkoutListing} vendorUrl={checkoutVendorUrl} settlement="direct" onBack={() => shopHistory.back()} backLabel={page.returnTo ? "Back to product" : "Back to bag"}/>; })() : page.name === "checkout" ? <MarketplaceCheckout lines={page.lines} catalog={catalog} {...money} backLabel={page.returnTo ? "Back to product" : "Back to bag"} onBack={() => shopHistory.back()} onDone={receipt => { const bought = new Set(receipt.orders.flatMap(o => o.lines.map(l => l.listingHash))); setCart(c => c.filter(l => !bought.has(l.hash))); shopHistory.replace({ section, category, page: { name: "receipt", receipt } }); }}/> : page.name === "receipt" ? <CheckoutConfirmation receipt={page.receipt} {...money} onBrowse={() => navigate("discover")}/> : section === "bag" ? <Bag catalog={catalog} lines={cart} {...money} onChange={(key, quantity) => setCart(c => quantity === 0 ? c.filter(l => lineKey(l) !== key) : c.map(l => lineKey(l) === key ? { ...l, quantity } : l))} onCheckout={() => shopHistory.page({ section, category, page: { name: "checkout", lines: cart } })} onBrowse={() => navigate("discover")} onRetry={() => void load()}/> : section === "store-labels" ? <div className="ob-settings-page"><header className="ob-settings-heading"><h1>Store labels</h1><p>Set the content ratings buyers see for your store and listings.</p></header><VendorLabelPicker catalog={catalog} onCatalog={setCatalog}/></div> : <>
             <section className="ob-catalog" aria-labelledby="ob-catalog-title"><div className="ob-section-heading"><div><h1 id="ob-catalog-title">{section === "saved" ? "Saved goods" : query ? `Results for “${query}”` : category ? category : "All products"}<span aria-label={`${visible.length} products`}>{visible.length}</span></h1></div><div className="ob-sort-row">{section === "discover" && hasMixedSellers && <div className="ob-seller-scope" role="group" aria-label="Filter by seller type"><button type="button" aria-pressed={sellerScope === "all"} onClick={() => setSellerScope("all")}>All</button><button type="button" aria-pressed={sellerScope === "live"} onClick={() => setSellerScope("live")}>Live sellers <span>{liveCount}</span></button></div>}<label className="ob-sort">Sort by <select aria-label="Sort goods" value={sort} onChange={e => setSort(e.target.value)}><option value="name">Name</option><option value="newest">Newest first</option><option value="price-asc">Price: low to high</option><option value="price-desc">Price: high to low</option></select></label><label className="ob-sort">Per page <select aria-label="Products per page" value={pageSize} onChange={e => setPageSize(Number(e.target.value))}><option value={24}>24</option><option value={48}>48</option></select></label></div></div>
               <div className="ob-filter-row" role="group" aria-label="Filter by category"><button className={`ob-filter ${!category ? "is-active" : ""}`} aria-pressed={!category} onClick={() => setCategory(null)}><Icon name="grid" size={15}/>All goods</button>{categories.map(c => <button key={c} className={`ob-filter ${category === c ? "is-active" : ""}`} aria-pressed={category === c} onClick={() => setCategory(c)}><Icon name={categoryIcons.get(c) ?? "grid"} size={15}/>{c}</button>)}</div>
@@ -807,7 +880,8 @@ export function ProductImage({ listing, image = listing.images[0], ...props }: {
   const [open, setOpen] = useState(false);
   useEffect(() => { setGallery(Boolean(frame.current?.closest(".ob-gallery"))); }, [image]);
   const src = photo(listing);
-  const placeholder = <Icon name={categoryIcons.get(topCategory(listing)) ?? "bag"} size={55}/>;
+  const category = topCategory(listing);
+  const placeholder = <><span className="ob-product-placeholder-mark" aria-hidden="true"><Icon name={categoryIcons.get(category) ?? "bag"} size={28}/></span><span>{category || "No photo"}</span></>;
   return <div ref={frame} className={`ob-product-image ${src || image ? "" : "ob-product-placeholder"} ${props.className ?? ""}`}>{image ? <MediaImage hash={image} alt={listing.title} fallback={placeholder}/> : src ? <img src={src} alt={listing.title} loading="lazy"/> : placeholder}{gallery && image ? <button type="button" className="ob-photo-zoom" aria-label="View photo larger" onClick={() => setOpen(true)}>View larger</button> : null}{open && image ? <PhotoZoom hash={image} title={listing.title} onClose={() => setOpen(false)}/> : null}</div>;
 }
 export function ProductCard({ listing, rates, currency, saved, onSave, onOpen, onStore }: { listing: ListingHeader; rates: RateTable; currency: CurrencyCode; saved: boolean; onSave?: () => void; onOpen: () => void; onStore?: () => void }) {

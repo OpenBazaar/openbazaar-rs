@@ -24,7 +24,7 @@ test('shopping and settings are separate; browsing preferences persist and apply
   await expect(page.getByRole('navigation', { name: 'Settings', exact: true })).toBeHidden()
   await contentFilters(page)
   await expect(page.getByRole('navigation', { name: 'Settings', exact: true })).toBeHidden()
-  await expect(page.getByLabel('Search stores and listings', { exact: true })).toHaveCount(0)
+  await expect(page.getByLabel('Search stores and listings', { exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Content rating', exact: true })).toHaveCount(0)
   await page.getByLabel('Sensitive listings', { exact: true }).selectOption('cover')
   await page.getByRole('switch', { name: 'Hide weapons', exact: true }).check()

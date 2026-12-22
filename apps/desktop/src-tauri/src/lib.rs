@@ -43,6 +43,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             home_node_mode,
             set_home_node_mode,
+            set_theme,
             update_status,
             check_for_updates,
             install_available_update,
@@ -147,13 +148,39 @@ fn open_main_window(
         .title("OpenBazaar")
         .inner_size(960.0, 720.0)
         .resizable(true)
-        .background_color(tauri::window::Color(0x0b, 0x17, 0x24, 0xff))
+        // Follow the OS until the shop page reports its preference via `set_theme`.
+        .theme(None)
+        .background_color(window_background(None))
         .initialization_script(format!(
             "window.__OB_NODE_ORIGIN__ = {origin:?}; {}",
             build::init_script()
         ))
         .build()
         .map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+fn window_background(theme: Option<tauri::Theme>) -> tauri::window::Color {
+    match theme {
+        Some(tauri::Theme::Light) => tauri::window::Color(0xf8, 0xfa, 0xfc, 0xff),
+        _ => tauri::window::Color(0x0b, 0x17, 0x24, 0xff),
+    }
+}
+
+/// Match the native title bar (and window background) to the shop's appearance.
+/// `theme` is `"light"`, `"dark"`, or omitted/`null` for Automatic (follow the OS).
+#[tauri::command]
+fn set_theme(app: AppHandle, theme: Option<String>) -> Result<(), String> {
+    let resolved = match theme.as_deref() {
+        Some("light") => Some(tauri::Theme::Light),
+        Some("dark") => Some(tauri::Theme::Dark),
+        _ => None,
+    };
+    let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
+        return Ok(());
+    };
+    let _ = window.set_theme(resolved);
+    let _ = window.set_background_color(Some(window_background(resolved)));
     Ok(())
 }
 
