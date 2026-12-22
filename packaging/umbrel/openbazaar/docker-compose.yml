@@ -8,7 +8,7 @@ services:
       APP_PORT: 8790
 
   ob-node:
-    image: ghcr.io/openbazaar/ob-node:0.1.0-alpha.25@sha256:76b1820033e99cd552fb110264d56c386d71fd199c8e9393b97d3b72794827e7
+    image: ghcr.io/openbazaar/ob-node:0.1.0-alpha.25@sha256:71f8aa5524834b403ca83cdb9790e271ce6fd2943ebcb8c442bb4ffbef95f209
     # The image's entrypoint (packaging/railway/vendor.sh) replaces --tor with
     # a C tor sidecar for Railway. Run ob-node itself so --tor runs Tor inside
     # the node, as the systemd unit does.
