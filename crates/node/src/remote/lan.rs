@@ -6,17 +6,21 @@
 //! signed exactly as over Tor, so the LAN adds speed and nothing else. Every
 //! answer, including an error, uses a new response nonce. The counter half of
 //! that nonce is stored in the data directory, so a restart cannot seal the
-//! next answer with a nonce this node already used. The only plaintext is the
-//! setup page (`GET /`), served while no device is paired or for 10 minutes
-//! after `ob-node pair --lan-page`. It shows a pairing code and, on first run
-//! only, lets whoever sees it approve a request. That is the LAN setup risk
+//! next answer with a nonce this node already used. The only plaintext is
+//! `GET /`: the setup page while no device is paired (or for 10 minutes after
+//! `ob-node pair --lan-page`), and a paired status page once a device is
+//! paired. The setup page shows a pairing code and, on first run only, lets
+//! whoever sees it approve a request. That is the LAN setup risk
 //! `docs/home-node.md` describes.
 
 use std::io::{ErrorKind, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
+
+use bitcoin::hashes::{sha256, Hash};
+use data_encoding::BASE64;
 
 use super::gateway::{self, Entry};
 use super::pair_cli::qr_svg;
@@ -156,7 +160,7 @@ pub(crate) fn serve(node: &Node, addr: SocketAddr, main_port: u16, stop: &Atomic
     } else {
         announce(&ips, port)
     };
-    eprintln!("ob-node: LAN channel on port {port} (encrypted to the node key); setup page at http://openbazaar.local:{port}/ while no device is paired");
+    eprintln!("ob-node: LAN channel on port {port} (encrypted to the node key); setup page at http://openbazaar.local:{port}/ while no device is paired, status page once paired");
     std::thread::scope(|scope| {
         while !stop.load(Ordering::Relaxed) {
             match listener.accept() {
@@ -227,7 +231,7 @@ pub(crate) fn respond(node: &Node, raw: &[u8], main_port: u16) -> Vec<u8> {
             )
         }
         ("GET", "/") if page_open(node) => page(node),
-        ("GET", "/") if decision(node).is_some() => closed_result(node),
+        ("GET", "/") if !first_run(node) => paired_status(node),
         ("GET", "/setup/decide") => see_other(
             decision(node)
                 .as_deref()
@@ -370,39 +374,38 @@ fn page(node: &Node) -> Vec<u8> {
         words = escape(&code_words),
         mins = code.expires_in(Instant::now()).as_secs().div_ceil(60),
     );
-    let mut response =
-        http_response_cors("200 OK", "text/html; charset=utf-8", html.as_bytes(), None);
-    insert_headers(
-        &mut response,
-        "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'self'; frame-ancestors 'none'\r\n\
-         Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n",
-    );
-    response
+    html_response("200 OK", &html, None)
 }
 
-fn insert_headers(response: &mut Vec<u8>, headers: &str) {
-    if let Some(end) = response.windows(4).position(|window| window == b"\r\n\r\n") {
-        response.splice(end + 2..end + 2, headers.bytes());
-    }
+/// Once a device is paired, Umbrel/Start9 and similar hosts still open port
+/// 8790 from the app icon. Show that the node is running — never a pairing
+/// code, token, or passphrase.
+fn paired_status(node: &Node) -> Vec<u8> {
+    let noted = decision(node)
+        .map(|message| format!("<p class=result>{}</p>", escape(&message)))
+        .unwrap_or_default();
+    let html = format!(
+        "<!doctype html><html lang=en><head><meta charset=utf-8>\
+         <meta name=viewport content=\"width=device-width, initial-scale=1\">\
+         <title>OpenBazaar home node</title><style>{style}</style></head><body>\
+         <header><div class=wrap>\
+         <p class=brand>OpenBazaar</p>\
+         <h1>Your home node is running</h1>\
+         <p class=lead>This node is paired and ready. Open the OpenBazaar app on your phone or computer to connect.</p>\
+         </div></header><main>\
+         {noted}\
+         <p class=note>In the OpenBazaar desktop or mobile app, open your home node connection. \
+This page is only on your home network and does not show pairing codes once a device is paired.</p>\
+         </main></body></html>",
+        style = STYLE,
+        noted = noted,
+    );
+    html_response("200 OK", &html, None)
 }
 
 fn see_other(message: &str) -> Vec<u8> {
     let body = result_body(message, true);
-    format!(
-        "HTTP/1.1 303 See Other\r\nLocation: /\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n{body}",
-        body.len()
-    )
-    .into_bytes()
-}
-
-fn closed_result(node: &Node) -> Vec<u8> {
-    let message = decision(node).unwrap_or_else(|| "The setup page is closed.".into());
-    let body = result_body(&message, false);
-    format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n{body}",
-        body.len()
-    )
-    .into_bytes()
+    html_response("303 See Other", &body, Some("Location: /\r\n"))
 }
 
 fn result_body(message: &str, refresh_home: bool) -> String {
@@ -422,6 +425,33 @@ fn result_body(message: &str, refresh_home: bool) -> String {
         style = STYLE,
         message = escape(message),
     )
+}
+
+/// One CSP for every LAN HTML page: no scripts, styles only by hash of the
+/// inlined sheet (no `'unsafe-inline'`), QR SVG may use data URLs, forms post
+/// back to this origin. Built here so we never stack a second CSP on top of
+/// the API default from [`http_response_cors`].
+fn page_csp() -> &'static str {
+    static CSP: OnceLock<String> = OnceLock::new();
+    CSP.get_or_init(|| {
+        let hash = BASE64.encode(&sha256::Hash::hash(STYLE.as_bytes()).to_byte_array());
+        format!(
+            "default-src 'none'; style-src 'sha256-{hash}'; img-src data:; form-action 'self'; frame-ancestors 'none'"
+        )
+    })
+}
+
+fn html_response(status: &str, body: &str, extra: Option<&str>) -> Vec<u8> {
+    let extra = extra.unwrap_or("");
+    let header = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\
+         Connection: close\r\nCache-Control: no-store\r\nPragma: no-cache\r\n\
+         X-Content-Type-Options: nosniff\r\nContent-Security-Policy: {}\r\n\
+         X-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n{extra}\r\n{body}",
+        body.len(),
+        page_csp(),
+    );
+    header.into_bytes()
 }
 
 fn bare(status: &str) -> Vec<u8> {

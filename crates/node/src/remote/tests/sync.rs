@@ -8,7 +8,7 @@ use super::super::lan;
 use super::super::protocol::{lan_open_response, lan_response_nonce, lan_seal_request};
 use super::super::sync::{diff, etag};
 use super::*;
-use crate::harness::hash_of;
+use crate::harness::{hash_of, TempDir};
 
 /// A device's replica: what it applies from each sync answer.
 #[derive(Default)]
@@ -386,16 +386,108 @@ fn a_captured_lan_envelope_cannot_reveal_an_earlier_answer() {
     );
 }
 
-#[test]
-fn the_setup_page_shows_a_code_on_first_run_only() {
-    let (_dir, node) = home();
-    let page = String::from_utf8(lan::respond(
-        &node,
+fn lan_get(node: &Node) -> String {
+    String::from_utf8(lan::respond(
+        node,
         b"GET / HTTP/1.1\r\nHost: openbazaar.local:8790\r\n\r\n",
         MAIN_PORT,
     ))
-    .unwrap();
+    .unwrap()
+}
+
+fn response_head(response: &str) -> &str {
+    response
+        .split_once("\r\n\r\n")
+        .map(|(head, _)| head)
+        .unwrap_or(response)
+}
+
+fn csp_headers(response: &str) -> Vec<&str> {
+    response_head(response)
+        .lines()
+        .filter(|line| {
+            line.to_ascii_lowercase()
+                .starts_with("content-security-policy:")
+        })
+        .collect()
+}
+
+#[test]
+fn the_setup_page_sends_one_csp_that_allows_its_styles() {
+    let (_dir, node) = home();
+    let page = lan_get(&node);
     assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+    let policies = csp_headers(&page);
+    assert_eq!(
+        policies.len(),
+        1,
+        "duplicate CSP headers make browsers enforce the stricter one: {policies:?}"
+    );
+    let policy = policies[0].to_ascii_lowercase();
+    assert!(
+        policy.contains("default-src 'none'"),
+        "scripts stay blocked: {policy}"
+    );
+    assert!(
+        policy.contains("style-src")
+            && (policy.contains("'unsafe-inline'") || policy.contains("'sha256-")),
+        "inline setup styles must be allowed by the only CSP: {policy}"
+    );
+    assert!(page.contains("<style"), "{page}");
+    assert!(
+        page.contains("background: #f8fafc") || page.contains("background:#f8fafc"),
+        "{page}"
+    );
+}
+
+#[test]
+fn a_paired_node_serves_a_status_page_on_the_lan_port_after_restart() {
+    let dir = TempDir::new();
+    let node = open_home(&dir);
+    let _phone = first_device(&node);
+    let token = node.pairing_token().to_string();
+    let page_before = lan_get(&node);
+    assert!(page_before.starts_with("HTTP/1.1 200"), "{page_before}");
+    assert!(
+        page_before.contains("Your home node is running")
+            || page_before.contains("Phone was approved"),
+        "{page_before}"
+    );
+    drop(node);
+
+    let node = open_home(&dir);
+    let page = lan_get(&node);
+    assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+    assert!(page.contains("Your home node is running"), "{page}");
+    assert!(
+        page.contains("Open the OpenBazaar app") || page.contains("desktop or mobile app"),
+        "{page}"
+    );
+    assert!(page.contains("<style"), "{page}");
+    let policies = csp_headers(&page);
+    assert_eq!(policies.len(), 1, "{policies:?}");
+    assert!(
+        policies[0].to_ascii_lowercase().contains("style-src"),
+        "{}",
+        policies[0]
+    );
+    assert!(!page.contains(&token), "pairing token leaked");
+    assert!(!page.contains("pairing.token"), "{page}");
+    assert!(
+        !page.contains("class=words"),
+        "pairing words shown after pairing"
+    );
+    assert!(!page.contains("action=/setup/decide"), "{page}");
+    assert!(!page.contains("vault"), "{page}");
+    assert!(!page.contains("passphrase"), "{page}");
+}
+
+#[test]
+fn the_setup_page_shows_a_code_on_first_run_only() {
+    let (_dir, node) = home();
+    let page = lan_get(&node);
+    assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+    assert_eq!(csp_headers(&page).len(), 1, "{}", page);
     assert!(page.contains("Content-Security-Policy: default-src 'none'"));
     assert!(page.contains("<svg"));
     let again = String::from_utf8(lan::respond(
@@ -441,7 +533,10 @@ fn the_setup_page_shows_a_code_on_first_run_only() {
         .next()
         .unwrap()
         .to_string();
-    let form = format!("id={}&approve=1&csrf={csrf}", asked["requestId"].as_str().unwrap());
+    let form = format!(
+        "id={}&approve=1&csrf={csrf}",
+        asked["requestId"].as_str().unwrap()
+    );
     let get_decide = String::from_utf8(lan::respond(
         &node,
         b"GET /setup/decide HTTP/1.1\r\nHost: openbazaar.local:8790\r\n\r\n",
@@ -463,7 +558,10 @@ fn the_setup_page_shows_a_code_on_first_run_only() {
     // Missing CSRF nonce is refused.
     let no_csrf_form = format!("id={}&approve=1", asked["requestId"].as_str().unwrap());
     let no_csrf = format!("POST /setup/decide HTTP/1.1\r\nHost: openbazaar.local:8790\r\nContent-Length: {}\r\n\r\n{no_csrf_form}", no_csrf_form.len());
-    assert!(lan::respond(&node, no_csrf.as_bytes(), MAIN_PORT).starts_with(b"HTTP/1.1 403"), "missing CSRF nonce should be rejected");
+    assert!(
+        lan::respond(&node, no_csrf.as_bytes(), MAIN_PORT).starts_with(b"HTTP/1.1 403"),
+        "missing CSRF nonce should be rejected"
+    );
     assert!(node.remote.devices().list().is_empty());
     // Valid CSRF nonce and no evil origin succeeds.
     let decide = format!("POST /setup/decide HTTP/1.1\r\nHost: openbazaar.local:8790\r\nContent-Length: {}\r\n\r\n{form}", form.len());
@@ -472,14 +570,11 @@ fn the_setup_page_shows_a_code_on_first_run_only() {
     assert!(posted.contains("Phone was approved"), "{posted}");
     assert!(posted.contains("Location: /"), "{posted}");
     assert_eq!(node.remote.devices().list().len(), 1);
-    let closed = String::from_utf8(lan::respond(
-        &node,
-        b"GET / HTTP/1.1\r\nHost: openbazaar.local:8790\r\n\r\n",
-        MAIN_PORT,
-    ))
-    .unwrap();
+    let closed = lan_get(&node);
     assert!(closed.starts_with("HTTP/1.1 200"), "{closed}");
     assert!(closed.contains("Phone was approved"), "{closed}");
+    assert!(closed.contains("Your home node is running"), "{closed}");
+    assert_eq!(csp_headers(&closed).len(), 1, "{closed}");
     assert!(
         !closed.contains("action=/setup/decide") && !closed.contains("class=words"),
         "a paired node does not offer another code or an approve form"
