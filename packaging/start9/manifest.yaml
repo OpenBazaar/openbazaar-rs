@@ -7,9 +7,9 @@
 # and scripts/procedures/migrations.ts must name the same release.
 id: openbazaar
 title: OpenBazaar
-version: 0.0.24
+version: 0.0.25
 release-notes: |
-  * ob-node 0.1.0-alpha.24 (testnet4 only: test coins, no real money).
+  * ob-node 0.1.0-alpha.25 (testnet4 only: test coins, no real money).
   * First StartOS package: the remote-access home node with Tor built in,
     the LAN setup page for pairing, and StartOS backups of its data.
 license: MIT

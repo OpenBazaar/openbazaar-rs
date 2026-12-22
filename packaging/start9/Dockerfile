@@ -5,7 +5,7 @@
 # Built by the Makefile beside it, once per architecture. To package a local
 # build instead of a release, pass --build-arg OB_NODE_IMAGE=<image> (README.md).
 
-ARG OB_NODE_TAG=0.1.0-alpha.24
+ARG OB_NODE_TAG=0.1.0-alpha.25
 ARG OB_NODE_IMAGE=ghcr.io/openbazaar/ob-node:${OB_NODE_TAG}
 
 FROM mikefarah/yq:4 AS yq
