@@ -39,9 +39,32 @@ export function Addresses() {
   const [notice, setNotice] = useState("");
   async function load() { setLoading(true); setError(""); try { setAddresses(await fetchAddresses()); } catch (e) { setError(e instanceof Error ? e.message : "The address book could not be loaded."); } finally { setLoading(false); } }
   useEffect(() => { void load(); }, []);
-  async function save(e: FormEvent) { e.preventDefault(); if (busy) return; setBusy(true); setError(""); try { if (editing) await updateAddress(editing, form); else await createAddress(form); setEditing(undefined); setNotice("Address saved on your node."); await load(); } catch (e) { setError(e instanceof Error ? e.message : "The address could not be saved."); } finally { setBusy(false); } }
+  async function save(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (busy) return;
+    const missing = addressFields.filter(f => f.key !== "street2" && !(form[f.key] ?? "").trim()).map(f => f.label);
+    if (missing.length) {
+      setError(`To save the address, fill in: ${missing.join(", ")}.`);
+      e.currentTarget.querySelector<HTMLElement>("input:invalid")?.focus();
+      return;
+    }
+    const cleaned: AddressInput = { ...form, label: form.label.trim(), name: form.name.trim(), street: form.street.trim(), street2: form.street2?.trim() ?? "", city: form.city.trim(), region: form.region.trim(), postalCode: form.postalCode.trim(), country: form.country.trim() };
+    setBusy(true);
+    setError("");
+    try {
+      if (editing) await updateAddress(editing, cleaned);
+      else await createAddress(cleaned);
+      setEditing(undefined);
+      setNotice("Address saved on your node.");
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "The address could not be saved.");
+    } finally {
+      setBusy(false);
+    }
+  }
   async function remove(id: string) { setBusy(true); setError(""); try { await deleteAddress(id); setNotice("Address removed."); await load(); } catch (e) { setError(e instanceof Error ? e.message : "The address could not be removed."); } finally { setBusy(false); } }
-  return <section className="ob-addresses"><PageHeading title="Your addresses" description="Saved on your node. Shared with the seller when you place an order." action={editing === undefined ? <button className="ob-secondary" onClick={() => { setForm(emptyAddress()); setEditing(null); setError(""); setNotice(""); }}>Add an address <Icon name="arrow" size={16}/></button> : undefined}/>{error && <div className="ob-form-error" role="alert">{error}<button className="ob-text-link" onClick={() => void load()}>Try again</button></div>}{notice && <p className="ob-inline-notice" role="status"><Icon name="check" size={16}/>{notice}</p>}{editing !== undefined ? <form className="ob-address-form ob-checkout-form" onSubmit={save}><h2>{editing ? "Edit your address" : "New address"}</h2><AddressFields value={form} onChange={setForm}/><label className="ob-default-address"><input type="checkbox" checked={form.default ?? false} onChange={e => setForm({ ...form, default: e.target.checked })}/>Use as my default address</label><div className="ob-form-actions"><button className="ob-primary" disabled={busy} type="submit">{busy ? "Saving…" : "Save address"}</button><button className="ob-secondary" disabled={busy} type="button" onClick={() => setEditing(undefined)}>Cancel</button></div></form> : loading ? <p className="ob-page-intro" role="status">Loading your addresses…</p> : !addresses.length ? <Empty icon="pin" title="No saved addresses" text="Add a delivery address to use at checkout."/> : <div className="ob-address-grid">{addresses.map(a => <article key={a.id} className="ob-address-card"><span className="ob-address-label"><Icon name="pin" size={17}/><strong>{a.label}</strong>{a.default && <small>Default</small>}</span><p>{a.name}<br/>{a.street}{a.street2 && <><br/>{a.street2}</>}<br/>{a.city}, {a.region} {a.postalCode}<br/>{a.country}</p><div className="ob-form-actions"><button className="ob-text-link" onClick={() => { setForm(a); setEditing(a.id); setError(""); setNotice(""); }}>Edit address</button><button className="ob-text-link" disabled={busy} onClick={() => void remove(a.id)}>Remove</button></div></article>)}</div>}</section>;
+  return <section className="ob-addresses"><PageHeading title="Your addresses" description="Saved on your node. Shared with the seller when you place an order." action={editing === undefined ? <button className="ob-secondary" onClick={() => { setForm(emptyAddress()); setEditing(null); setError(""); setNotice(""); }}>Add an address <Icon name="arrow" size={16}/></button> : undefined}/>{error && <div className="ob-form-error" role="alert">{error}{editing === undefined && <button className="ob-text-link" onClick={() => void load()}>Try again</button>}</div>}{notice && <p className="ob-inline-notice" role="status"><Icon name="check" size={16}/>{notice}</p>}{editing !== undefined ? <form className="ob-address-form ob-checkout-form" noValidate onSubmit={save}><h2>{editing ? "Edit your address" : "New address"}</h2><AddressFields value={form} onChange={setForm}/><label className="ob-default-address"><input type="checkbox" checked={form.default ?? false} onChange={e => setForm({ ...form, default: e.target.checked })}/>Use as my default address</label><div className="ob-form-actions"><button className="ob-primary" disabled={busy} type="submit">{busy ? "Saving…" : "Save address"}</button><button className="ob-secondary" disabled={busy} type="button" onClick={() => { setEditing(undefined); setError(""); }}>Cancel</button></div></form> : loading ? <p className="ob-page-intro" role="status">Loading your addresses…</p> : !addresses.length ? <Empty icon="pin" title="No saved addresses" text="Add a delivery address to use at checkout."/> : <div className="ob-address-grid">{addresses.map(a => <article key={a.id} className="ob-address-card"><span className="ob-address-label"><Icon name="pin" size={17}/><strong>{a.label}</strong>{a.default && <small>Default</small>}</span><p>{a.name}<br/>{a.street}{a.street2 && <><br/>{a.street2}</>}<br/>{a.city}, {a.region} {a.postalCode}<br/>{a.country}</p><div className="ob-form-actions"><button className="ob-text-link" onClick={() => { setForm(a); setEditing(a.id); setError(""); setNotice(""); }}>Edit address</button><button className="ob-text-link" disabled={busy} onClick={() => void remove(a.id)}>Remove</button></div></article>)}</div>}</section>;
 }
 export function MarketplaceCheckout({ catalog, lines, onBack, backLabel = "Back to bag", onDone, ...money }: MoneyProps & { catalog: ShopCatalog; lines: CartLine[]; onBack: () => void; backLabel?: string; onDone: (receipt: CheckoutReceipt) => void }) {
   const [services, setServices] = useState<Record<string, number>>({});
