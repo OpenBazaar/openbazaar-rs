@@ -238,10 +238,7 @@ pub(crate) fn respond(node: &Node, raw: &[u8], main_port: u16) -> Vec<u8> {
                 .unwrap_or("Return to the setup page."),
         ),
         ("POST", "/setup/decide") if first_run(node) => {
-            let host = header(request.head, "host").unwrap_or_default();
-            if header(request.head, "origin")
-                .is_some_and(|origin| origin != format!("http://{host}"))
-            {
+            if !decide_origin_ok(request.head) {
                 return bare("403 Forbidden");
             }
             let form = String::from_utf8_lossy(request.body);
@@ -280,6 +277,21 @@ pub(crate) fn respond(node: &Node, raw: &[u8], main_port: u16) -> Vec<u8> {
         }
         _ => bare("404 Not Found"),
     }
+}
+
+/// Same-origin Approve posts. The setup page sends `Referrer-Policy:
+/// no-referrer`, so a browser form POST uses `Origin: null`; that is allowed
+/// only with `Sec-Fetch-Site: same-origin`. An HTTPS front sends
+/// `Origin: https://<Host>`. A missing Origin stays allowed for non-browser
+/// clients. Cross-site origins are refused. The CSRF nonce is checked after.
+fn decide_origin_ok(head: &str) -> bool {
+    let Some(origin) = header(head, "origin") else {
+        return true;
+    };
+    let host = header(head, "host").unwrap_or_default();
+    origin == format!("http://{host}")
+        || origin == format!("https://{host}")
+        || (origin == "null" && header(head, "sec-fetch-site") == Some("same-origin"))
 }
 
 fn decision(node: &Node) -> Option<String> {
