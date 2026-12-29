@@ -6,7 +6,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test \"src/**/*.test.ts\"",
-    "build": "expo export --platform web && node e2e/native-pay/build.mjs",
+    "build": "expo export --platform web",
     "test:e2e": "playwright test",
     "test:ui": "node e2e/prepare.mjs && playwright test -c playwright.real.config.ts --project=real",
     "test:crawl": "node e2e/prepare.mjs && playwright test -c playwright.real.config.ts --project=crawl"
@@ -43,6 +43,7 @@
     "@playwright/test": "^1.65.0",
     "@types/qrcode": "^1.5.6",
     "@types/react": "^19.3.0",
+    "esbuild": "0.28.2",
     "typescript": "^7.0.2"
   }
 }

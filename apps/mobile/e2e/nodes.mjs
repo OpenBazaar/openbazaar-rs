@@ -130,8 +130,10 @@ export function startUi({ uiPort, nodePort, data, preview = null, chain = null }
     }
     try {
       const relative = path === '/' ? 'index.html' : decodeURIComponent(path.slice(1))
-      const file = resolve(app, 'dist', relative)
-      if (!file.startsWith(resolve(app, 'dist') + '/')) {
+      const harness = relative === 'native-pay.html' || relative === 'native-pay.js'
+      const root = harness ? resolve(app, 'e2e', 'native-pay', 'out') : resolve(app, 'dist')
+      const file = resolve(root, relative)
+      if (!file.startsWith(root + '/')) {
         res.writeHead(403)
         res.end()
         return
