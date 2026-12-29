@@ -823,9 +823,10 @@ mod tests {
         thread::scope(|scope| {
             let record = Arc::clone(&seen);
             let stopping = Arc::clone(&stop);
-            scope.spawn(move || serve_shop(shop, shop_port, &node, &record, &stopping));
+            let node_ref = &node;
+            scope.spawn(move || serve_shop(shop, shop_port, node_ref, &record, &stopping));
             let stopping = Arc::clone(&stop);
-            scope.spawn(move || crate::sale_gate::serve(gate, shop_port, None, &stopping));
+            scope.spawn(move || crate::sale_gate::serve(gate, shop_port, None, Some(node_ref), &stopping));
             let counted = Arc::clone(&trap_hits);
             let stopping = Arc::clone(&stop);
             scope.spawn(move || {

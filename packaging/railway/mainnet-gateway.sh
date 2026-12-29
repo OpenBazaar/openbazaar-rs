@@ -90,7 +90,12 @@ export OB_GATEWAY_ORIGIN
 
 # ── ob-node (mainnet seed / discovery replica) ───────────────────────
 # Clearnet shop is ob-gateway on $PORT. The node stays on loopback; peers
-# reach it over its Tor store onion (--remote). C tor replaces embedded --tor.
+# reach it over its Tor store onion (--remote). That same store onion is the
+# shipped mainnet introduction: it serves the public catalog and answers
+# directory queries (seed document, admissions, discovery). It does not
+# publish the admin onion, wallet, or pairing. C tor replaces embedded --tor.
+# Do not add --onion here: that publishes a second onion, and clients would
+# still dial the shipped store onion.
 bootstrap_args=""
 if [ -n "${OB_BOOTSTRAP_REPLICA:-}" ]; then
   # Comma or whitespace separated onion hostnames (with or without .onion).
@@ -174,9 +179,10 @@ wait_http() {
 wait_http "${NODE_URL}/public/catalog" "127.0.0.1" "ob-node /public/catalog" 180
 log "ob-node is answering ${NODE_URL}/public/catalog"
 
-# Surface the live store onion for Railway logs → later seeds.rs INTRODUCTIONS.
+# Surface the live store onion. This hostname is MAINNET_INTRODUCTIONS.
 # --remote prints: "ob-node: store at http://….onion/ (C tor; …)"
-# --onion (optional extra args) also writes mainnet/onion.address.
+# The volume must already hold mainnet/directory/document.obsd, signed offline.
+# A redeploy keeps the store onion key in /data; it does not mint a new introduction.
 onion=""
 onion_file=/data/mainnet/onion.address
 waited=0
@@ -194,8 +200,8 @@ while [ "$waited" -lt 180 ]; do
   if [ -n "$onion" ]; then
     log "============================================================"
     log "MAINNET STORE ONION: ${onion}"
-    log "After the directory signing key ships, put this hostname in"
-    log "crates/node/src/seeds.rs introductions(Mainnet)."
+    log "This is the shipped introduction. Directory queries use this onion."
+    log "Keep crates/node/src/seeds.rs MAINNET_INTRODUCTIONS on this hostname."
     log "============================================================"
     break
   fi

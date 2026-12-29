@@ -4,6 +4,7 @@
 # One container runs:
 #   - C tor (SOCKS + control, same pattern as packaging/railway/vendor.sh)
 #   - ob-node --network mainnet --remote --discovery-replica on 127.0.0.1:8787
+#     The --remote store onion is the shipped introduction and answers directory queries.
 #   - ob-gateway on 0.0.0.0:$PORT (Railway HTTPS → clearnet marketplace)
 #
 # Railway:

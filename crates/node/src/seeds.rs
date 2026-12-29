@@ -31,7 +31,7 @@ pub const INTRODUCTIONS: [&str; 2] = [
     "z2arrch7sx44bkuz54s5m2ardeopml2xdbuifun6ubhxgocac53jbxid.onion",
 ];
 
-/// Official mainnet introduction / discovery seed (Railway clearnet gateway host).
+/// Official mainnet introduction. This is the Railway seed's `--remote` store onion.
 pub const MAINNET_INTRODUCTIONS: [&str; 1] =
     ["fuwycuprgvfudxyirl5djo5toam7dl25u7yz7an3bu25nyoja5rakwyd.onion"];
 

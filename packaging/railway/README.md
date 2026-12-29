@@ -22,7 +22,7 @@ All of these:
 
 Single Railway service that is both:
 
-1. A **mainnet discovery / introduction seed** (`ob-node --remote --discovery-replica`), and
+1. A **mainnet discovery / introduction seed** (`ob-node --remote --discovery-replica`). The public store onion is the shipped introduction and answers directory queries.
 2. The **clearnet browse-all marketplace** (`ob-gateway` on `$PORT`).
 
 ### Deploy
@@ -39,7 +39,7 @@ Single Railway service that is both:
    mainnet-gateway: MAINNET STORE ONION: <56chars>.onion
    ```
 
-   Keep that hostname for `crates/node/src/seeds.rs` once the directory signing key is ready.
+   That hostname is already `MAINNET_INTRODUCTIONS`. A redeploy of this service keeps the onion key on `/data` and starts answering directory queries on the same onion. Do not add `--onion`; that would publish a different hostname.
 
 ### Environment
 

@@ -600,7 +600,7 @@ pub(crate) fn run(node: &Node, main_port: u16, stop: &AtomicBool) {
     std::thread::scope(|scope| {
         if let Some(listener) = sale_listener {
             let shop = node.remote.web_dir().map(std::path::Path::to_path_buf);
-            scope.spawn(move || crate::sale_gate::serve(listener, main_port, shop, stop));
+            scope.spawn(move || crate::sale_gate::serve(listener, main_port, shop, Some(node), stop));
         }
         if let Some(addr) = config.lan {
             scope.spawn(move || lan::serve(node, addr, main_port, stop));

@@ -6,6 +6,10 @@
 //! with `Host` rewritten to that listener and `Origin` removed. Every other
 //! path is answered here and is not opened on the shop. The shop's response
 //! is copied back as bytes. A `Location` header is not a new connection.
+//!
+//! The same onion also answers the public directory protocol: a seed-document
+//! query and a signed directory submission. Those frames are not HTTP, and
+//! they do not open the wallet, pairing, or any other private route.
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -48,44 +52,47 @@ pub(crate) fn bind() -> std::io::Result<TcpListener> {
     TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
 }
 
-pub(crate) fn serve(listener: TcpListener, main_port: u16, web_dir: Option<PathBuf>, stop: &AtomicBool) {
-    serve_with_limit(listener, main_port, web_dir, stop, MAX_CONCURRENT_CONNECTIONS);
+pub(crate) fn serve(
+    listener: TcpListener,
+    main_port: u16,
+    web_dir: Option<PathBuf>,
+    node: Option<&crate::Node>,
+    stop: &AtomicBool,
+) {
+    serve_with_limit(listener, main_port, web_dir, node, stop, MAX_CONCURRENT_CONNECTIONS);
 }
 
 fn serve_with_limit(
     listener: TcpListener,
     main_port: u16,
     web_dir: Option<PathBuf>,
+    node: Option<&crate::Node>,
     stop: &AtomicBool,
     max_concurrent: usize,
 ) {
     listener.set_nonblocking(true).ok();
     let active = Arc::new(AtomicUsize::new(0));
-    while !stop.load(Ordering::Relaxed) {
-        match listener.accept() {
-            Ok((mut stream, _)) => {
-                let _ = stream.set_nonblocking(false);
-                if !try_acquire(&active, max_concurrent) {
-                    let _ = stream.write_all(&plain("503 Service Unavailable", "server busy"));
-                    continue;
-                }
-                let active_clone = Arc::clone(&active);
-                let web_dir = web_dir.clone();
-                if thread::Builder::new()
-                    .name("ob-sale-gate".into())
-                    .spawn(move || {
+    thread::scope(|scope| {
+        while !stop.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    if !try_acquire(&active, max_concurrent) {
+                        let _ = stream.write_all(&plain("503 Service Unavailable", "server busy"));
+                        continue;
+                    }
+                    let active_clone = Arc::clone(&active);
+                    let web_dir = web_dir.clone();
+                    scope.spawn(move || {
                         let _guard = ConnectionGuard(active_clone);
-                        handle(stream, main_port, web_dir.as_deref());
-                    })
-                    .is_err()
-                {
-                    active.fetch_sub(1, Ordering::AcqRel);
+                        handle(stream, main_port, web_dir.as_deref(), node);
+                    });
                 }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(20)),
+                Err(_) => thread::sleep(Duration::from_millis(50)),
             }
-            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(20)),
-            Err(_) => thread::sleep(Duration::from_millis(50)),
         }
-    }
+    });
 }
 
 /// The catalog a buyer's page may read: the signed store and the images it
@@ -130,9 +137,25 @@ fn media(path: &str) -> bool {
     hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-pub(crate) fn handle(mut client: TcpStream, main_port: u16, web_dir: Option<&Path>) {
+pub(crate) fn handle(mut client: TcpStream, main_port: u16, web_dir: Option<&Path>, node: Option<&crate::Node>) {
     let _ = client.set_read_timeout(Some(http_parse::READ_DEADLINE));
-    let raw = match http_parse::read(&mut client) {
+    let mut preface = [0u8; 4];
+    if client.read_exact(&mut preface).is_err() {
+        let _ = client.write_all(&plain("400 Bad Request", "bad request"));
+        return;
+    }
+    if let Some(node) = node {
+        let mainnet = node.network == crate::NetworkMode::Mainnet;
+        if preface == *tormail::query_magic(mainnet) {
+            let _ = answer_directory_query(&mut client, node);
+            return;
+        }
+        if preface == *tormail::submit_magic(mainnet) {
+            let _ = answer_directory_submit(&mut client, node);
+            return;
+        }
+    }
+    let raw = match http_parse::read_after(&mut client, &preface) {
         Ok(raw) => raw,
         Err(_) => {
             let _ = client.write_all(&plain("400 Bad Request", "bad request"));
@@ -259,6 +282,63 @@ fn forward(request: &[u8], main_port: u16) -> std::io::Result<Vec<u8>> {
     Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "answer too large"))
 }
 
+/// Answer one directory query on the store onion. The reply is the same
+/// public frame `--onion` writes: status, length, and the signed record.
+fn answer_directory_query(client: &mut TcpStream, node: &crate::Node) -> std::io::Result<()> {
+    let mut head = [0u8; 2];
+    client.read_exact(&mut head)?;
+    if head[0] != 1 {
+        return Ok(());
+    }
+    let mut id = [0u8; 32];
+    client.read_exact(&mut id)?;
+    let body = if tormail::query_kind_has_body(head[1]) {
+        read_directory_body(client)?
+    } else {
+        Vec::new()
+    };
+    let reply = node.directory_reply(head[1], &id, &body);
+    match reply {
+        Some(bytes) if bytes.len() <= tormail::MAX_QUERY_LEN => {
+            let len = u32::try_from(bytes.len()).unwrap_or(0);
+            client.write_all(&[0])?;
+            client.write_all(&len.to_le_bytes())?;
+            client.write_all(&bytes)?;
+        }
+        _ => client.write_all(&[1, 0, 0, 0, 0])?,
+    }
+    Ok(())
+}
+
+/// Accept one signed directory submission on the store onion. The reply is
+/// one byte: 0 kept, 1 refused.
+fn answer_directory_submit(client: &mut TcpStream, node: &crate::Node) -> std::io::Result<()> {
+    let mut head = [0u8; 2];
+    client.read_exact(&mut head)?;
+    if head[0] != 1 {
+        client.write_all(&[1])?;
+        return Ok(());
+    }
+    let body = read_directory_body(client)?;
+    let kept = node.directory_submit(head[1], &body);
+    client.write_all(&[u8::from(!kept)])?;
+    Ok(())
+}
+
+fn read_directory_body(client: &mut TcpStream) -> std::io::Result<Vec<u8>> {
+    let mut len_bytes = [0u8; 4];
+    client.read_exact(&mut len_bytes)?;
+    let len = u32::from_le_bytes(len_bytes) as usize;
+    if len > tormail::MAX_QUERY_LEN {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "directory body too large"));
+    }
+    let mut body = vec![0u8; len];
+    if len > 0 {
+        client.read_exact(&mut body)?;
+    }
+    Ok(body)
+}
+
 fn plain(status: &str, message: &str) -> Vec<u8> {
     let head = format!(
         "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -358,7 +438,7 @@ mod tests {
         let gate_addr = gate.local_addr().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
-        thread::spawn(move || serve(gate, port, None, &stopping));
+        thread::spawn(move || serve(gate, port, None, None, &stopping));
 
         let wallet = talk(gate_addr, "GET /wallet HTTP/1.1\r\nHost: example.onion\r\nConnection: close\r\n\r\n");
         assert!(wallet.starts_with("HTTP/1.1 404"), "{wallet}");
@@ -427,7 +507,7 @@ mod tests {
         let gate_addr = gate.local_addr().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
-        thread::spawn(move || serve(gate, port, Some(web), &stopping));
+        thread::spawn(move || serve(gate, port, Some(web), None, &stopping));
         let page = talk(gate_addr, "GET / HTTP/1.1\r\nHost: example.onion\r\nConnection: close\r\n\r\n");
         assert!(page.starts_with("HTTP/1.1 200"), "{page}");
         assert!(page.contains("shop") && !page.contains("ob-home-node") && !page.contains("ob-local-shop"), "{page}");
@@ -458,7 +538,7 @@ mod tests {
         let gate_addr = gate.local_addr().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
-        thread::spawn(move || serve(gate, port, None, &stopping));
+        thread::spawn(move || serve(gate, port, None, None, &stopping));
 
         // OPTIONS /mail preflight returns 204 with CORS headers, not forwarded.
         let preflight = talk(
@@ -560,7 +640,7 @@ mod tests {
         let gate_addr = gate.local_addr().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
-        thread::spawn(move || serve(gate, port, None, &stopping));
+        thread::spawn(move || serve(gate, port, None, None, &stopping));
 
         let resp = talk(
             gate_addr,
@@ -614,7 +694,7 @@ mod tests {
         let gate_addr = gate.local_addr().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
-        thread::spawn(move || serve_with_limit(gate, port, Some(web), &stopping, 2));
+        thread::spawn(move || serve_with_limit(gate, port, Some(web), None, &stopping, 2));
 
         // Open one slow client that sends nothing yet (would block a single-threaded accept loop).
         let _slow1 = TcpStream::connect(gate_addr).unwrap();
@@ -636,5 +716,45 @@ mod tests {
         drop(_slow1);
         drop(_slow2);
         stop.store(true, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn the_store_onion_answers_a_directory_query_and_still_hides_the_wallet() {
+        let chain = crate::harness::MockChain::new();
+        let dir = crate::harness::TempDir::new();
+        let node = crate::harness::open_node(
+            &dir.0,
+            crate::NetworkMode::Testnet4,
+            &chain,
+            1,
+            crate::harness::unreachable_escrow(),
+        );
+        let backend = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = backend.local_addr().unwrap().port();
+        let gate = bind().unwrap();
+        let gate_addr = gate.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = Arc::clone(&stop);
+        thread::scope(|scope| {
+            scope.spawn(|| serve(gate, port, None, Some(&node), &stopping));
+            thread::sleep(Duration::from_millis(30));
+
+            let mut stream = TcpStream::connect(gate_addr).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut query = Vec::from(*tormail::query_magic(false));
+            query.extend_from_slice(&[1, tormail::QUERY_SEED]);
+            query.extend_from_slice(&[0u8; 32]);
+            stream.write_all(&query).unwrap();
+            let mut reply = [0u8; 5];
+            stream.read_exact(&mut reply).unwrap();
+            assert_eq!(reply[0], 1, "no head is a directory miss, not an HTTP error");
+            assert_eq!(&reply[1..], &[0, 0, 0, 0]);
+
+            let wallet = talk(gate_addr, "GET /wallet HTTP/1.1\r\nHost: example.onion\r\nConnection: close\r\n\r\n");
+            assert!(wallet.starts_with("HTTP/1.1 404"), "{wallet}");
+            assert!(!wallet.to_ascii_lowercase().contains("balance"), "{wallet}");
+
+            stop.store(true, Ordering::SeqCst);
+        });
     }
 }
