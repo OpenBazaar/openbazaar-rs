@@ -306,10 +306,11 @@ export default function Marketplace() {
   const focusSearch = useRef(false);
   useEffect(() => { if (focusSearch.current && searchRef.current) { searchRef.current.focus(); focusSearch.current = false; } }, [section, page.name]);
   const settingsToggleRef = useRef<HTMLButtonElement>(null);
+  const settingsBreadcrumbRef = useRef<HTMLButtonElement>(null);
   const settingsMenuRef = useRef<HTMLElement>(null);
   useEffect(() => {
     if (!settingsOpen) return;
-    const dismiss = (event: PointerEvent) => { if (!settingsToggleRef.current?.contains(event.target as Node) && !settingsMenuRef.current?.contains(event.target as Node)) setSettingsOpen(false); };
+    const dismiss = (event: PointerEvent) => { if (!settingsToggleRef.current?.contains(event.target as Node) && !settingsBreadcrumbRef.current?.contains(event.target as Node) && !settingsMenuRef.current?.contains(event.target as Node)) setSettingsOpen(false); };
     document.addEventListener("pointerdown", dismiss);
     return () => document.removeEventListener("pointerdown", dismiss);
   }, [settingsOpen]);
@@ -720,6 +721,7 @@ export default function Marketplace() {
         inSettings={inSettings}
         settingsOpen={settingsOpen}
         settingsToggleRef={settingsToggleRef}
+        settingsBreadcrumbRef={settingsBreadcrumbRef}
         settingsMenuRef={settingsMenuRef}
         onToggleSettings={() => setSettingsOpen(o => !o)}
         onCloseSettings={() => setSettingsOpen(false)}
@@ -757,7 +759,7 @@ export default function Marketplace() {
             </>
           ) : (
             <>
-              {inSettings || inStore || (navSection !== "wallet" && navSection !== "orders") ? <><button type="button" className="ob-breadcrumb-link" aria-current={page.name === "browse" && ((inStore && section === "storefront") || (!inStore && !inSettings && section === "discover" && !category)) ? "page" : undefined} aria-expanded={inSettings ? settingsOpen : undefined} aria-controls={inSettings ? "ob-settings-nav" : undefined} onPointerDown={inSettings ? e => e.stopPropagation() : undefined} onClick={() => { if (inSettings) { if (mobile) setMenu(true); setSettingsOpen(o => !o); } else if (inStore) navigate("storefront"); else navigate("discover"); }}>{inSettings ? "Settings" : inStore ? "Your store" : "Marketplace"}</button><Icon name="chevron" size={12}/></> : null}
+              {inSettings || inStore || (navSection !== "wallet" && navSection !== "orders") ? <><button ref={inSettings ? settingsBreadcrumbRef : undefined} type="button" className="ob-breadcrumb-link" aria-current={page.name === "browse" && ((inStore && section === "storefront") || (!inStore && !inSettings && section === "discover" && !category)) ? "page" : undefined} aria-expanded={inSettings ? settingsOpen : undefined} aria-controls={inSettings ? "ob-settings-nav" : undefined} onClick={() => { if (inSettings) { if (mobile) setMenu(true); setSettingsOpen(o => !o); } else if (inStore) navigate("storefront"); else navigate("discover"); }}>{inSettings ? "Settings" : inStore ? "Your store" : "Marketplace"}</button><Icon name="chevron" size={12}/></> : null}
               {section === "stores" && page.name === "store" ? <><button type="button" className="ob-breadcrumb-link" onClick={() => shopHistory.backToParent()}>Stores</button><Icon name="chevron" size={12}/></> : null}
               <strong>{page.name === "browse" ? activeTitle : page.name === "store" ? (catalog?.stores.find(store => store.key === page.storeId)?.name ?? catalog?.listings.find(listing => listing.storeId === page.storeId)?.seller ?? "Store") : page.name === "detail" ? page.listing.title : page.name === "checkout" ? "Checkout" : "Order details"}</strong>
             </>

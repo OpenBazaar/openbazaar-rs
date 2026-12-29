@@ -19,6 +19,7 @@ type Props = {
   inSettings: boolean;
   settingsOpen: boolean;
   settingsToggleRef: RefObject<HTMLButtonElement | null>;
+  settingsBreadcrumbRef?: RefObject<HTMLButtonElement | null>;
   settingsMenuRef: RefObject<HTMLElement | null>;
   onToggleSettings: () => void;
   onCloseSettings: () => void;
@@ -48,6 +49,7 @@ export function SidebarUtilities({
   inSettings,
   settingsOpen,
   settingsToggleRef,
+  settingsBreadcrumbRef,
   settingsMenuRef,
   onToggleSettings,
   onCloseSettings,
@@ -92,7 +94,7 @@ export function SidebarUtilities({
       <NavItem icon="wallet" active={navSection === "wallet"} onClick={() => onNavigate("wallet")}>Wallet</NavItem>
     </nav>}
     <button ref={settingsToggleRef} className={`ob-nav-item ob-settings-toggle ${inSettings ? "has-active-child" : ""}`} aria-label="Settings" title="Settings" aria-expanded={settingsOpen} aria-controls="ob-settings-nav" onClick={onToggleSettings}><Icon name="settings" size={19}/><span>Settings</span><Icon name="chevron" size={14}/></button>
-    <nav ref={settingsMenuRef} id="ob-settings-nav" className="ob-settings-nav" aria-label="Settings" hidden={!settingsOpen} onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget) && e.relatedTarget !== settingsToggleRef.current) onCloseSettings(); }}>
+    <nav ref={settingsMenuRef} id="ob-settings-nav" className="ob-settings-nav" aria-label="Settings" hidden={!settingsOpen} onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget) && e.relatedTarget !== settingsToggleRef.current && e.relatedTarget !== settingsBreadcrumbRef?.current) onCloseSettings(); }}>
       <div className="ob-settings-menu-title">Settings</div>
       <NavItem icon="shield" active={section === "safety"} onClick={() => onNavigate("safety")}>Content filters</NavItem>
       {!guest && <>
