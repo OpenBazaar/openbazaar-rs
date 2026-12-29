@@ -42,7 +42,7 @@ export function WalletScreen() {
     <AvoidKeyboard>
     <ScrollView contentContainerStyle={ui.screen}>
       <Text style={ui.title}>Wallet</Text>
-      {wallet?.network === "testnet4" ? <Notice text="Testnet4: test coins with no value." /> : null}
+      {wallet?.network === "testnet4" ? <Notice text="Testnet4: test coins with no value." /> : wallet?.network === "mainnet" ? <Notice text="Mainnet: this alpha uses real bitcoin. Confirm the recovery phrase backup before receiving." /> : null}
       {error ? <Notice tone="error" text={error.code === "locked" ? "The wallet is locked on your node. Unlock it under Node to see a fresh balance." : `The wallet did not sync (${error.code}).`} /> : null}
       {!wallet ? <Notice text="The wallet has not synced to this phone yet." /> : null}
       {wallet ? (

@@ -2,8 +2,9 @@
 
 Your store, orders, and wallet run on this server. You manage them from the
 OpenBazaar app on your phone or computer, from anywhere, over Tor. There is no
-account and no OpenBazaar server. This release runs on **testnet4 only** (test
-coins, no real money).
+account and no OpenBazaar server. This alpha starts on **Bitcoin mainnet** and
+uses real funds. Confirm the recovery phrase backup before receiving bitcoin.
+To practice with coins that have no value, start the node on testnet4.
 
 ## 1. Start and pair your first device
 

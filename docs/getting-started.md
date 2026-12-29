@@ -1,21 +1,54 @@
 # Getting started with the OpenBazaar alpha
 
-This guide is for testers who just installed the alpha. The same steps appear in the app after you protect the wallet and choose Shop or Sell. You can skip the in-app guide and open it later from Settings, Getting started.
+This guide is for people who just installed the alpha. The same steps appear in the app after you protect the wallet and choose Shop or Sell. You can skip the in-app guide and open it later from Settings, Getting started.
 
-## What test mode means
+The desktop app, the phone app, and packaged home nodes start on Bitcoin mainnet. Testnet4 remains available for practice.
 
-The alpha runs on Bitcoin testnet4. The coins in the app are practice coins. They have no cash value. Do not send real bitcoin to addresses in this build.
+## Mainnet: this alpha uses real funds
 
-The sidebar shows Testnet4 while the node is on that network.
+Mainnet payments use real bitcoin. This is an alpha. Treat every send as final.
 
-## First launch
+The sidebar shows Mainnet while the node is on that network.
+
+### First launch
 
 1. Open OpenBazaar.
 2. Choose a wallet passphrase. The node asks for it to unlock the wallet and again before every payment.
-3. Write down the backup phrase and confirm the words it asks for. Anyone with those words can spend the coins in this wallet.
+3. Write down the backup phrase and confirm the words it asks for. Anyone with those words can spend the coins in this wallet. On mainnet, Wallet does not show a receive address until that backup is confirmed.
 4. Choose Shop to browse, or Sell to open a store. You can start selling later from Settings.
 
-## Get free testnet4 coins
+### Buy bitcoin and receive
+
+1. Confirm the recovery phrase backup.
+2. Open Wallet.
+3. Copy the receive address. Mainnet addresses start with `bc1`.
+4. Send bitcoin from another wallet, or use Card / Apple Pay in Wallet. Those providers are outside OpenBazaar and have their own identity checks.
+
+Do not send testnet4 coins to a mainnet address.
+
+### Buy or sell
+
+1. Open Products and pick a listing.
+2. Choose Buy now, fill in the delivery details, and place the order.
+3. Pay from the order screen. The node asks for the wallet passphrase and a spend confirmation before it sends real bitcoin.
+
+Selling is optional. Direct bitcoin payments work on mainnet. Moderated escrow stays off on mainnet until that protocol is reviewed.
+
+### Practice on Testnet4
+
+Open Settings, Bitcoin, and switch to Testnet4. The app restarts its node on the test network. Your mainnet wallet stays in its own data folder. Switch back to Mainnet the same way.
+
+## Testnet4: practice coins
+
+Testnet4 coins have no cash value. Do not send real bitcoin to a testnet4 address.
+
+The sidebar shows Testnet4 while the node is on that network.
+
+### First launch
+
+The wallet passphrase and backup steps are the same as on mainnet.
+
+### Get free testnet4 coins
 
 You need test coins before you can pay for an order. A public shop may also ask for a small listing fee in test coins.
 
@@ -29,7 +62,7 @@ You need test coins before you can pay for an order. A public shop may also ask 
 
 These faucet links were checked on 29 December 2026. Faucets go down or change their rules. If one fails, try another on the list.
 
-## Place a test order
+### Place a test order
 
 1. Open Products.
 2. Pick a listing. Items marked Demo come from sample stores built into this test network, so you can try checkout even if no other seller is online.
@@ -39,7 +72,7 @@ These faucet links were checked on 29 December 2026. Faucets go down or change t
 
 Your orders lists the purchase after that.
 
-## Open a test shop (optional)
+### Open a test shop (optional)
 
 1. Open Settings and choose Start selling.
 2. Set the store name, location, and a photo, then open the store.

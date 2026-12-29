@@ -17,21 +17,22 @@ export const NODE_ROUTES =
 const redact = text => text.replace(/pairing token:[^\n]*/gi, 'pairing token: [redacted]')
 
 /**
- * Starts `ob-node serve` on testnet4 in a new temporary data directory, with
- * the file vault so the OS keychain is never touched. `chainUrl` defaults to
- * the UI server's `/chain`. Resolves once the node answers `/network`.
+ * Starts `ob-node serve` in a new temporary data directory, with the file
+ * vault so the OS keychain is never touched. `network` defaults to testnet4
+ * so existing purchase tests keep using practice coins. `chainUrl` defaults
+ * to the UI server's `/chain`. Resolves once the node answers `/network`.
  */
-export async function startNode({ port, uiPort, role = null, chainUrl, pollSecs, logFile, extraArgs = [], onExit }) {
+export async function startNode({ port, uiPort, role = null, chainUrl, pollSecs, logFile, extraArgs = [], onExit, network = 'testnet4' }) {
   const data = await mkdtemp(join(tmpdir(), 'ob-ui-e2e-'))
   if (role) {
-    await mkdir(join(data, 'testnet4'), { recursive: true })
-    await writeFile(join(data, 'testnet4', 'store-profile.json'), JSON.stringify({ role }))
+    await mkdir(join(data, network), { recursive: true })
+    await writeFile(join(data, network, 'store-profile.json'), JSON.stringify({ role }))
   }
   const child = spawn(
     binary,
     [
       'serve', String(port),
-      '--network', 'testnet4',
+      '--network', network,
       '--data-dir', data,
       '--esplora', chainUrl || `http://127.0.0.1:${uiPort}/chain`,
       '--poll-secs', String(pollSecs ?? 60),
@@ -162,8 +163,13 @@ export function startUi({ uiPort, nodePort, data, preview = null, chain = null }
 
 export async function pairToken(data) {
   try {
-    const token = (await readFile(join(data, 'testnet4', 'pairing.token'), 'utf8')).trim()
-    return /^[0-9a-f]{64}$/i.test(token) ? token : null
+    for (const network of ['testnet4', 'mainnet']) {
+      try {
+        const token = (await readFile(join(data, network, 'pairing.token'), 'utf8')).trim()
+        if (/^[0-9a-f]{64}$/i.test(token)) return token
+      } catch {}
+    }
+    return null
   } catch {
     return null
   }

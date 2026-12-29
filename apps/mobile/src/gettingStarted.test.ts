@@ -52,3 +52,15 @@ test("the guide covers practice coins, funding, a test order, an optional shop, 
     "bugs",
   ]);
 });
+
+test("getting started copy has no em dashes", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const files = [
+    new URL("./marketplace/GettingStarted.tsx", import.meta.url),
+    new URL("../../../docs/getting-started.md", import.meta.url),
+  ];
+  for (const file of files) {
+    const text = await readFile(file, "utf8");
+    assert.doesNotMatch(text, /—/);
+  }
+});

@@ -140,7 +140,7 @@ Umbrel accepts pull requests from an app's own developers. As maintainers:
 3. Set `submission:` to that pull request's URL (here it points at the pull
    request that added this package) and push the change to both.
 4. In the pull request body, justify `no-new-privileges`, mention that the
-   node uses Tor and is testnet-only, and attach screenshots of the setup
+   node uses Tor and starts on Bitcoin mainnet, and attach screenshots of the setup
    page and the logo. Do not commit images to the package: Umbrel creates the
    icon and gallery and hosts them itself, which is why `gallery: []` and no
    `icon`. For the logo, attach

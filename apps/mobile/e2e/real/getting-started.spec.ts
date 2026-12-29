@@ -60,6 +60,29 @@ test('report a bug shows version and OS, keeps diagnostics opt-in, and omits sec
   await expect(dialog).toHaveCount(0)
 })
 
+test('mainnet getting started warns about real funds and does not list faucets', async ({ page, spawn }) => {
+  const node = await spawn('guide-mainnet', { network: 'mainnet' })
+  await page.goto(node.ui)
+  await protectWallet(page)
+  await page.getByRole('button', { name: /^Shop/ }).click()
+
+  const guide = page.getByRole('dialog', { name: 'This alpha uses real bitcoin' })
+  await expect(guide).toBeVisible()
+  await expect(guide).toContainText('real bitcoin')
+  await expect(guide).toContainText('Testnet4')
+  await guide.getByRole('button', { name: 'Next' }).click()
+  await expect(page.getByRole('heading', { name: 'Back up your recovery phrase' })).toBeVisible()
+  await expect(page.getByRole('dialog')).toContainText('before you receive any bitcoin')
+  await page.getByRole('dialog').getByRole('button', { name: 'Next' }).click()
+  await expect(page.getByRole('heading', { name: 'Add bitcoin before you buy' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Mempool testnet4 faucet' })).toHaveCount(0)
+  await page.getByRole('dialog').getByRole('button', { name: 'Next' }).click()
+  await expect(page.getByRole('heading', { name: 'Buy or sell with real funds' })).toBeVisible()
+  await expect(page.getByRole('dialog')).toContainText('spend confirmation')
+  await page.getByRole('button', { name: 'Skip' }).click()
+  await expect(page.getByRole('heading', { name: /^All products/ })).toBeVisible()
+})
+
 test('getting started and report a bug stay usable on a phone-sized screen', async ({ page, spawn }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   const node = await spawn('guide-mobile')

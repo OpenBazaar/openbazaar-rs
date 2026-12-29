@@ -91,4 +91,4 @@ EOF
 exec setpriv --reuid openbazaar --regid openbazaar --init-groups \
   ob-node serve 8787 --remote --lan \
   --web-dir /usr/share/openbazaar/web --data-dir /data --vault passphrase \
-  --tor --xmr-daemon default --lightning
+  --tor --network mainnet

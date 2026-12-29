@@ -4,13 +4,13 @@ storage:
   dataRoot: data
 category: crypto
 name: OpenBazaar
-version: "0.1.0-alpha.25"
+version: "0.1.0-alpha.26"
 tagline: Run your OpenBazaar store at home and manage it from your phone
 description: >-
   OpenBazaar is a peer-to-peer marketplace with no accounts and no central server. This app runs the OpenBazaar home node on your Umbrel: your store, listings, orders, and wallet stay on your Umbrel, and you manage them from the OpenBazaar app on your phone or desktop, at home or anywhere.
 
 
-  **Test coins only.** This release runs on Bitcoin testnet4, Monero stagenet, and the Mutinynet Lightning signet. Do not send real funds to it.
+  **This alpha uses real bitcoin.** The home node starts on Bitcoin mainnet. Confirm the recovery phrase backup before receiving funds. Monero, Lightning, and moderated escrow stay off until you add the matching flags. To practice with coins that have no value, start the node with `--network testnet4`.
 
 
   **Getting started**

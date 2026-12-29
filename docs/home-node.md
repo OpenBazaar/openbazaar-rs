@@ -15,7 +15,7 @@ The wire format is in [home-node-protocol.md](home-node-protocol.md). Code:
 
 ## Set it up
 
-The node runs on Bitcoin mainnet by default. Test coins: pass `--network testnet4`, or for the desktop app set `OB_NETWORK=testnet4`, choose Testnet4 under Settings → Bitcoin, or write `testnet4` in a `network` file in the app data folder. Mainnet has no shipped directory bootstrap, no default Monero daemons, and no default Lightning LSP yet; add `--xmr-daemon` and Lightning flags yourself if you need those rails. Packaged home-node units start on mainnet with Bitcoin and Tor only.
+The node runs on Bitcoin mainnet by default. This alpha uses real funds on mainnet. Test coins: pass `--network testnet4`, or for the desktop app set `OB_NETWORK=testnet4`, choose Testnet4 under Settings → Bitcoin, or write `testnet4` in a `network` file in the app data folder. Each network keeps its own data directory, so an alpha.25 node that ran on testnet4 still has that data under `testnet4/` after you upgrade; start with `--network testnet4` to open it. Mainnet ships a directory seed. Mainnet has no default Monero daemons and no default Lightning LSP; add `--xmr-daemon` and Lightning flags yourself if you need those rails. Packaged home-node units (systemd, Docker, Umbrel, StartOS, and the macOS launch agent) start on mainnet with Bitcoin and Tor only.
 
 Pick one:
 

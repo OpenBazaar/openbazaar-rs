@@ -56,8 +56,9 @@ export function LightningSettings() {
         <section className='ob-settings-card'>
           <h2>Lightning is off on this node</h2>
           <p>{ln.network === 'bitcoin'
-            ? 'Turn Lightning on to run an LDK node for direct orders. On mainnet, name a chain source and an LSP (or open channels by hand) and run the node through Tor.'
+            ? 'Lightning stays off on mainnet until this node is started with --lightning, a chain source (--ln-chain), and an LSP you name (--lsp), or --no-lsp to open channels by hand. There is no default mainnet LSP. The desktop app does not turn Lightning on by itself.'
             : 'Turn Lightning on now to run an LDK node for direct orders. On testnet4 it connects to Mutinynet signet through the public Mutinynet LSP.'}</p>
+          {ln.network !== 'bitcoin' && <>
           <FormError message={toggle.error} />
           <div className='ob-form-actions'>
             <button
@@ -72,6 +73,7 @@ export function LightningSettings() {
               {toggle.busy ? 'Enabling…' : 'Enable Lightning'}
             </button>
           </div>
+          </>}
         </section>
       ) : (
         <>

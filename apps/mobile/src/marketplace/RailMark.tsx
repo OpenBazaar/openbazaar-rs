@@ -61,7 +61,7 @@ export function ListingRails({ listing }: { listing: { acceptsModerator: boolean
           {listing.acceptsXmr && <span className="ob-rail"><RailMark rail="monero" /> Monero</span>}
           {listing.acceptsZec && <span className="ob-rail"><RailMark rail="zcash" /> Zcash</span>}
         </p>
-        <p>{listing.acceptsModerator ? "Pay the seller directly, or choose moderated escrow at checkout." : "Pay the seller directly with bitcoin."}</p>
+        <p>{listing.acceptsModerator ? "Pay the seller directly. Moderated escrow is offered at checkout on Testnet4 only." : "Pay the seller directly with bitcoin."}</p>
       </div>
     </div>
   );

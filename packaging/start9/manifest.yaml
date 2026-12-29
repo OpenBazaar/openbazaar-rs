@@ -7,9 +7,9 @@
 # and scripts/procedures/migrations.ts must name the same release.
 id: openbazaar
 title: OpenBazaar
-version: 0.0.25
+version: 0.0.26
 release-notes: |
-  * ob-node 0.1.0-alpha.25 (testnet4 only: test coins, no real money).
+  * ob-node 0.1.0-alpha.26 (Bitcoin mainnet by default; this alpha uses real funds).
   * First StartOS package: the remote-access home node with Tor built in,
     the LAN setup page for pairing, and StartOS backups of its data.
 license: MIT
@@ -27,7 +27,8 @@ description:
     phone or desktop app from anywhere. There is no account, no OpenBazaar
     server, and no relay. The node is reached only as a Tor onion service that
     only your paired devices can find, and every device signs every request
-    with its own key. This release runs on testnet4 (test coins) only.
+    with its own key. This alpha starts on Bitcoin mainnet and uses real funds.
+    Confirm the recovery phrase backup before receiving bitcoin.
 assets:
   license: LICENSE
   icon: icon.png
@@ -91,9 +92,10 @@ interfaces:
 dependencies: {}
 alerts:
   install: >-
-    This release runs on testnet4 only: test coins, no real money. After
+    This alpha starts on Bitcoin mainnet and uses real funds. After
     starting, open the Setup page right away and pair your first device; until
-    then, anyone who can open that page can pair.
+    then, anyone who can open that page can pair. Write down the recovery
+    phrase before receiving bitcoin.
   uninstall: >-
     Uninstalling deletes the node's data, including its wallet. Make sure you
     have written down the wallet's 12-word backup phrase and have a StartOS
