@@ -21,16 +21,45 @@ export function mockStatus(patch: Partial<UpdateStatus> = {}): UpdateStatus {
   }
 }
 
+type ShellBuild = {
+  version: string
+  commit: string
+  dirty: boolean
+  buildDate: string
+  buildKind: string
+}
+
+/** The mock shell must report the same build as the node under test. A stale
+ *  version makes the shop show the reinstall alert, which is a real warning. */
+async function nodeShellBuild(page: Page): Promise<ShellBuild> {
+  const html = await (await page.request.get('/')).text()
+  const token = html.match(/__OB_PAIR_TOKEN__="([0-9a-f]{64})"/)?.[1]
+  if (!token) throw new Error('The test page did not include a pairing token.')
+  const response = await page.request.get('/version', { headers: { 'X-Ob-Pair': token } })
+  if (!response.ok()) throw new Error(`The node version could not be read (${response.status()}).`)
+  const body = (await response.json()) as Record<string, unknown>
+  if (
+    typeof body.version !== 'string' ||
+    typeof body.commit !== 'string' ||
+    typeof body.dirty !== 'boolean' ||
+    typeof body.buildDate !== 'string' ||
+    typeof body.buildKind !== 'string'
+  )
+    throw new Error('The node version could not be read.')
+  return {
+    version: body.version,
+    commit: body.commit,
+    dirty: body.dirty,
+    buildDate: body.buildDate,
+    buildKind: body.buildKind
+  }
+}
+
 export async function setupMockUpdater(page: Page, initial: Partial<UpdateStatus> = {}) {
   const status = mockStatus(initial)
-  await page.addInitScript(initStatus => {
-    ;(window as unknown as { __OB_SHELL_BUILD__: unknown }).__OB_SHELL_BUILD__ = {
-      version: '0.1.0-alpha.1',
-      commit: 'unknown',
-      dirty: false,
-      buildDate: '2026-11-26',
-      buildKind: 'release'
-    }
+  const shellBuild = await nodeShellBuild(page)
+  await page.addInitScript(({ initStatus, shellBuild }) => {
+    ;(window as unknown as { __OB_SHELL_BUILD__: unknown }).__OB_SHELL_BUILD__ = shellBuild
 
     const MB_SIZE = 1024 * 1024
     let currentStatus = { ...initStatus }
@@ -182,5 +211,5 @@ export async function setupMockUpdater(page: Page, initial: Partial<UpdateStatus
         calls.length = 0
       }
     }
-  }, status)
+  }, { initStatus: status, shellBuild })
 }
