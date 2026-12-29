@@ -116,8 +116,13 @@ test("Monero stands only if the store's signed record takes it", () => {
   const last = store.length / 2 - 64 - 1;
   const bytes = hexToBytes(store)!;
   assert.equal(bytes[last], 0, "the rail flags are the last signed byte");
-  bytes[last] = 8;
+  bytes[last] = 16;
   assert.equal(verifyStoreRecord(bytesToHex(bytes)), null, "an unknown rail flag does not decode");
+  bytes[last] = 8;
+  assert.equal(verifyStoreRecord(bytesToHex(bytes)), null, "the flag is signed");
+  const noBitcoin = verifyStoreRecord(resignedStore(8).hex)?.details;
+  assert.equal(noBitcoin?.acceptsBitcoin, false, "bit 3 declines Bitcoin");
+  assert.equal(verifyStoreRecord(raw().stores[0].record)?.details?.acceptsBitcoin, true, "an older record still takes Bitcoin");
   assert.equal(verifyStoreRecord(flip(store, last)), null, "the flag is signed");
 
   const listing = { ...raw().listings[0], acceptsXmr: true };
@@ -170,7 +175,7 @@ test("Lightning stands only if the store's signed record takes it", () => {
   assert.equal(details?.acceptsLightning, true);
   const lightning = verifyStoreRecord(resignedStore(2).hex)?.details;
   assert.deepEqual([lightning?.acceptsXmr, lightning?.acceptsLightning], [false, true]);
-  assert.equal(verifyStoreRecord(resignedStore(8).hex), null, "an unknown rail flag does not decode");
+  assert.equal(verifyStoreRecord(resignedStore(16).hex), null, "an unknown rail flag does not decode");
   assert.equal(verifyStoreRecord(raw().stores[0].record)?.details?.acceptsLightning, false);
 
   const listing = { ...raw().listings[0], acceptsLightning: true };

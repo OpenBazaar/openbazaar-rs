@@ -85,7 +85,7 @@ fn store(node: &Node) -> Vec<u8> {
     match (encoded, listings) {
         // The accepted moderators' signed profiles, so a node that copies the store can show and verify them.
         (Ok(store_record), Ok(listings)) => {
-            let mut value = json!({ "store": store_record, "listings": listings, "moderators": node.accepted_profiles() });
+            let mut value = json!({ "store": store_record, "listings": listings, "moderators": node.accepted_profiles(), "coins": node.coins_value() });
             if let Some(bytes) = node.own_catalog_index_record() {
                 value["catalogIndex"] = json!(hex(&bytes));
             }
@@ -110,7 +110,7 @@ fn public_catalog(node: &Node) -> Vec<u8> {
             .collect();
         stores.push(json!({ "store": store_hex, "listings": listings }));
     }
-    public_json("200 OK", &json!({ "stores": stores }))
+    public_json("200 OK", &json!({ "stores": stores, "coins": node.coins_value() }))
 }
 
 /// Images the own store's record and current listings name.
@@ -209,6 +209,7 @@ mod tests {
                 accepts_xmr: false,
                 accepts_lightning: false,
                 accepts_zec: false,
+                accepts_bitcoin: true,
             },
             &secret,
         )
@@ -285,6 +286,7 @@ mod tests {
                 accepts_xmr: false,
                 accepts_lightning: false,
                 accepts_zec: false,
+                accepts_bitcoin: true,
             },
             &secret,
         )

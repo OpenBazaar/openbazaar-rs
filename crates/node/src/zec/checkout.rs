@@ -42,12 +42,12 @@ pub(crate) fn rail_of(value: Option<&Value>, escrow: bool) -> Result<bool, Order
 
 /// `acceptsZec` on each listing of a catalog value, and the node's top-level `zec` state.
 pub(crate) fn add_zec_flags(node: &Node, value: &mut Value) {
-    let enabled = node.zec.chain().is_some();
+    let enabled = node.zcash_on() && node.zec.chain().is_some();
     if let Some(listings) = value["listings"].as_array_mut() {
         for listing in listings {
             let seller = listing["seller"].as_str().unwrap_or_default();
             // A store with its wallet here needs this node's indexer. A store on another node watches its own payments.
-            let can = if node.zec.stores.contains_key(seller) { enabled } else { super::own_store_allowed(node.network) };
+            let can = if node.zec.stores.contains_key(seller) { enabled } else { node.zcash_on() && super::own_store_allowed(node.network) };
             listing["acceptsZec"] = json!(can && node.accepts_zec(seller));
         }
     }

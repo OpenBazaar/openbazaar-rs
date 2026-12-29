@@ -103,7 +103,7 @@ export function parseStorePage(value: unknown, key: string): StorePage {
     const moderator = item && typeof item === "object" ? (item as Record<string, unknown>) : {};
     if (typeof moderator.id === "string" && typeof moderator.name === "string") names.set(moderator.id, moderator.name);
   }
-  const { listings, rejected } = verifiedListings(body.listings, new Set([key]), new Set(summary.acceptsXmr ? [key] : []), new Set(summary.acceptsLightning ? [key] : []), new Set(summary.acceptsZec ? [key] : []));
+  const { listings, rejected } = verifiedListings(body.listings, new Set([key]), new Set(summary.acceptsXmr ? [key] : []), new Set(summary.acceptsLightning ? [key] : []), new Set(summary.acceptsZec ? [key] : []), new Set(summary.acceptsBitcoin !== false ? [key] : []));
   const catalogIndex = catalogIndexOf(body.catalogIndex);
   const named = listingsNamedByIndex(listings, catalogIndex);
   return {

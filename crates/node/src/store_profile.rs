@@ -94,7 +94,9 @@ impl Node {
             "contentRating": crate::rating_name(record.as_ref().and_then(|store| store.rating)),
             "acceptsXmr": details.is_some_and(|d| d.accepts_xmr),
             "acceptsLightning": details.is_some_and(|d| d.accepts_lightning),
-            "xmrAvailable": self.xmr.chain().is_some(),
+            "acceptsBtc": details.map_or(true, |d| d.accepts_bitcoin),
+            "bitcoinAvailable": self.bitcoin_on(),
+            "xmrAvailable": self.monero_on() && self.xmr.chain().is_some(),
             "escrowAvailable": self.network == crate::network::NetworkMode::Testnet4,
             "published": record.is_some(),
             // The seller has saved the storefront once; until then it is the default.

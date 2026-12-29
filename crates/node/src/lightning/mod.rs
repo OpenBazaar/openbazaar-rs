@@ -299,6 +299,9 @@ impl Node {
         if self.ln_blocked() {
             return Err(AcceptError::Mainnet);
         }
+        if accept && !self.lightning_on() {
+            return Err(AcceptError::Off);
+        }
         let Some(config) = self.ln.config() else { return Err(AcceptError::Off) };
         if !self.ln_sellers().iter().any(|name| name == seller) {
             return Err(AcceptError::Unknown("This node does not issue invoices for that store.".into()));

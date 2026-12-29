@@ -36,9 +36,9 @@ export function OwnStore({ profile, listings, rates, currency, onOpen, onEdit, o
         {profile.about && <><h2>About</h2><p>{profile.about}</p></>}
         {policies.map(([title, text]) => <div key={title}><h3>{title}</h3><p>{text}</p></div>)}
         <h3>Accepts</h3>
-        <p className="ob-rail"><RailMark rail="bitcoin" />Bitcoin{profile.network === "testnet4" ? " (testnet4)" : ""}, paid directly</p>
-        {profile.acceptsXmr && <p className="ob-rail"><RailMark rail="monero" />Monero, paid directly</p>}
-        {profile.acceptsLightning && <p className="ob-rail"><RailMark rail="lightning" />Lightning, paid directly</p>}
+        {profile.bitcoinAvailable && profile.acceptsBtc && <p className="ob-rail"><RailMark rail="bitcoin" />Bitcoin{profile.network === "testnet4" ? " (testnet4)" : ""}, paid directly</p>}
+        {profile.xmrAvailable && profile.acceptsXmr && <p className="ob-rail"><RailMark rail="monero" />Monero, paid directly</p>}
+        {profile.bitcoinAvailable && profile.acceptsLightning && <p className="ob-rail"><RailMark rail="lightning" />Lightning, paid directly</p>}
         <StoreAddress/>
         <StoreReviewsPanel storeKey={profile.storeKey} own/>
       </aside>

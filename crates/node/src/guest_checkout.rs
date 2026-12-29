@@ -898,10 +898,27 @@ impl Node {
         Ok(session.public_json())
     }
 
-    /// Refuse rails the store does not accept (or this node cannot relay).
+    /// Refuse rails the store does not accept, this node has switched off, or this node cannot relay.
     fn ensure_guest_rail(&self, store: &openbazaar_protocol::Store, rail: &str) -> Result<(), crate::orders::OrderError> {
+        if !self.rail_on(rail) {
+            let message = match rail {
+                "btc" => "Bitcoin is off on this node.",
+                "ln" => "Lightning is off on this node.",
+                "xmr" => "Monero is off on this node.",
+                "zec" => "Zcash is off on this node.",
+                _ => "Choose a payment method: Bitcoin, Lightning, Monero, or Zcash.",
+            };
+            return Err(crate::orders::OrderError::Invalid(message));
+        }
         match rail {
-            "btc" => Ok(()),
+            "btc" => {
+                let accepts = store.details.as_ref().map_or(true, |details| details.accepts_bitcoin);
+                if accepts {
+                    Ok(())
+                } else {
+                    Err(crate::orders::OrderError::Invalid("This store does not accept Bitcoin."))
+                }
+            }
             "ln" => self.ln_ready(&store.name),
             "xmr" => self.xmr_ready(&store.name),
             "zec" => self.zec_ready(&store.name),
@@ -1293,6 +1310,33 @@ mod tests {
         std::env::remove_var("OB_GUEST_STORE_ENDPOINTS");
     }
 
+    #[test]
+    fn guest_order_refuses_bitcoin_when_the_node_or_store_declines_it() {
+        let chain = MockChain::new();
+        let dir = crate::harness::TempDir::new();
+        std::fs::create_dir_all(&dir.0).unwrap();
+        std::fs::write(
+            dir.0.join("coins.json"),
+            r#"{"bitcoin":false,"lightning":false,"monero":true,"zcash":false}"#,
+        )
+        .unwrap();
+        let node = crate::harness::open_node(&dir.0, crate::network::NetworkMode::Testnet4, &chain, 1, EscrowConfig::default());
+        let listing = open_store(&node);
+        let body = json!({
+            "storeId": node.own_record().unwrap().id.to_hex(),
+            "listingHash": listing["hash"].as_str().unwrap(),
+            "quantity": 1,
+            "rail": "btc",
+            "shipTo": ship_to(),
+        });
+        let raw = format!(
+            "POST /public/guest-order HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Forwarded-For: 203.0.113.56\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            body.to_string().len(),
+            body
+        );
+        let response = String::from_utf8_lossy(&crate::http::dispatch(&node, raw.as_bytes())).to_string();
+        assert!(response.contains("Bitcoin is off"), "{response}");
+    }
 
     #[test]
     fn format_ship_to_includes_optional_email() {

@@ -11,12 +11,12 @@ use serde_json::{json, Value};
 use crate::browse::HomeQuery;
 use crate::catalog::CatalogCache;
 use crate::checkout::{
-    create_guest_order, guest_order_status, listing_checkout_json, listing_commerce_json,
-    payment_qr_svg, store_payment_rails, validate_checkout_selection, validate_payment_rail,
+    create_guest_order, default_payment_rail, guest_order_status, listing_checkout_json_for,
+    payment_qr_svg, store_payment_rails_for, validate_checkout_selection, validate_payment_rail_for,
 };
 use crate::deep_link::{deep_link_listing, deep_link_store};
 use crate::html::{
-    render_checkout, render_home, render_listing, render_listing_with_error, render_not_found, render_store,
+    render_checkout, render_home, render_listing_for, render_listing_with_coins, render_not_found, render_store,
 };
 use crate::slug::listing_slug;
 use crate::verify::to_hex;
@@ -286,7 +286,11 @@ fn route_post(path: &str, body: &[u8], cache: &CatalogCache, origin: &str, clien
     if let Some(v) = form_str(&form, "note") {
         payload["note"] = json!(v);
     }
-    let form_rail = form_str(&form, "rail").unwrap_or("btc");
+    let coins = cache.coins();
+    let form_rail = form_str(&form, "rail")
+        .filter(|rail| !rail.is_empty())
+        .or_else(|| default_payment_rail(&store.store, coins))
+        .unwrap_or("btc");
     let prefer_fiat = form_rail.eq_ignore_ascii_case("fiat") || form_rail.eq_ignore_ascii_case("card");
     // Card / Apple Pay is a Bitcoin order; the checkout page opens fiat on-ramps.
     let rail = if prefer_fiat { "btc" } else { form_rail };
@@ -301,11 +305,11 @@ fn route_post(path: &str, body: &[u8], cache: &CatalogCache, origin: &str, clien
         "country": form_str(&form, "country").unwrap_or(""),
     });
 
-    if let Err(msg) = validate_payment_rail(&store.store, form_rail) {
-        return html_response(&render_listing_with_error(origin, &store, entry, Some(&msg)));
+    if let Err(msg) = validate_payment_rail_for(&store.store, form_rail, coins) {
+        return html_response(&render_listing_with_coins(origin, &store, entry, Some(&msg), coins));
     }
     if let Err(msg) = validate_checkout_selection(&entry.listing, &payload) {
-        return html_response(&render_listing_with_error(origin, &store, entry, Some(&msg)));
+        return html_response(&render_listing_with_coins(origin, &store, entry, Some(&msg), coins));
     }
 
     let (status, value) = create_guest_order(cache, &payload, client_ip);
@@ -322,7 +326,7 @@ fn route_post(path: &str, body: &[u8], cache: &CatalogCache, origin: &str, clien
     let msg = value["error"]
         .as_str()
         .unwrap_or("Checkout failed. Please try again.");
-    html_response(&render_listing_with_error(origin, &store, entry, Some(msg)))
+    html_response(&render_listing_with_coins(origin, &store, entry, Some(msg), coins))
 }
 
 fn parse_form_or_json(body: &[u8]) -> Value {
@@ -401,7 +405,7 @@ fn api_store(path: &str, cache: &CatalogCache, origin: &str) -> Vec<u8> {
             let Some(entry) = store.find_listing(needle) else {
                 return json_error("404 Not Found", "Listing not found.");
             };
-            json_ok(&listing_json(&store, entry, origin))
+            json_ok(&listing_json(&store, entry, origin, cache.coins()))
         }
         _ => json_error("404 Not Found", "Unknown API path."),
     }
@@ -423,7 +427,7 @@ fn html_store(path: &str, cache: &CatalogCache, origin: &str) -> Vec<u8> {
                 return html_response(&render_not_found(origin, "Listing not found."));
             };
             match store.find_listing(needle) {
-                Some(entry) => html_response(&render_listing(origin, &store, entry)),
+                Some(entry) => html_response(&render_listing_for(origin, &store, entry, cache.coins())),
                 None => html_response(&render_not_found(origin, "Listing not found.")),
             }
         }
@@ -461,7 +465,7 @@ fn store_json(store: &crate::catalog::VerifiedStore, origin: &str) -> Value {
     })
 }
 
-fn listing_json(store: &crate::catalog::VerifiedStore, entry: &crate::catalog::VerifiedListing, origin: &str) -> Value {
+fn listing_json(store: &crate::catalog::VerifiedStore, entry: &crate::catalog::VerifiedListing, origin: &str, coins: crate::checkout::NodeCoins) -> Value {
     let id = store.store_id_hex();
     let slug = listing_slug(&entry.listing, &entry.hash);
     json!({
@@ -475,8 +479,8 @@ fn listing_json(store: &crate::catalog::VerifiedStore, entry: &crate::catalog::V
         "priceSats": entry.listing.price_sats,
         "category": entry.listing.category,
         "images": entry.listing.details.as_ref().map(|d| d.images.iter().map(|h| to_hex(h)).collect::<Vec<_>>()).unwrap_or_default(),
-        "commerce": listing_checkout_json(&store.store, &entry.listing),
-        "paymentRails": store_payment_rails(&store.store),
+        "commerce": listing_checkout_json_for(&store.store, &entry.listing, coins),
+        "paymentRails": store_payment_rails_for(&store.store, coins),
         "url": format!("{}/store/{id}/listing/{slug}", origin.trim_end_matches('/')),
         "deepLink": deep_link_listing(&id, &slug),
     })

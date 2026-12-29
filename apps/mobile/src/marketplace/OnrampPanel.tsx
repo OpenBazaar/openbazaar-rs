@@ -17,7 +17,7 @@ import {
 import { openExternalUrl } from '../openExternal'
 import type { CoinRate } from '../walletFiat'
 import { bitcoinAmount } from '../nodeWallet'
-import { CopyPaymentValue, PaymentQr } from './NodePayments'
+import { CopyPaymentValue, PaymentQr, usePairedNode } from './NodePayments'
 
 type ReceiveMode = 'onchain' | 'lightning'
 
@@ -120,7 +120,12 @@ export function OnrampPanel({
   const [watching, setWatching] = useState(false)
   const readySent = useRef(false)
 
+  const { network: nodeNetwork } = usePairedNode()
+  const coins = nodeNetwork.data?.coins
+  const bitcoinOn = coins?.bitcoin !== false
   const lnAvailable =
+    bitcoinOn &&
+    coins?.lightning !== false &&
     !!lightning?.enabled &&
     !!lightning.running &&
     !lightning.blocked &&
@@ -211,6 +216,8 @@ export function OnrampPanel({
       setBusy(false)
     }
   }
+
+  if (!bitcoinOn) return null
 
   if (!address) {
     return (
@@ -456,8 +463,10 @@ export function CheckoutOnrampBridge({
   onRefreshWallet?: () => Promise<void> | void
   onReadyToPay?: () => void
 }) {
+  const { network: nodeNetwork } = usePairedNode()
   const shortfall = paymentShortfall({ network, dueSats, spendableSats })
   const [open, setOpen] = useState(false)
+  if (nodeNetwork.data?.coins?.bitcoin === false) return null
   if (!shortfall) return null
   const fiat = shortfallFiatEstimate(shortfall.shortfallSats, btcRate, currency)
   const recommendedFiat = shortfallFiatEstimate(shortfall.buySats, btcRate, currency)

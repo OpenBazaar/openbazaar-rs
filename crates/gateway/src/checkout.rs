@@ -95,25 +95,61 @@ pub fn bip21_qr_svg(uri: &str) -> String {
     payment_qr_svg(uri)
 }
 
-/// Rails the verified store accepts (Bitcoin always; others from signed details).
-pub fn store_payment_rails(store: &Store) -> Value {
+/// Coins the backing node still uses. Missing catalog fields keep every coin on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NodeCoins {
+    pub bitcoin: bool,
+    pub lightning: bool,
+    pub monero: bool,
+    pub zcash: bool,
+}
+
+impl Default for NodeCoins {
+    fn default() -> Self {
+        Self { bitcoin: true, lightning: true, monero: true, zcash: true }
+    }
+}
+
+impl NodeCoins {
+    pub fn from_json(value: &Value) -> Self {
+        let flag = |key: &str| value.get(key).and_then(Value::as_bool).unwrap_or(true);
+        let bitcoin = flag("bitcoin");
+        Self {
+            bitcoin,
+            lightning: bitcoin && flag("lightning"),
+            monero: flag("monero"),
+            zcash: flag("zcash"),
+        }
+    }
+}
+
+/// Rails the verified store accepts, intersected with the node's coin switches.
+/// Bitcoin is on unless the signed record declines it. Card / Apple Pay follow Bitcoin.
+pub fn store_payment_rails_for(store: &Store, coins: NodeCoins) -> Value {
     let details = store.details.as_ref();
+    let bitcoin = coins.bitcoin && details.map(|d| d.accepts_bitcoin).unwrap_or(true);
     json!({
-        "btc": true,
-        "ln": details.map(|d| d.accepts_lightning).unwrap_or(false),
-        "xmr": details.map(|d| d.accepts_xmr).unwrap_or(false),
-        "zec": details.map(|d| d.accepts_zec).unwrap_or(false),
+        "btc": bitcoin,
+        "ln": coins.bitcoin && coins.lightning && details.map(|d| d.accepts_lightning).unwrap_or(false),
+        "xmr": coins.monero && details.map(|d| d.accepts_xmr).unwrap_or(false),
+        "zec": coins.zcash && details.map(|d| d.accepts_zec).unwrap_or(false),
     })
 }
 
-/// Validate guest `rail` against store acceptance flags.
-pub fn validate_payment_rail(store: &Store, rail: &str) -> Result<(), String> {
+/// Validate guest `rail` against store acceptance flags and the node's coins.
+pub fn validate_payment_rail_for(store: &Store, rail: &str, coins: NodeCoins) -> Result<(), String> {
     let rail = rail.trim().to_ascii_lowercase();
-    let rails = store_payment_rails(store);
+    let rails = store_payment_rails_for(store, coins);
     match rail.as_str() {
         // "fiat" / "card" create a normal Bitcoin order; the checkout page then
         // surfaces non-custodial card / Apple Pay / bank on-ramp providers.
-        "" | "btc" | "bitcoin" | "onchain" | "on-chain" | "fiat" | "card" => Ok(()),
+        "" | "btc" | "bitcoin" | "onchain" | "on-chain" | "fiat" | "card" => {
+            if rails["btc"].as_bool() == Some(true) {
+                Ok(())
+            } else {
+                Err("This checkout does not offer Bitcoin.".into())
+            }
+        }
         "ln" | "lightning" => {
             if rails["ln"].as_bool() == Some(true) {
                 Ok(())
@@ -136,6 +172,22 @@ pub fn validate_payment_rail(store: &Store, rail: &str) -> Result<(), String> {
             }
         }
         _ => Err("Choose a payment method: Bitcoin, Lightning, Monero, Zcash, or Card / Apple Pay.".into()),
+    }
+}
+
+/// First rail this checkout can offer, or `None` when none remain.
+pub fn default_payment_rail(store: &Store, coins: NodeCoins) -> Option<&'static str> {
+    let rails = store_payment_rails_for(store, coins);
+    if rails["btc"].as_bool() == Some(true) {
+        Some("btc")
+    } else if rails["ln"].as_bool() == Some(true) {
+        Some("ln")
+    } else if rails["xmr"].as_bool() == Some(true) {
+        Some("xmr")
+    } else if rails["zec"].as_bool() == Some(true) {
+        Some("zec")
+    } else {
+        None
     }
 }
 
@@ -215,9 +267,9 @@ pub fn listing_commerce_json(listing: &Listing) -> Value {
 }
 
 /// Listing commerce JSON plus store payment rails for the Buy form.
-pub fn listing_checkout_json(store: &Store, listing: &Listing) -> Value {
+pub fn listing_checkout_json_for(store: &Store, listing: &Listing, coins: NodeCoins) -> Value {
     let mut out = listing_commerce_json(listing);
-    out["paymentRails"] = store_payment_rails(store);
+    out["paymentRails"] = store_payment_rails_for(store, coins);
     out
 }
 
@@ -228,8 +280,12 @@ pub fn create_guest_order(cache: &CatalogCache, body: &Value, client_ip: &str) -
         return (429, json!({ "error": msg }));
     }
     // Ensure the listing is still in the verified cache before forwarding.
-    if cache.store(store_id).is_none() {
+    let Some(store) = cache.store(store_id) else {
         return (404, json!({ "error": "Store not found or failed verification." }));
+    };
+    let rail = body["rail"].as_str().unwrap_or("btc");
+    if let Err(msg) = validate_payment_rail_for(&store.store, rail, cache.coins()) {
+        return (400, json!({ "error": msg }));
     }
     let url = format!(
         "{}/public/guest-order",
@@ -376,15 +432,38 @@ mod tests {
     fn store_rails_default_to_bitcoin_only() {
         let catalog = fixture_catalog();
         let store = &catalog.stores[0];
-        let rails = store_payment_rails(store);
+        let rails = store_payment_rails_for(store, NodeCoins::default());
         assert_eq!(rails["btc"], true);
         // Fixture stores may or may not enable alt rails; keys must exist.
         assert!(rails.get("ln").is_some());
         assert!(rails.get("xmr").is_some());
         assert!(rails.get("zec").is_some());
-        assert!(validate_payment_rail(store, "btc").is_ok());
-        assert!(validate_payment_rail(store, "fiat").is_ok());
-        assert!(validate_payment_rail(store, "card").is_ok());
+        assert!(validate_payment_rail_for(store, "btc", NodeCoins::default()).is_ok());
+        assert!(validate_payment_rail_for(store, "fiat", NodeCoins::default()).is_ok());
+        assert!(validate_payment_rail_for(store, "card", NodeCoins::default()).is_ok());
+    }
+
+    #[test]
+    fn store_rails_follow_the_signed_bitcoin_flag_and_the_node_coins() {
+        let catalog = fixture_catalog();
+        let mut store = catalog.stores[0].clone();
+        if let Some(details) = store.details.as_mut() {
+            details.accepts_bitcoin = false;
+            details.accepts_xmr = true;
+        }
+        let rails = store_payment_rails_for(&store, NodeCoins::default());
+        assert_eq!(rails["btc"], false);
+        assert!(validate_payment_rail_for(&store, "btc", NodeCoins::default()).is_err());
+        assert!(validate_payment_rail_for(&store, "fiat", NodeCoins::default()).is_err());
+        assert!(validate_payment_rail_for(&store, "card", NodeCoins::default()).is_err());
+        assert!(validate_payment_rail_for(&store, "xmr", NodeCoins::default()).is_ok());
+
+        let monero_only = NodeCoins { bitcoin: false, lightning: false, monero: true, zcash: false };
+        let hidden = store_payment_rails_for(&catalog.stores[0], monero_only);
+        assert_eq!(hidden["btc"], false);
+        assert_eq!(hidden["ln"], false);
+        assert!(validate_payment_rail_for(&catalog.stores[0], "btc", monero_only).is_err());
+        assert!(validate_payment_rail_for(&catalog.stores[0], "fiat", monero_only).is_err());
     }
 
     #[test]

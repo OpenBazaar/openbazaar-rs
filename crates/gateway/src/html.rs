@@ -1207,12 +1207,31 @@ pub fn render_listing(origin: &str, store: &VerifiedStore, entry: &VerifiedListi
     render_listing_with_error(origin, store, entry, None)
 }
 
+pub fn render_listing_for(
+    origin: &str,
+    store: &VerifiedStore,
+    entry: &VerifiedListing,
+    coins: crate::checkout::NodeCoins,
+) -> String {
+    render_listing_with_coins(origin, store, entry, None, coins)
+}
+
 /// Listing page after a failed checkout POST (re-render form with error).
 pub fn render_listing_with_error(
     origin: &str,
     store: &VerifiedStore,
     entry: &VerifiedListing,
     error: Option<&str>,
+) -> String {
+    render_listing_with_coins(origin, store, entry, error, crate::checkout::NodeCoins::default())
+}
+
+pub fn render_listing_with_coins(
+    origin: &str,
+    store: &VerifiedStore,
+    entry: &VerifiedListing,
+    error: Option<&str>,
+    coins: crate::checkout::NodeCoins,
 ) -> String {
     let id = store.store_id_hex();
     let slug = listing_slug(&entry.listing, &entry.hash);
@@ -1239,15 +1258,16 @@ pub fn render_listing_with_error(
         amount = esc(&price_amount_raw(&entry.listing)),
         currency = esc(&price_currency(&entry.listing)),
     );
-    let commerce = crate::checkout::listing_checkout_json(&store.store, &entry.listing);
+    let commerce = crate::checkout::listing_checkout_json_for(&store.store, &entry.listing, coins);
     let commerce_json = commerce.to_string().replace('<', "\\u003c");
-    let checkout_form = checkout_form_html(store, &id, &to_hex(&entry.hash), &entry.listing, &commerce, error);
+    let checkout_form = checkout_form_html(store, &id, &to_hex(&entry.hash), &entry.listing, &commerce, error, coins);
     let buy_label = {
-        let rails = crate::checkout::store_payment_rails(&store.store);
+        let rails = crate::checkout::store_payment_rails_for(&store.store, coins);
+        let bitcoin = rails["btc"].as_bool() == Some(true);
         let alt = rails["ln"].as_bool() == Some(true)
             || rails["xmr"].as_bool() == Some(true)
             || rails["zec"].as_bool() == Some(true);
-        if alt { "Buy now" } else { "Buy with Bitcoin" }
+        if bitcoin && !alt { "Buy with Bitcoin" } else { "Buy now" }
     };
     let price_block = if secondary.is_empty() {
         format!(r#"<p class="price">{}</p>"#, esc(&price))
@@ -1307,44 +1327,68 @@ fn checkout_form_html(
     listing: &openbazaar_protocol::Listing,
     commerce: &serde_json::Value,
     error: Option<&str>,
+    coins: crate::checkout::NodeCoins,
 ) -> String {
     let variants = commerce["variants"].as_array().cloned().unwrap_or_default();
     let services = commerce["services"].as_array().cloned().unwrap_or_default();
-    let rails = crate::checkout::store_payment_rails(&store.store);
+    let rails = crate::checkout::store_payment_rails_for(&store.store, coins);
+    let bitcoin = rails["btc"].as_bool() == Some(true);
+    let mut checked = false;
+    let mut mark = |on: bool| {
+        if on && !checked {
+            checked = true;
+            " checked"
+        } else {
+            ""
+        }
+    };
 
     let mut rail_field = String::from(
         r#"<div class="field"><span class="field-label">Pay with</span><div class="rail-pills" role="radiogroup" aria-label="Payment method">"#,
     );
-    rail_field.push_str(&format!(
-        r#"<label><input type="radio" name="rail" value="btc" checked/><span>{icon} Bitcoin</span></label>"#,
-        icon = rail_icon_svg("btc"),
-    ));
+    if bitcoin {
+        rail_field.push_str(&format!(
+            r#"<label><input type="radio" name="rail" value="btc"{checked}/><span>{icon} Bitcoin</span></label>"#,
+            checked = mark(true),
+            icon = rail_icon_svg("btc"),
+        ));
+    }
     if rails["ln"].as_bool() == Some(true) {
         rail_field.push_str(&format!(
-            r#"<label><input type="radio" name="rail" value="ln"/><span>{icon} Lightning</span></label>"#,
+            r#"<label><input type="radio" name="rail" value="ln"{checked}/><span>{icon} Lightning</span></label>"#,
+            checked = mark(true),
             icon = rail_icon_svg("ln"),
         ));
     }
     if rails["xmr"].as_bool() == Some(true) {
         rail_field.push_str(&format!(
-            r#"<label><input type="radio" name="rail" value="xmr"/><span>{icon} Monero</span></label>"#,
+            r#"<label><input type="radio" name="rail" value="xmr"{checked}/><span>{icon} Monero</span></label>"#,
+            checked = mark(true),
             icon = rail_icon_svg("xmr"),
         ));
     }
     if rails["zec"].as_bool() == Some(true) {
         rail_field.push_str(&format!(
-            r#"<label><input type="radio" name="rail" value="zec"/><span>{icon} Zcash</span></label>"#,
+            r#"<label><input type="radio" name="rail" value="zec"{checked}/><span>{icon} Zcash</span></label>"#,
+            checked = mark(true),
             icon = rail_icon_svg("zec"),
         ));
     }
-    rail_field.push_str(&format!(
-        r#"<label><input type="radio" name="rail" value="fiat"/><span>{icon} Card / Apple Pay</span></label>"#,
-        icon = rail_icon_svg("fiat"),
-    ));
+    if bitcoin {
+        rail_field.push_str(&format!(
+            r#"<label><input type="radio" name="rail" value="fiat"{checked}/><span>{icon} Card / Apple Pay</span></label>"#,
+            checked = mark(true),
+            icon = rail_icon_svg("fiat"),
+        ));
+    }
     rail_field.push_str("</div></div>");
-    rail_field.push_str(
-        r#"<p class="meta" style="margin:0">Card / Apple Pay creates a Bitcoin order, then opens a non-custodial fiat→BTC provider so payment goes straight to the seller.</p>"#,
-    );
+    if bitcoin {
+        rail_field.push_str(
+            r#"<p class="meta" style="margin:0">Card / Apple Pay creates a Bitcoin order, then opens a non-custodial fiat→BTC provider so payment goes straight to the seller.</p>"#,
+        );
+    } else if !checked {
+        rail_field.push_str(r#"<p class="meta" style="margin:0">This checkout has no payment method this store and node both offer.</p>"#);
+    }
 
     let mut variant_field = String::new();
     if !variants.is_empty() {
@@ -1975,6 +2019,34 @@ mod tests {
         assert!(html.contains("Card / Apple Pay"));
         assert!(html.contains("overflow-x: clip"));
         assert!(html.contains("clip-path: inset(50%)"));
+    }
+
+    #[test]
+    fn checkout_hides_bitcoin_and_card_when_the_store_or_node_declines_bitcoin() {
+        let catalog = fixture_catalog();
+        let mut store = catalog.stores[0].clone();
+        if let Some(details) = store.details.as_mut() {
+            details.accepts_bitcoin = false;
+            details.accepts_xmr = true;
+        }
+        let listing = catalog.listings.iter().find(|l| l.store_id == store.id).unwrap().clone();
+        let hash = *listing.content_hash().unwrap().as_bytes();
+        let verified = VerifiedStore {
+            store,
+            listings: vec![VerifiedListing { listing, hash }],
+        };
+        let declined = render_listing("https://shop.openbazaar.org", &verified, &verified.listings[0]);
+        assert!(!declined.contains(r#"value="btc""#), "{declined}");
+        assert!(!declined.contains(r#"value="fiat""#), "{declined}");
+        assert!(!declined.contains("Card / Apple Pay"));
+        assert!(declined.contains(r#"value="xmr""#));
+
+        let fixture = fixture_stores().into_iter().next().unwrap();
+        let monero_only = crate::checkout::NodeCoins { bitcoin: false, lightning: false, monero: true, zcash: false };
+        let html = render_listing_for("https://shop.openbazaar.org", &fixture, &fixture.listings[0], monero_only);
+        assert!(!html.contains(r#"value="btc""#), "{html}");
+        assert!(!html.contains(r#"value="fiat""#), "{html}");
+        assert!(!html.contains("Card / Apple Pay"));
     }
 
     #[test]

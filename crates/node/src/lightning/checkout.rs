@@ -71,7 +71,7 @@ pub(crate) fn ln_rail_of(value: Option<&Value>, escrow: bool) -> Result<bool, Or
 
 /// `acceptsLightning` on each listing of a catalog value, and the node's top-level `lightning` state.
 pub(crate) fn add_ln_flags(node: &Node, value: &mut Value) {
-    let running = node.ln.rail().is_some();
+    let running = node.lightning_on() && node.ln.rail().is_some();
     if let Some(listings) = value["listings"].as_array_mut() {
         for listing in listings {
             let seller = listing["seller"].as_str().unwrap_or_default();
@@ -79,7 +79,7 @@ pub(crate) fn add_ln_flags(node: &Node, value: &mut Value) {
         }
     }
     value["lightning"] = json!({
-        "enabled": node.ln.config().is_some(),
+        "enabled": node.lightning_on() && node.ln.config().is_some(),
         "running": running,
         "network": node.ln.config().map(|config| super::options::network_name(config.network)),
     });

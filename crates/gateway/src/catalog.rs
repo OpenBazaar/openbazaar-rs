@@ -10,6 +10,7 @@ use std::time::Duration;
 use openbazaar_protocol::{Listing, Store};
 use serde_json::Value;
 
+use crate::checkout::NodeCoins;
 use crate::media_cache::{is_sha256_hex, sha256, sniff_type, MediaCache, MAX_MEDIA};
 use crate::verify::{from_hex, to_hex, verify_catalog_payload, verify_store_payload};
 
@@ -88,6 +89,7 @@ pub struct CatalogCache {
 struct CacheInner {
     config: GatewayConfig,
     stores: RwLock<HashMap<String, VerifiedStore>>,
+    coins: RwLock<NodeCoins>,
     media: MediaCache,
     agent: ureq::Agent,
     refresh_started: Mutex<bool>,
@@ -104,6 +106,7 @@ impl CatalogCache {
             inner: Arc::new(CacheInner {
                 config,
                 stores: RwLock::new(HashMap::new()),
+                coins: RwLock::new(NodeCoins::default()),
                 media,
                 agent,
                 refresh_started: Mutex::new(false),
@@ -135,6 +138,17 @@ impl CatalogCache {
     pub fn store(&self, store_id: &str) -> Option<VerifiedStore> {
         let key = store_id.to_ascii_lowercase();
         self.inner.stores.read().expect("store lock").get(&key).cloned()
+    }
+
+    /// Coins the backing node still uses. Missing catalog fields keep every coin on.
+    pub fn coins(&self) -> NodeCoins {
+        *self.inner.coins.read().expect("coins lock")
+    }
+
+    fn remember_coins(&self, body: &Value) {
+        if let Some(coins) = body.get("coins") {
+            *self.inner.coins.write().expect("coins lock") = NodeCoins::from_json(coins);
+        }
     }
 
     pub fn media(&self, hash_hex: &str) -> Option<(Vec<u8>, String)> {
@@ -216,6 +230,7 @@ impl CatalogCache {
             .map_err(|e| format!("catalog fetch failed: {e}"))?
             .into_json()
             .map_err(|e| format!("catalog json failed: {e}"))?;
+        self.remember_coins(&body);
         let verified = verify_catalog_payload(&body);
         let count = verified.len();
         self.replace(verified);
@@ -238,6 +253,7 @@ impl CatalogCache {
             .map(|arr| arr.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
             .unwrap_or_default();
         let index = body.get("catalogIndex").and_then(|v| v.as_str());
+        self.remember_coins(&body);
         let verified = verify_store_payload(store_hex, &listings, index).ok_or("store failed verification")?;
         let id = verified.store_id_hex();
         self.inner.stores.write().expect("store lock").insert(id, verified.clone());

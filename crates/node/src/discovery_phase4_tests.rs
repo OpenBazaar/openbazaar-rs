@@ -34,6 +34,7 @@ fn shop(label: &str, name: &str) -> (bitcoin::secp256k1::SecretKey, Store) {
             accepts_xmr: false,
             accepts_lightning: false,
             accepts_zec: false,
+            accepts_bitcoin: true,
         },
         &secret,
     )

@@ -1,5 +1,5 @@
 // Which direct-pay rails the own store can turn on from store settings.
-// Bitcoin is always accepted. Escrow stays on bitcoin and is not a choice here.
+// A store can decline Bitcoin. Escrow stays on bitcoin and is not a choice here.
 // The sentences match the node's refusal when a route only reports `enabled: false`.
 
 export type RailOffer = {

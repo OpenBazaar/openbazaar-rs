@@ -12,7 +12,7 @@ export const app = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 export const binary = process.env.OB_NODE_BIN || resolve(app, '../../target/debug/ob-node')
 
 export const NODE_ROUTES =
-  /^\/(catalog|rates|network|wallet|pair|orders|checkout|addresses|labelers|content-labels|vendor-labels|listings|directory|follow|lock|unlock|setup|spend-tickets|stores|media|store|sales|follows|home|remote|ln|offers|coupons|xmr|zec|moderator|moderators|reviews|web|version|browser-session|escrow)(\/|$)/
+  /^\/(catalog|rates|network|wallet|pair|orders|checkout|addresses|labelers|content-labels|vendor-labels|listings|directory|follow|lock|unlock|setup|spend-tickets|stores|media|store|sales|follows|home|remote|ln|offers|coupons|xmr|zec|coins|moderator|moderators|reviews|web|version|browser-session|escrow)(\/|$)/
 
 const redact = text => text.replace(/pairing token:[^\n]*/gi, 'pairing token: [redacted]')
 

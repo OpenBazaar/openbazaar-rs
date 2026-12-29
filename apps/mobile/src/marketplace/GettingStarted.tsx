@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { GETTING_STARTED_STEPS, TESTNET4_FAUCETS, markGettingStartedDone, type GettingStartedStep } from "../gettingStarted";
+import { fetchCoins, type CoinFlags } from "../coins";
 import { fetchWallet } from "../nodeWallet";
 import { useNodeResource } from "../useNodeResource";
 import { CopyAddress } from "./CopyAddress";
@@ -7,6 +8,7 @@ import { SECURITY_REPORT } from "../bugReport";
 
 type Props = {
   testnet4: boolean | null;
+  coins?: CoinFlags | null;
   onClose: () => void;
   onWallet: () => void;
   onProducts: () => void;
@@ -32,13 +34,44 @@ const MAINNET_TITLES: Record<GettingStartedStep, string> = {
   bugs: "Tell us when something breaks",
 };
 
-export function GettingStarted({ testnet4, onClose, onWallet, onProducts, onStartSelling, onReportBug }: Props) {
+function enabledCoins(coins: CoinFlags | null | undefined): CoinFlags {
+  return {
+    bitcoin: coins?.bitcoin !== false,
+    lightning: coins?.bitcoin !== false && coins?.lightning !== false,
+    monero: coins?.monero !== false,
+    zcash: coins?.zcash !== false,
+  };
+}
+
+function coinNames(coins: CoinFlags): string {
+  const names = [coins.bitcoin ? "Bitcoin" : "", coins.monero ? "Monero" : "", coins.zcash ? "Zcash" : ""].filter(Boolean);
+  if (names.length === 0) return "the coins this node uses";
+  if (names.length === 1) return names[0];
+  if (names.length === 2) return `${names[0]} and ${names[1]}`;
+  return `${names[0]}, ${names[1]}, and ${names[2]}`;
+}
+
+function titlesFor(testnet4: boolean, coins: CoinFlags): Record<GettingStartedStep, string> {
+  if (testnet4) {
+    return coins.bitcoin ? TESTNET_TITLES : { ...TESTNET_TITLES, fund: "Fund the coins you use" };
+  }
+  if (coins.bitcoin) return MAINNET_TITLES;
+  return {
+    ...MAINNET_TITLES,
+    practice: "This alpha uses real funds",
+    fund: "Add funds before you buy",
+  };
+}
+
+export function GettingStarted({ testnet4, coins: coinsProp, onClose, onWallet, onProducts, onStartSelling, onReportBug }: Props) {
   const [index, setIndex] = useState(0);
-  const wallet = useNodeResource(fetchWallet, 15000, testnet4 === true);
+  const coinsResource = useNodeResource(fetchCoins, 0, testnet4 !== null);
+  const coins = enabledCoins(coinsProp ?? coinsResource.data);
+  const wallet = useNodeResource(fetchWallet, 15000, testnet4 === true && coins.bitcoin);
   const step = GETTING_STARTED_STEPS[index];
   const last = index === GETTING_STARTED_STEPS.length - 1;
   const address = wallet.data?.receiveAddress ?? "";
-  const titles = testnet4 === false ? MAINNET_TITLES : TESTNET_TITLES;
+  const titles = titlesFor(testnet4 === true, coins);
 
   function finish() {
     markGettingStartedDone();
@@ -73,7 +106,7 @@ export function GettingStarted({ testnet4, onClose, onWallet, onProducts, onStar
           <button type="button" className="ob-text-link" onClick={finish}>Skip</button>
         </header>
         <h1 id="ob-guide-title">{titles[step]}</h1>
-        {testnet4 ? <TestnetSteps step={step} address={address} walletError={wallet.error} onWallet={onWallet} onProducts={onProducts} onStartSelling={onStartSelling} onReportBug={onReportBug} finish={finish} /> : <MainnetSteps step={step} onWallet={onWallet} onProducts={onProducts} onStartSelling={onStartSelling} onReportBug={onReportBug} finish={finish} />}
+        {testnet4 ? <TestnetSteps step={step} coins={coins} address={address} walletError={wallet.error} onWallet={onWallet} onProducts={onProducts} onStartSelling={onStartSelling} onReportBug={onReportBug} finish={finish} /> : <MainnetSteps step={step} coins={coins} onWallet={onWallet} onProducts={onProducts} onStartSelling={onStartSelling} onReportBug={onReportBug} finish={finish} />}
         <div className="ob-form-actions ob-guide-actions">
           <button type="button" className="ob-secondary" disabled={index === 0} onClick={() => setIndex((n) => n - 1)}>Back</button>
           {last
@@ -88,6 +121,7 @@ export function GettingStarted({ testnet4, onClose, onWallet, onProducts, onStar
 
 function TestnetSteps({
   step,
+  coins,
   address,
   walletError,
   onWallet,
@@ -97,6 +131,7 @@ function TestnetSteps({
   finish,
 }: {
   step: GettingStartedStep;
+  coins: CoinFlags;
   address: string;
   walletError: string;
   onWallet: () => void;
@@ -105,12 +140,13 @@ function TestnetSteps({
   onReportBug: () => void;
   finish: () => void;
 }) {
+  const names = coinNames(coins);
   return (
     <>
       {step === "practice" && (
         <>
           <p>OpenBazaar is running in test mode. The coins in this app are practice coins on a public test network called testnet4. They have no cash value, and nothing you buy or sell here is a real payment.</p>
-          <p>Use this network to try shopping and selling. Do not send real bitcoin to addresses in this app.</p>
+          <p>Use this network to try shopping and selling. This node is set to use {names}. Do not send real coins to addresses in this app.</p>
         </>
       )}
       {step === "wallet" && (
@@ -120,7 +156,7 @@ function TestnetSteps({
           <button type="button" className="ob-secondary" onClick={() => { finish(); onWallet(); }}>Open Wallet</button>
         </>
       )}
-      {step === "fund" && (
+      {step === "fund" && coins.bitcoin && (
         <>
           <p>To pay for a test order, put some free testnet4 coins in your wallet. Copy the receive address below, open a faucet, paste the address, and wait for the coins to arrive. The first confirmation can take several minutes.</p>
           {address ? <CopyAddress value={address} label="Copy receive address" /> : <p role="status">{walletError || "Loading your receive address…"}</p>}
@@ -135,17 +171,23 @@ function TestnetSteps({
           <p>When the coins show up, Wallet will list them. Refresh if the balance looks stale.</p>
         </>
       )}
+      {step === "fund" && !coins.bitcoin && (
+        <>
+          <p>To pay for a test order, open Wallet and fund {names}. This node has Bitcoin turned off, so the testnet4 bitcoin faucets are not the way to fund it.</p>
+          <button type="button" className="ob-secondary" onClick={() => { finish(); onWallet(); }}>Open Wallet</button>
+        </>
+      )}
       {step === "order" && (
         <>
           <p>Go to Products and pick a listing. Items marked Demo come from sample stores built into this test network, so you can try checkout even if no other seller is online.</p>
-          <p>Choose Buy now, fill in the delivery details the form asks for, and place the order. Then pay from the order screen with the test coins in your wallet. Your node asks for the wallet passphrase before it spends.</p>
+          <p>Choose Buy now, fill in the delivery details the form asks for, and place the order. Then pay from the order screen with {names} in your wallet. Your node asks for the wallet passphrase before it spends.</p>
           <button type="button" className="ob-secondary" onClick={() => { finish(); onProducts(); }}>Browse products</button>
         </>
       )}
       {step === "shop" && (
         <>
           <p>Selling is optional. If you want to try a shop, open Settings and choose Start selling. Give the store a name, add a photo, and publish a listing.</p>
-          <p>A public shop on the test network may ask you to pay a small listing fee in test coins. Fund the wallet first if you plan to sell.</p>
+          <p>{coins.bitcoin ? "A public shop on the test network may ask you to pay a small listing fee in test coins. Fund the wallet first if you plan to sell." : "Directory listing fees still need Bitcoin. Turn Bitcoin on in Settings, Coins, before you publish a public shop."}</p>
           <button type="button" className="ob-secondary" onClick={() => { finish(); onStartSelling(); }}>Start selling</button>
         </>
       )}
@@ -156,6 +198,7 @@ function TestnetSteps({
 
 function MainnetSteps({
   step,
+  coins,
   onWallet,
   onProducts,
   onStartSelling,
@@ -163,45 +206,53 @@ function MainnetSteps({
   finish,
 }: {
   step: GettingStartedStep;
+  coins: CoinFlags;
   onWallet: () => void;
   onProducts: () => void;
   onStartSelling: () => void;
   onReportBug: () => void;
   finish: () => void;
 }) {
+  const names = coinNames(coins);
   return (
     <>
       {step === "practice" && (
         <>
-          <p>This alpha is running on Bitcoin mainnet. Payments here use real bitcoin. A mistake can lose funds, and this build is not a finished product.</p>
+          <p>{coins.bitcoin ? "This alpha is running on Bitcoin mainnet. Payments here use real bitcoin. A mistake can lose funds, and this build is not a finished product." : `This alpha is running on mainnet. Payments here use real ${names}. A mistake can lose funds, and this build is not a finished product.`}</p>
           <p>To practice with coins that have no value, open Settings, Bitcoin, and switch to Testnet4. Each network keeps its own wallet and data.</p>
         </>
       )}
       {step === "wallet" && (
         <>
-          <p>Write down the recovery phrase and confirm the words the app asks for before you receive any bitcoin. Wallet will not show a receive address on mainnet until that backup is confirmed.</p>
+          <p>{coins.bitcoin ? "Write down the recovery phrase and confirm the words the app asks for before you receive any bitcoin. Wallet will not show a receive address on mainnet until that backup is confirmed." : "Write down the recovery phrase and confirm the words the app asks for before you receive funds. Wallet will not show a receive address on mainnet until that backup is confirmed."}</p>
           <p>Anyone with those words can spend the coins in this wallet. Keep the phrase offline. OpenBazaar cannot recover it for you.</p>
           <button type="button" className="ob-secondary" onClick={() => { finish(); onWallet(); }}>Open Wallet</button>
         </>
       )}
-      {step === "fund" && (
+      {step === "fund" && coins.bitcoin && (
         <>
           <p>After the backup is confirmed, open Wallet and copy the receive address. You can send bitcoin from another wallet, or use Card / Apple Pay in Wallet to buy bitcoin through an outside provider. Those providers have their own identity checks.</p>
           <p>Only send mainnet bitcoin to a mainnet address. Testnet4 coins will not appear in this wallet.</p>
           <button type="button" className="ob-secondary" onClick={() => { finish(); onWallet(); }}>Open Wallet</button>
         </>
       )}
+      {step === "fund" && !coins.bitcoin && (
+        <>
+          <p>After the backup is confirmed, open Wallet and fund {names}. This node has Bitcoin turned off, so do not send bitcoin and do not use Card / Apple Pay. Those settle as Bitcoin.</p>
+          <button type="button" className="ob-secondary" onClick={() => { finish(); onWallet(); }}>Open Wallet</button>
+        </>
+      )}
       {step === "order" && (
         <>
-          <p>To buy, open Products, pick a listing, choose Buy now, fill in the delivery details, and place the order. Pay from the order screen. The node asks for the wallet passphrase and a spend confirmation before it sends real bitcoin.</p>
-          <p>To sell, open Settings and choose Start selling. Direct bitcoin payments work on mainnet. Moderated escrow stays off on mainnet until that protocol is reviewed.</p>
+          <p>To buy, open Products, pick a listing, choose Buy now, fill in the delivery details, and place the order. Pay from the order screen with {names}. The node asks for the wallet passphrase and a spend confirmation before it sends real funds.</p>
+          <p>{coins.bitcoin ? "To sell, open Settings and choose Start selling. Direct bitcoin payments work on mainnet. Moderated escrow stays off on mainnet until that protocol is reviewed." : "To sell, open Settings and choose Start selling. Direct payments in the coins this node uses work on mainnet. Moderated escrow stays off on mainnet until that protocol is reviewed."}</p>
           <button type="button" className="ob-secondary" onClick={() => { finish(); onProducts(); }}>Browse products</button>
         </>
       )}
       {step === "shop" && (
         <>
           <p>Selling is optional. If you want a shop, open Settings and choose Start selling. Give the store a name, add a photo, and publish a listing.</p>
-          <p>A public listing on mainnet may need a directory fee in real bitcoin. Fund the wallet first if you plan to sell. Switch to Testnet4 in Settings, Bitcoin, if you want to practice with test coins.</p>
+          <p>{coins.bitcoin ? "A public listing on mainnet may need a directory fee in real bitcoin. Fund the wallet first if you plan to sell. Switch to Testnet4 in Settings, Bitcoin, if you want to practice with test coins." : "Directory listing fees still need Bitcoin. Turn Bitcoin on in Settings, Coins, before you publish a public shop. Switch to Testnet4 in Settings, Bitcoin, if you want to practice with test coins."}</p>
           <button type="button" className="ob-secondary" onClick={() => { finish(); onStartSelling(); }}>Start selling</button>
         </>
       )}

@@ -232,6 +232,9 @@ impl Node {
         if self.network != NetworkMode::Testnet4 || self.role() != Some(Role::Seller) {
             return Ok(());
         }
+        if !self.bitcoin_on() {
+            return Ok(());
+        }
         let Some(head) = self.seed_head() else { return Ok(()) };
         let store = self.own_record().ok_or_else(|| "the own store has no signed record yet".to_string())?;
         let id = *store.id.as_bytes();

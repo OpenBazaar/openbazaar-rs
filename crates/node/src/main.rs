@@ -8,8 +8,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use ob_node::{
-    resolve_vault_mode, LocalConfig, NetworkMode, NodeConfig, RemoteConfig, ServeOptions,
-    VaultChoice, VaultMode,
+    resolve_vault_mode, ChainSource, LocalConfig, NetworkMode, NodeConfig, OfflineChain,
+    RemoteConfig, ServeOptions, VaultChoice, VaultMode,
 };
 
 const USAGE: &str = "ob-node [print | --version | pair [port] [--network N] [--data-dir DIR] [--lan-page] | devices [port] [--remove ID [--rotate] | --remove-all --rotate] | serve [port] [--remote] [--lan] [--lan-listen ADDR] [--remote-listen 127.0.0.1:PORT] [--web-dir DIR] [--web-listen ADDR --web-origin https://HOST] [--local-shop DIR] [--push-gateway http://ONION] [--network testnet4|mainnet] [--data-dir DIR] [--peer HOST:PORT[,...] | --esplora URL[,URL...]] [--public-fallback | --no-public-fallback] [--confirmations N] [--poll-secs S] [--escrow-vendor SELLER=URL] [--moderator URL] [--moderate] [--vault keystore|passphrase|file] [--shop-origin URL] [--no-pair-codes] [--proxy socks5h://HOST:PORT | --tor] [--no-rates] [--fixed-rates BTCUSD=N,ZECUSD=N[,XMRUSD=N]] [--no-introductions] [--discovery-replica] [--bootstrap-replica ONION] [--discovery-warm N] [--tracking aftership] [--xmr-daemon URL[,URL...]|default] [--zec-indexer URL[,URL...]] [--onion] [--lightning [--ln-network signet|testnet4|regtest] [--ln-chain esplora:URL|electrum:URL|bitcoind:USER:PASS@HOST:PORT] [--lsp NODE_ID@HOST:PORT [--lsp-token T] | --no-lsp] [--lsp-max-fee-sats N] [--ln-rgs URL | --ln-p2p-gossip] [--ln-listen HOST:PORT]] | send-letter --to ONION|http://127.0.0.1:PORT --file FILE [--data-dir DIR] [--network testnet4|mainnet] [--timeout SECS] | poll-mail [--data-dir DIR] [--network testnet4|mainnet] [--expect SHA256] | sign-seed --key FILE --sequence N [--introductions ONION,ONION] --out FILE | sign-admission-index --key FILE [--data-dir DIR] [--network testnet4|mainnet] [--head-sequence N] [--sequence N] [--stores ID[,ID...]] [--out FILE] [--to ONION[,ONION...]] | fetch-seed [--network testnet4|mainnet] --data-dir DIR --from ONION [--from ONION...]]
@@ -142,26 +142,38 @@ fn serve(args: &[String]) -> ExitCode {
     eprintln!("ob-node {}", ob_node::BUILD.summary());
     eprintln!("ob-node: ==== network {banner} ====");
     eprintln!("ob-node: data dir {}", options.data_dir().display());
+    let coins = ob_node::load_coins(&options.data_dir());
+    eprintln!(
+        "ob-node: coins bitcoin={} lightning={} monero={} zcash={}",
+        coins.bitcoin, coins.lightning, coins.monero, coins.zcash
+    );
     let plan = options.chain_plan();
-    eprintln!("ob-node: chain data from {}", plan.describe());
+    if coins.bitcoin {
+        eprintln!("ob-node: chain data from {}", plan.describe());
+    } else {
+        eprintln!("ob-node: Bitcoin is off, so chain servers are not used");
+    }
     eprintln!(
         "ob-node: paid after {} confirmation(s)",
         options.confirmations
     );
     // With --tor / --proxy the next line already says traffic goes through the
     // proxy; the "without --proxy" warning would contradict that (#221).
-    if options.uses_public_server() && options.proxy.is_none() {
+    if coins.bitcoin && options.uses_public_server() && options.proxy.is_none() {
         eprintln!("ob-node: WARNING: a public Esplora server is not told which addresses this wallet follows, and it is not contacted without --proxy. Pass --proxy, or --peer with your own node.");
     }
     match &options.proxy {
         Some(proxy) => eprintln!("ob-node: rates and chain queries go through {proxy}"),
-        None if options.uses_public_server() || options.live_rates => eprintln!(
+        None if coins.bitcoin && (options.uses_public_server() || options.live_rates) => eprintln!(
             "ob-node: rates and public chain servers are not contacted without --proxy, so they do not see this machine's IP. Pass --proxy socks5h://127.0.0.1:9050 to use Tor{}.",
             if options.live_rates { ", or --no-rates to skip prices" } else { "" }
         ),
+        None if options.live_rates => eprintln!(
+            "ob-node: public rate quotes are not a Bitcoin network connection. Pass --proxy socks5h://127.0.0.1:9050 to fetch them over Tor, or --no-rates to skip prices."
+        ),
         None => {}
     }
-    let xmr = options.xmr_config();
+    let xmr = coins.monero.then(|| options.xmr_config()).flatten();
     match &xmr {
         Some(config) => eprintln!(
             "ob-node: Monero {} direct pay via {} ({}). {}",
@@ -175,9 +187,10 @@ fn serve(args: &[String]) -> ExitCode {
             config.privacy(),
             config.reveals()
         ),
+        None if !coins.monero => eprintln!("ob-node: Monero is off in coin settings, so the daemon is not contacted"),
         None => eprintln!("ob-node: Monero is off (no --xmr-daemon)"),
     }
-    let zec = options.zec_config();
+    let zec = coins.zcash.then(|| options.zec_config()).flatten();
     match &zec {
         Some(config) => eprintln!(
             "ob-node: Zcash {} direct pay via {} ({}). {}",
@@ -191,12 +204,17 @@ fn serve(args: &[String]) -> ExitCode {
             config.privacy(),
             config.reveals()
         ),
+        None if !coins.zcash => eprintln!("ob-node: Zcash is off in coin settings, so the indexer is not contacted"),
         None => eprintln!("ob-node: Zcash is off (no --zec-indexer)"),
     }
-    let lightning = options
-        .lightning
-        .plan(network, options.proxy.as_deref())
-        .expect("parse already checked the Lightning flags");
+    let lightning = if coins.bitcoin && coins.lightning {
+        options
+            .lightning
+            .plan(network, options.proxy.as_deref())
+            .expect("parse already checked the Lightning flags")
+    } else {
+        None
+    };
     match &lightning {
         Some(config) => eprintln!(
             "ob-node: Lightning on {} via {}, LSP {}",
@@ -204,6 +222,9 @@ fn serve(args: &[String]) -> ExitCode {
             config.chain.describe(),
             config.lsp.as_ref().map_or("none (open channels by hand)".to_string(), |lsp| lsp.peer.to_string())
         ),
+        None if !coins.bitcoin || !coins.lightning => {
+            eprintln!("ob-node: Lightning is off in coin settings, so it is not started")
+        }
         None if network == NetworkMode::Mainnet => eprintln!("ob-node: Lightning is off on mainnet (it needs --proxy and an LSP you name; there is no default)"),
         None => eprintln!("ob-node: Lightning is off (no --lightning)"),
     }
@@ -223,12 +244,17 @@ fn serve(args: &[String]) -> ExitCode {
         }
     };
     eprintln!("ob-node: preparing the chain client");
-    let chain = match plan.build(network, &options.egress()) {
-        Ok(chain) => chain,
-        Err(err) => {
-            eprintln!("ob-node: chain client: {err}");
-            return ExitCode::from(1);
+    let chain = if coins.bitcoin {
+        match plan.build(network, &options.egress()) {
+            Ok(chain) => chain,
+            Err(err) => {
+                eprintln!("ob-node: chain client: {err}");
+                return ExitCode::from(1);
+            }
         }
+    } else {
+        eprintln!("ob-node: Bitcoin is off, so this node does not build a Bitcoin chain client");
+        Box::new(OfflineChain) as Box<dyn ChainSource>
     };
     let config = NodeConfig {
         network,
@@ -281,7 +307,7 @@ fn serve(args: &[String]) -> ExitCode {
             None => eprintln!("ob-node: shipment tracking is configured, but AfterShip will not be contacted without --proxy"),
         }
     }
-    if let Some(config) = xmr {
+    if let Some(config) = xmr.clone().filter(|_| coins.monero) {
         let chain = match openbazaar_xmr::DaemonChain::new(config) {
             Ok(chain) => chain,
             Err(err) => {
@@ -293,8 +319,10 @@ fn serve(args: &[String]) -> ExitCode {
             eprintln!("ob-node: {err}");
             return ExitCode::from(1);
         }
+    } else if xmr.is_some() {
+        eprintln!("ob-node: Monero is off in coin settings, so the daemon is not contacted");
     }
-    if let Some(config) = zec {
+    if let Some(config) = zec.clone().filter(|_| coins.zcash) {
         let chain = match openbazaar_zec::IndexerChain::new(config) {
             Ok(chain) => chain,
             Err(err) => {
@@ -306,6 +334,8 @@ fn serve(args: &[String]) -> ExitCode {
             eprintln!("ob-node: {err}");
             return ExitCode::from(1);
         }
+    } else if zec.is_some() {
+        eprintln!("ob-node: Zcash is off in coin settings, so the indexer is not contacted");
     }
     let web = remote.web.is_some();
     if let Err(err) = node.set_remote(remote) {
@@ -318,11 +348,13 @@ fn serve(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     }
-    if let Some(config) = lightning {
+    if let Some(config) = lightning.clone().filter(|_| coins.bitcoin && coins.lightning) {
         if let Err(err) = node.enable_lightning(config) {
             eprintln!("ob-node: {err}");
             return ExitCode::from(1);
         }
+    } else if lightning.is_some() {
+        eprintln!("ob-node: Lightning is off in coin settings, so it is not started");
     }
     for url in &options.follows {
         if let Err(err) = node.add_follow(url) {

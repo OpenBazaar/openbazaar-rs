@@ -37,6 +37,8 @@ export type StoreDetails = {
   acceptsLightning: boolean;
   /** The store takes Zcash direct pay. */
   acceptsZec: boolean;
+  /** The store takes on-chain Bitcoin. Older records accept it. */
+  acceptsBitcoin: boolean;
 };
 
 export type StoreRecord = {
@@ -207,13 +209,14 @@ function readStoreDetails(reader: Reader): StoreDetails {
   const processingTime = reader.str();
   const shipsTo = Array.from({ length: reader.u8() }, () => new TextDecoder().decode(reader.take(2)));
   const createdOn = reader.u32();
-  // Payment rails: bit 0 Monero, bit 1 Lightning, bit 2 Zcash.
+  // Payment rails: bit 0 Monero, bit 1 Lightning, bit 2 Zcash, bit 3 declines Bitcoin.
   const rails = reader.u8();
-  if (rails > 7) throw new Error("flag");
+  if (rails > 15) throw new Error("flag");
   const acceptsXmr = (rails & 1) === 1;
   const acceptsLightning = (rails & 2) === 2;
   const acceptsZec = (rails & 4) === 4;
-  return { mailboxKey, onion: onion || null, moderators, tagline, about, avatar, banner, shippingPolicy, returnsPolicy, processingTime, shipsTo, createdOn, acceptsXmr, acceptsLightning, acceptsZec };
+  const acceptsBitcoin = (rails & 8) === 0;
+  return { mailboxKey, onion: onion || null, moderators, tagline, about, avatar, banner, shippingPolicy, returnsPolicy, processingTime, shipsTo, createdOn, acceptsXmr, acceptsLightning, acceptsZec, acceptsBitcoin };
 }
 
 /// A store record (versions 1 to 3) whose signature checks against its own key.
@@ -301,6 +304,8 @@ export type StoreSummary = {
   acceptsLightning: boolean;
   /** From the signed record: the store takes Zcash direct pay. */
   acceptsZec: boolean;
+  /** From the signed record: the store takes on-chain Bitcoin. */
+  acceptsBitcoin: boolean;
   listingCount: number;
   /** Sorted, distinct categories of the store's listings. Empty from an older node. */
   categories: string[];
@@ -347,6 +352,7 @@ export function verifiedStore(value: unknown): StoreSummary | null {
     acceptsXmr: record.details?.acceptsXmr ?? false,
     acceptsLightning: record.details?.acceptsLightning ?? false,
     acceptsZec: record.details?.acceptsZec ?? false,
+    acceptsBitcoin: record.details?.acceptsBitcoin ?? true,
     listingCount: typeof item.listingCount === "number" ? item.listingCount : 0,
     categories: categoriesOf(item.categories),
     ...reviewStats(item),
@@ -387,6 +393,7 @@ export function verifiedListing(
   xmrStores: ReadonlySet<string> = new Set(),
   lnStores: ReadonlySet<string> = new Set(),
   zecStores: ReadonlySet<string> = new Set(),
+  btcStores: ReadonlySet<string> | null = null,
 ): ListingHeader | null {
   const item = recordOf(value);
   const record = item ? verifyListingRecord(item.record) : null;
@@ -404,6 +411,7 @@ export function verifiedListing(
     acceptsXmr: item.acceptsXmr === true && xmrStores.has(record.storeId),
     acceptsLightning: item.acceptsLightning === true && lnStores.has(record.storeId),
     acceptsZec: item.acceptsZec === true && zecStores.has(record.storeId),
+    acceptsBtc: item.acceptsBtc !== false && (btcStores == null || btcStores.has(record.storeId)),
     description: description || undefined,
     seller: plainLabel(record.seller),
     stock: record.stock,
@@ -428,9 +436,10 @@ export function verifiedListings(
   xmrStores: ReadonlySet<string> = new Set(),
   lnStores: ReadonlySet<string> = new Set(),
   zecStores: ReadonlySet<string> = new Set(),
+  btcStores: ReadonlySet<string> | null = null,
 ): { listings: ListingHeader[]; rejected: number } {
   const items = Array.isArray(values) ? values : [];
-  const listings = items.map((item) => verifiedListing(item, storeKeys, xmrStores, lnStores, zecStores)).filter((item): item is ListingHeader => item !== null);
+  const listings = items.map((item) => verifiedListing(item, storeKeys, xmrStores, lnStores, zecStores, btcStores)).filter((item): item is ListingHeader => item !== null);
   return { listings, rejected: items.length - listings.length };
 }
 

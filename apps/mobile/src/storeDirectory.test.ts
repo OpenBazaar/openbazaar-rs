@@ -117,7 +117,9 @@ test("labels read cleanly", () => {
   assert.equal(listingCountLabel(12), "12 items");
   assert.equal(listingCountLabel(1200), "1,200 items");
   assert.deepEqual(railLabels(marlow), ["BTC", "LN"]);
-  assert.deepEqual(railLabels({ acceptsLightning: true, acceptsXmr: true, acceptsZec: true }), ["BTC", "LN", "XMR", "ZEC"]);
+  assert.deepEqual(railLabels({ acceptsLightning: true, acceptsXmr: true, acceptsZec: true, acceptsBitcoin: true }), ["BTC", "LN", "XMR", "ZEC"]);
+  assert.deepEqual(railLabels({ acceptsLightning: false, acceptsXmr: true, acceptsZec: false, acceptsBitcoin: false }), ["XMR"]);
+  assert.deepEqual(railLabels(marlow, { bitcoin: false, lightning: false, monero: true, zcash: false }), []);
   assert.deepEqual(railLabels(empty), ["BTC"]);
   assert.equal(monogram(" marlow"), "M");
   assert.equal(monogram(""), "?");

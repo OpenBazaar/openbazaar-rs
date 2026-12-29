@@ -32,6 +32,7 @@ import { BitcoinSettings } from "./BitcoinSettings";
 import { LightningSettings } from "./LightningSettings";
 import { ZcashSettings } from "./ZcashSettings";
 import { MoneroSettings } from "./MoneroSettings";
+import { CoinsSettings } from "./CoinsSettings";
 import { TorSettings } from "./TorStatus";
 import { UpdateBanner } from "./UpdateBanner";
 import { UpdateSettings } from "./UpdateSettings";
@@ -141,7 +142,7 @@ function editableTarget(target: EventTarget | null) {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
 }
 
-export type Section = "discover" | "saved" | "orders" | "bag" | "addresses" | "safety" | "wallet" | "store-labels" | "home-node" | "browsers" | "bitcoin" | "lightning" | "zcash" | "monero" | "tor" | "updates" | "follows" | "classifieds" | "stores" | StoreSection;
+export type Section = "discover" | "saved" | "orders" | "bag" | "addresses" | "safety" | "wallet" | "store-labels" | "home-node" | "browsers" | "bitcoin" | "coins" | "lightning" | "zcash" | "monero" | "tor" | "updates" | "follows" | "classifieds" | "stores" | StoreSection;
 type StoreSection = "storefront" | "listings" | "coupons" | "sales" | "store";
 const STORE_SECTIONS: readonly Section[] = ["storefront", "listings", "coupons", "sales", "store"];
 type ToastNotice = string | { message: string; action?: { label: string; onClick: () => void } };
@@ -157,6 +158,7 @@ function GuestStoreDirectory({ catalog, onOpen }: { catalog: ShopCatalog | null;
   const emptyFollowed = useMemo(() => new Set<string>(), []);
   const visible = useMemo(() => filterAndSortStores(all, { ...filters, scope: "all", followedIds: emptyFollowed }), [all, filters, emptyFollowed]);
   const categories = useMemo(() => directoryCategories(all), [all]);
+  const rails = GUEST_RAILS.filter(([value]) => value === "all" || (value === "btc" && catalog?.coins?.bitcoin !== false) || (value === "ln" && catalog?.coins?.lightning !== false && catalog?.coins?.bitcoin !== false) || (value === "xmr" && catalog?.coins?.monero !== false) || (value === "zec" && catalog?.coins?.zcash !== false));
   const set = (change: Partial<typeof DEFAULT_OPTIONS>) => setFilters(current => ({ ...current, ...change }));
   const plural = (n: number) => `${n.toLocaleString("en-US")} store${n === 1 ? "" : "s"}`;
 
@@ -182,7 +184,7 @@ function GuestStoreDirectory({ catalog, onOpen }: { catalog: ShopCatalog | null;
         </label>
         <label className="ob-directory-select"><span className="ob-sr-only">Payment rail</span>
           <select aria-label="Payment rail" value={filters.rail} onChange={event => set({ rail: event.target.value as DirectoryRail })}>
-            {GUEST_RAILS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            {rails.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
         </label>
         <label className="ob-directory-select"><span className="ob-sr-only">Sort stores</span>
@@ -823,9 +825,9 @@ export default function Marketplace() {
     catch (e) { setLoadError(e instanceof Error ? e.message : "Your node could not be reached."); }
   }
   const followable = (storeId: string) => !!profile.data && storeId !== profile.data.storeKey;
-  const activeTitle = section === "storefront" ? "Your storefront" : section === "listings" ? "Your listings" : section === "coupons" ? "Coupons" : section === "sales" ? "Sales" : section === "store" ? "Store settings" : section === "follows" ? "Followed stores" : section === "classifieds" ? "Classifieds" : section === "stores" ? "Stores" : section === "saved" ? "Saved goods" : section === "orders" ? "Your orders" : section === "bag" ? "Your bag" : section === "addresses" ? "Your addresses" : section === "wallet" ? "Wallet" : section === "safety" ? "Content filters" : section === "store-labels" ? "Store labels" : section === "home-node" ? "Home node" : section === "browsers" ? "Browsers" : section === "bitcoin" ? "Bitcoin" : section === "lightning" ? "Lightning" : section === "zcash" ? "Zcash" : section === "monero" ? "Monero" : section === "tor" ? "Tor" : section === "updates" ? "App updates" : "Products";
+  const activeTitle = section === "storefront" ? "Your storefront" : section === "listings" ? "Your listings" : section === "coupons" ? "Coupons" : section === "sales" ? "Sales" : section === "store" ? "Store settings" : section === "follows" ? "Followed stores" : section === "classifieds" ? "Classifieds" : section === "stores" ? "Stores" : section === "saved" ? "Saved goods" : section === "orders" ? "Your orders" : section === "bag" ? "Your bag" : section === "addresses" ? "Your addresses" : section === "wallet" ? "Wallet" : section === "safety" ? "Content filters" : section === "store-labels" ? "Store labels" : section === "home-node" ? "Home node" : section === "browsers" ? "Browsers" : section === "bitcoin" ? "Bitcoin" : section === "coins" ? "Coins" : section === "lightning" ? "Lightning" : section === "zcash" ? "Zcash" : section === "monero" ? "Monero" : section === "tor" ? "Tor" : section === "updates" ? "App updates" : "Products";
   const navSection: Section = page.name === "receipt" || page.name === "order" ? "orders" : page.name === "sale" ? "sales" : section;
-  const inSettings = ["safety", "addresses", "store-labels", "home-node", "browsers", "bitcoin", "lightning", "zcash", "monero", "tor", "updates", "follows"].includes(section);
+  const inSettings = ["safety", "addresses", "store-labels", "home-node", "browsers", "bitcoin", "coins", "lightning", "zcash", "monero", "tor", "updates", "follows"].includes(section);
   const inStore = STORE_SECTIONS.includes(navSection);
   const merchantWorkspace = inStore && (page.name === "browse" || page.name === "sale");
   const verdictOf = (listing: ListingHeader) => catalog ? safetyVerdict(listing, catalog.store.contentRating, safety, labels) : { action: "show" as const };
@@ -836,7 +838,7 @@ export default function Marketplace() {
     ? <Orders {...money} selectedOrderId={page.name === "order" ? page.orderId : null} unreadByOrder={messageAlerts.unreadOrdersById} onSelectOrder={openOrder} onBack={() => shopHistory.backToParent()} onBrowse={() => navigate("discover")} onOpenChat={id => openChat({ kind: "order", orderId: id })}/>
     : !guest && (page.name === "sale" || (section === "sales" && page.name === "browse"))
       ? storeView()
-      : page.name !== "browse" ? null : section === "saved" && saved.length === 0 ? <section><PageHeading title="Saved goods"/><Empty illustration="saved" icon="heart" title="No saved products" text="Save products using the heart button."><button className="ob-primary" onClick={() => navigate("discover")}>Browse products <Icon name="arrow" size={17}/></button></Empty></section> : section === "safety" ? <SafetySettingsPanel settings={safety} onChange={setSafety} labelSources={nodeAvailable ? <LabelersPanel state={labelers} onState={setLabelerState}/> : undefined}/> : guest && section === "orders" ? <TorOrders knownStores={knownVendorStores} catalogLoading={loading} pendingRestore={pendingReceiptRestore} onConsumePendingRestore={handleConsumePendingRestore} onBrowse={() => navigate("discover")}/> : guest && section === "classifieds" ? <Classifieds guest/> : guest && section === "stores" ? <GuestStoreDirectory catalog={catalog} onOpen={id => void openStore(id)}/> : guest ? storeView() : section === "wallet" ? <WalletPage {...money} onOrders={() => navigate("orders")} onSales={seller ? () => navigate("sales") : undefined} onManage={rail => navigate(rail)} onTor={() => navigate("tor")}/> : section === "bitcoin" ? <BitcoinSettings/> : section === "lightning" ? <LightningSettings/> : section === "zcash" ? <ZcashSettings/> : section === "monero" ? <MoneroSettings/> : section === "tor" ? <TorSettings/> : section === "updates" ? <UpdateSettings updater={updater}/> : section === "home-node" ? <div className="ob-settings-page"><header className="ob-settings-heading"><h1>Home node</h1><p>Run your store on an always-on computer and manage it from anywhere over Tor.</p></header><HomeNodePanel/></div> : section === "browsers" ? <BrowsersSettings/> : section === "addresses" ? <Addresses/> : section === "follows" ? <Follows onChanged={message => { setToast(message); void load(); }} onOpen={id => void openStore(id)}/> : section === "classifieds" ? <Classifieds/> : section === "stores" ? <StoreDirectory onOpen={id => void openStore(id)} onFollowChanged={message => void followChanged(message)}/> : storeView();
+      : page.name !== "browse" ? null : section === "saved" && saved.length === 0 ? <section><PageHeading title="Saved goods"/><Empty illustration="saved" icon="heart" title="No saved products" text="Save products using the heart button."><button className="ob-primary" onClick={() => navigate("discover")}>Browse products <Icon name="arrow" size={17}/></button></Empty></section> : section === "safety" ? <SafetySettingsPanel settings={safety} onChange={setSafety} labelSources={nodeAvailable ? <LabelersPanel state={labelers} onState={setLabelerState}/> : undefined}/> : guest && section === "orders" ? <TorOrders knownStores={knownVendorStores} catalogLoading={loading} pendingRestore={pendingReceiptRestore} onConsumePendingRestore={handleConsumePendingRestore} onBrowse={() => navigate("discover")}/> : guest && section === "classifieds" ? <Classifieds guest/> : guest && section === "stores" ? <GuestStoreDirectory catalog={catalog} onOpen={id => void openStore(id)}/> : guest ? storeView() : section === "wallet" ? <WalletPage {...money} onOrders={() => navigate("orders")} onSales={seller ? () => navigate("sales") : undefined} onManage={rail => navigate(rail)} onTor={() => navigate("tor")}/> : section === "bitcoin" ? <BitcoinSettings/> : section === "coins" ? <CoinsSettings onChanged={() => { void network.refresh(); void load(); }}/> : section === "lightning" ? <LightningSettings/> : section === "zcash" ? <ZcashSettings/> : section === "monero" ? <MoneroSettings/> : section === "tor" ? <TorSettings/> : section === "updates" ? <UpdateSettings updater={updater}/> : section === "home-node" ? <div className="ob-settings-page"><header className="ob-settings-heading"><h1>Home node</h1><p>Run your store on an always-on computer and manage it from anywhere over Tor.</p></header><HomeNodePanel/></div> : section === "browsers" ? <BrowsersSettings/> : section === "addresses" ? <Addresses/> : section === "follows" ? <Follows onChanged={message => { setToast(message); void load(); }} onOpen={id => void openStore(id)}/> : section === "classifieds" ? <Classifieds/> : section === "stores" ? <StoreDirectory onOpen={id => void openStore(id)} onFollowChanged={message => void followChanged(message)}/> : storeView();
   function storeView() {
     if (guest && inStore) return <SellGate/>;
     const own = profile.data;
@@ -895,6 +897,7 @@ export default function Marketplace() {
         onCloseSettings={() => setSettingsOpen(false)}
         onNavigate={next => navigate(next)}
         testnet4={network.data?.network === "testnet4"}
+        coins={network.data?.coins}
         hasProfile={Boolean(profile.data)}
         seller={seller}
         onStartSelling={() => void startSelling()}
@@ -1003,7 +1006,7 @@ export default function Marketplace() {
       onMarkSaleSeen={id => messageAlerts.markOrderSeen("sales", id)}
     />}
     <PairingDialog/>
-    {guideOpen && !guest && <GettingStarted testnet4={network.data ? network.data.network === "testnet4" : null} onClose={() => setGuideOpen(false)} onWallet={() => navigate("wallet")} onProducts={() => navigate("discover")} onStartSelling={() => void startSelling()} onReportBug={() => setBugOpen(true)}/>}
+    {guideOpen && !guest && <GettingStarted testnet4={network.data ? network.data.network === "testnet4" : null} coins={network.data?.coins} onClose={() => setGuideOpen(false)} onWallet={() => navigate("wallet")} onProducts={() => navigate("discover")} onStartSelling={() => void startSelling()} onReportBug={() => setBugOpen(true)}/>}
     {bugOpen && <BugReportDialog version={build.line ?? "OpenBazaar"} diagnostics={build.report} onClose={() => setBugOpen(false)}/>}
   </div>}</NodePaymentsProvider>;
 }

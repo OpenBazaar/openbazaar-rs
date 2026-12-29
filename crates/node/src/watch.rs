@@ -144,6 +144,9 @@ struct Target {
 impl Node {
     /// One watcher round. Returns how many orders changed.
     pub fn watch_once(&self) -> Result<usize, String> {
+        if !self.bitcoin_on() {
+            return Ok(0);
+        }
         if let Err(err) = self.sync_buyer_wallet() {
             eprintln!("ob-node: wallet sync: {err}");
         }

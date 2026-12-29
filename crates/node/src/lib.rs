@@ -28,6 +28,7 @@ mod chain_filters;
 mod checkout_terms;
 mod classifieds;
 mod classifieds_http;
+mod coins;
 mod coin_locks;
 mod dms;
 mod dms_http;
@@ -144,6 +145,8 @@ mod admission_tests;
 #[cfg(test)]
 mod buyer_light_tests;
 #[cfg(test)]
+mod coins_tests;
+#[cfg(test)]
 mod checkout_tests;
 #[cfg(test)]
 mod classifieds_tests;
@@ -237,6 +240,7 @@ pub use buyer_light::{
     RetainedContract, RetainedEscrow, VerifiedEscrow,
 };
 pub use chain::{AddressTx, ChainSource, ChainStatus, EsploraChain, OfflineChain, WalletRequest};
+pub use coins::{load as load_coins, CoinSet};
 pub use chain_backend::ChainPlan;
 pub use chain_filters::{ChainStore, FilterChain, FilterConfig};
 pub use discovery_mesh::MeshConfig;
@@ -495,6 +499,8 @@ pub struct Node {
     /// Paired devices and the home node this node is a client of.
     pub(crate) remote: remote::Remote,
     pub(crate) ln: lightning::LnNode,
+    /// Which payment coins this node uses. Missing `coins.json` means every coin stays on.
+    pub(crate) coins: coins::CoinState,
     /// One-time paths and short-lived cookies for a browser on this machine.
     pub(crate) browser: browser::Browser,
 }
@@ -556,12 +562,19 @@ impl Node {
         let discovery_cursors = discovery_journal::PeerCursors::open(&discovery_root)?;
         let discovery_peers = discovery_peers::PeerTable::open(&discovery_root)?;
         eprintln!("ob-node: checking directory admissions");
-        let live = admission::live_admissions(
-            config.chain.as_ref(),
-            network,
-            seed_replica.head().as_ref(),
-            &seed_replica.admissions(),
-        );
+        let coins = coins::CoinState::open(&dir);
+        let live = if coins.started.bitcoin {
+            admission::live_admissions(
+                config.chain.as_ref(),
+                network,
+                seed_replica.head().as_ref(),
+                &seed_replica.admissions(),
+            )
+        } else {
+            // Directory fee confirmation needs a Bitcoin tip. Keep stored
+            // admissions without asking the chain.
+            seed_replica.admissions().into_iter().map(|admission| admission.store_id).collect()
+        };
         seed_replica.set_live(live);
         // Capture the fixture/demo sellers before `seed_replica.apply` adds
         // directory-replicated listings to `catalog.listings`, so admitted
@@ -631,15 +644,19 @@ impl Node {
         let xmr = xmr::XmrNode::open(&dir, &vault, network, &demo_wallets, local.egress.clone())?;
         let zec = zec::ZecNode::open(&dir, &vault, network, &demo_wallets, local.egress.clone())?;
         let wallet_tip = buyer_wallet.wallet.latest_checkpoint().block_id();
-        eprintln!("ob-node: opening the chain store");
-        config
-            .chain
-            .open(ChainStore {
-                dir: dir.join("filters"),
-                vault: vault.clone(),
-                wallet_tip: Some(wallet_tip),
-            })
-            .map_err(Error::Detail)?;
+        if coins.started.bitcoin {
+            eprintln!("ob-node: opening the chain store");
+            config
+                .chain
+                .open(ChainStore {
+                    dir: dir.join("filters"),
+                    vault: vault.clone(),
+                    wallet_tip: Some(wallet_tip),
+                })
+                .map_err(Error::Detail)?;
+        } else {
+            eprintln!("ob-node: Bitcoin is off, so the chain store is not opened");
+        }
         let node = Self {
             catalog: RwLock::new(catalog),
             own_store,
@@ -710,10 +727,13 @@ impl Node {
             zec,
             remote: remote::Remote::open(&dir, vault.clone())?,
             ln: lightning::LnNode::open(&dir, &vault)?,
+            coins,
             browser: browser::Browser::new(),
         };
         node.drop_uncommitted_spend()?;
-        node.hold_moderator_fee_addresses();
+        if node.bitcoin_on() {
+            node.hold_moderator_fee_addresses();
+        }
         eprintln!("ob-node: the data dir is open");
         Ok(node)
     }

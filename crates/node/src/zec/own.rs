@@ -70,7 +70,10 @@ impl Node {
     /// (`--zec-indexer`), the wallet has read the chain (an address handed out
     /// before the first sync could miss its payment), and there is a price.
     pub(crate) fn own_zec_ready(&self) -> Result<(), NotReady> {
-        if self.zec.chain().is_none() {
+        if !own_store_allowed(self.network) {
+            return Err(NotReady::Network);
+        }
+        if !self.zcash_on() || self.zec.chain().is_none() {
             return Err(NotReady::Off);
         }
         if self.zec.own().wallet.as_ref().and_then(|wallet| wallet.scanned()).is_none() {

@@ -195,13 +195,31 @@ impl Node {
         for package in &packages {
             self.allow_settlement(package.settlement, &package.lines[0].0.seller, package.moderator)?;
             if package.xmr {
+                if !self.rail_on("xmr") {
+                    return Err(OrderError::Invalid("Monero is off on this node."));
+                }
                 self.xmr_ready(&package.lines[0].0.seller)?;
             }
             if package.ln {
+                if !self.rail_on("ln") {
+                    return Err(OrderError::Invalid("Lightning is off on this node."));
+                }
                 self.ln_ready(&package.lines[0].0.seller)?;
             }
             if package.zec {
+                if !self.rail_on("zec") {
+                    return Err(OrderError::Invalid("Zcash is off on this node."));
+                }
                 self.zec_ready(&package.lines[0].0.seller)?;
+            }
+            if !package.xmr && !package.ln && !package.zec {
+                let seller = &package.lines[0].0.seller;
+                if !self.rail_on("btc") {
+                    return Err(OrderError::Invalid("Bitcoin is off on this node."));
+                }
+                if !self.accepts_bitcoin(seller) {
+                    return Err(OrderError::Invalid("This store does not accept Bitcoin."));
+                }
             }
         }
         let needs_address = packages.iter().any(|package| {
