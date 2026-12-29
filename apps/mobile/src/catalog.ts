@@ -3,6 +3,7 @@ import type { LabelerLabel } from "./safety/filter";
 import { hasSession, homeFetch, servedByHomeNode, servedByLocalShop, signedFetch, targetPrefix } from "./homeNode/transport.ts";
 import { lnBlockedReason, lnCatalogNetwork, lnStoreKeys, parseLnInvoice, type LnInvoice, type LnNetwork } from "./lightning.ts";
 import { xmrCatalogNetwork, type XmrNetwork } from "./xmr.ts";
+import { parseCoins } from "./coins.ts";
 import { parseShipmentTracking, type ShipmentTracking } from "./shipment.ts";
 import { parseMessages, type OrderMessage } from "./messages.ts";
 import { parseReturnCase, parseReturnPolicy, type ReturnCase } from "./returnCase.ts";
@@ -65,6 +66,8 @@ export type ListingHeader = {
   acceptsLightning: boolean;
   /** Zcash is on at this node and the store's signed record takes it. */
   acceptsZec: boolean;
+  /** Bitcoin is on at this node and the store's signed record takes it. Missing means yes. */
+  acceptsBtc?: boolean;
   description?: string;
   seller: string;
   stock: number;
@@ -112,6 +115,8 @@ export type ShopCatalog = {
   lightningNetwork?: LnNetwork | null;
   /** The Monero network this node pays on (`stagenet` on test builds). */
   xmrNetwork?: XmrNetwork | null;
+  /** Coins this node uses. Missing means every coin stays on. */
+  coins?: import("./coins.ts").CoinFlags;
 };
 
 export type ShipTo = {
@@ -995,12 +1000,14 @@ export function parseCatalog(value: unknown): ShopCatalog {
   const stores = (Array.isArray(record.stores) ? record.stores : [])
     .map(verifiedStore)
     .filter((store): store is StoreSummary => store !== null);
+  const coins = record.coins ? parseCoins(record.coins) : undefined;
   const { listings, rejected } = verifiedListings(
     record.listings,
     new Set(stores.map((store) => store.key)),
-    new Set(stores.filter((store) => store.acceptsXmr).map((store) => store.key)),
-    lnStoreKeys(stores, record.lightning),
-    new Set(stores.filter((store) => store.acceptsZec).map((store) => store.key)),
+    coins?.monero === false ? new Set() : new Set(stores.filter((store) => store.acceptsXmr).map((store) => store.key)),
+    coins?.lightning === false ? new Set() : lnStoreKeys(stores, record.lightning),
+    coins?.zcash === false ? new Set() : new Set(stores.filter((store) => store.acceptsZec).map((store) => store.key)),
+    coins?.bitcoin === false ? new Set() : new Set(stores.filter((store) => store.acceptsBitcoin !== false).map((store) => store.key)),
   );
   const first = stores[0];
   const strictest = stores.reduce<ContentRating>(
@@ -1021,6 +1028,7 @@ export function parseCatalog(value: unknown): ShopCatalog {
     lightningBlocked: lnBlockedReason(record.lightning),
     lightningNetwork: lnCatalogNetwork(record.lightning),
     xmrNetwork: xmrCatalogNetwork(record.xmr),
+    coins,
   };
 }
 

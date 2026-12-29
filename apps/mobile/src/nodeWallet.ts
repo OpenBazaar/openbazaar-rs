@@ -8,6 +8,7 @@ import {
 } from './catalog'
 import { parseXmrBackend, type XmrBackend } from './xmr'
 import { parseZecBackend, type ZecBackend } from './zec'
+import { parseCoins } from './coins'
 import { parseTorStatus, torFeatures, type TorFeature, type TorStatus } from './torStatus'
 
 export type ChainBackend = {
@@ -22,6 +23,7 @@ export type ChainBackend = {
   fallbackActive: boolean
 }
 export type NetworkInfo = {
+  coins?: import("./coins").CoinSettings
   xmrBackend?: XmrBackend | null
   zecBackend?: ZecBackend | null
   network: NetworkName
@@ -110,6 +112,7 @@ export async function fetchNetwork(): Promise<NetworkInfo> {
   const r = record(await openJson('/network'))
   const tor = parseTorStatus(r.tor)
   return {
+    coins: r.coins ? parseCoins(r.coins) : undefined,
     xmrBackend: r.xmrBackend ? parseXmrBackend(r.xmrBackend) : null,
     zecBackend: r.zecBackend ? parseZecBackend(r.zecBackend) : null,
     network: network(r.network),

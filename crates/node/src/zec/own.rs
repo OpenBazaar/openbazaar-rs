@@ -67,7 +67,7 @@ impl Node {
         if !own_store_allowed(self.network) {
             return Err(NotReady::Network);
         }
-        if self.zec.chain().is_none() {
+        if !self.zcash_on() || self.zec.chain().is_none() {
             return Err(NotReady::Off);
         }
         if self.zec.own().wallet.as_ref().and_then(|wallet| wallet.scanned()).is_none() {

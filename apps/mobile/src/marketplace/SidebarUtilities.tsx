@@ -24,6 +24,7 @@ type Props = {
   onCloseSettings: () => void;
   onNavigate: (next: Section) => void;
   testnet4: boolean;
+  coins?: { bitcoin: boolean; lightning: boolean; monero: boolean; zcash: boolean };
   hasProfile: boolean;
   seller: boolean;
   onStartSelling: () => void;
@@ -53,6 +54,7 @@ export function SidebarUtilities({
   onCloseSettings,
   onNavigate,
   testnet4,
+  coins,
   hasProfile,
   seller,
   onStartSelling,
@@ -100,9 +102,10 @@ export function SidebarUtilities({
         <NavItem icon="grid" active={section === "store-labels"} onClick={() => onNavigate("store-labels")}>Store labels</NavItem>
         <NavItem icon="globe" active={section === "home-node"} onClick={() => onNavigate("home-node")}>Home node</NavItem>
         {!servedByHomeNode() && <NavItem icon="globe" active={section === "browsers"} onClick={() => onNavigate("browsers")}>Browsers</NavItem>}
-        <NavItem icon="bolt" active={section === "lightning"} onClick={() => onNavigate("lightning")}>Lightning</NavItem>
-        {testnet4 && <NavItem icon="wallet" active={section === "zcash"} onClick={() => onNavigate("zcash")}>Zcash</NavItem>}
-        {testnet4 && <NavItem icon="wallet" active={section === "monero"} onClick={() => onNavigate("monero")}>Monero</NavItem>}
+        <NavItem icon="wallet" active={section === "coins"} onClick={() => onNavigate("coins")}>Coins</NavItem>
+        {coins?.lightning !== false && coins?.bitcoin !== false && <NavItem icon="bolt" active={section === "lightning"} onClick={() => onNavigate("lightning")}>Lightning</NavItem>}
+        {testnet4 && coins?.zcash !== false && <NavItem icon="wallet" active={section === "zcash"} onClick={() => onNavigate("zcash")}>Zcash</NavItem>}
+        {testnet4 && coins?.monero !== false && <NavItem icon="wallet" active={section === "monero"} onClick={() => onNavigate("monero")}>Monero</NavItem>}
         <NavItem icon="shield" active={section === "tor"} onClick={() => onNavigate("tor")}>Tor</NavItem>
         {updater.available && <NavItem icon="bolt" active={section === "updates"} onClick={() => onNavigate("updates")}>App updates</NavItem>}
         <NavItem icon="globe" active={section === "follows"} onClick={() => onNavigate("follows")}>Followed stores</NavItem>

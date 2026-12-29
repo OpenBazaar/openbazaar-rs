@@ -53,12 +53,19 @@ pub(crate) fn store_id(wallet: &NodeWallet) -> StoreId {
     StoreId::from_bytes(xonly.serialize())
 }
 
-/// The payment rails a store record opts in to besides on-chain bitcoin.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The payment rails a store record opts in to. Bitcoin is on unless declined.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Rails {
+    pub bitcoin: bool,
     pub xmr: bool,
     pub lightning: bool,
     pub zec: bool,
+}
+
+impl Default for Rails {
+    fn default() -> Self {
+        Self { bitcoin: true, xmr: false, lightning: false, zec: false }
+    }
 }
 
 impl Rails {
@@ -66,6 +73,7 @@ impl Rails {
     pub(crate) fn of(store: Option<&Store>) -> Self {
         let details = store.and_then(|store| store.details.as_ref());
         Self {
+            bitcoin: details.map_or(true, |d| d.accepts_bitcoin),
             xmr: details.is_some_and(|d| d.accepts_xmr),
             lightning: details.is_some_and(|d| d.accepts_lightning),
             zec: details.is_some_and(|d| d.accepts_zec),
@@ -133,6 +141,7 @@ pub(crate) fn unsigned(
             accepts_xmr: rails.xmr,
             accepts_lightning: rails.lightning && network != NetworkMode::Mainnet,
             accepts_zec: rails.zec && crate::zec::own_store_allowed(network),
+            accepts_bitcoin: rails.bitcoin,
         }),
         signature: [0u8; 64],
     }))

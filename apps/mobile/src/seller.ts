@@ -33,6 +33,10 @@ export type SellerProfile = {
   acceptsXmr: boolean;
   /** The signed store record takes Lightning direct pay. */
   acceptsLightning: boolean;
+  /** The signed store record takes on-chain Bitcoin. */
+  acceptsBtc: boolean;
+  /** This node still uses Bitcoin. */
+  bitcoinAvailable: boolean;
   /** This node can take Monero for its own store's sales. */
   xmrAvailable: boolean;
   /** This node can run escrow for its own store's sales. */
@@ -158,6 +162,8 @@ export function parseProfile(value: unknown): SellerProfile {
     contentRating: RATINGS.includes(p.contentRating as ContentRating) ? (p.contentRating as ContentRating) : "unrated",
     acceptsXmr: p.acceptsXmr === true,
     acceptsLightning: p.acceptsLightning === true,
+    acceptsBtc: p.acceptsBtc !== false,
+    bitcoinAvailable: p.bitcoinAvailable !== false,
     xmrAvailable: p.xmrAvailable === true,
     escrowAvailable: p.escrowAvailable === true,
     published: p.published === true,

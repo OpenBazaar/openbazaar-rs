@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { fetchCoins } from "../coins";
 import { fetchDirectory } from "../follows";
 import { fetchStores } from "../stores";
 import { DEFAULT_OPTIONS, directoryCategories, filterAndSortStores, filtersActive, type DirectoryRail, type DirectorySort } from "../storeDirectory";
@@ -15,6 +16,8 @@ const plural = (n: number) => `${n.toLocaleString("en-US")} store${n === 1 ? "" 
 export function StoreDirectory({ onOpen, onFollowChanged }: { onOpen: (storeId: string) => void; onFollowChanged: (message: string) => void }) {
   const stores = useNodeResource(fetchStores, 15000);
   const directory = useNodeResource(fetchDirectory, 15000);
+  const coins = useNodeResource(fetchCoins, 0);
+  const rails = RAILS.filter(([value]) => value === "all" || (value === "btc" && coins.data?.bitcoin !== false) || (value === "ln" && coins.data?.lightning !== false && coins.data?.bitcoin !== false) || (value === "xmr" && coins.data?.monero !== false) || (value === "zec" && coins.data?.zcash !== false));
   const [filters, setFilters] = useState(DEFAULT_OPTIONS);
   const [adding, setAdding] = useState(false);
   const all = useMemo(() => stores.data?.stores ?? [], [stores.data]);
@@ -58,7 +61,7 @@ export function StoreDirectory({ onOpen, onFollowChanged }: { onOpen: (storeId: 
         </label>
         <label className="ob-directory-select"><span className="ob-sr-only">Payment rail</span>
           <select aria-label="Payment rail" value={filters.rail} onChange={event => set({ rail: event.target.value as DirectoryRail })}>
-            {RAILS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            {rails.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
         </label>
         <label className="ob-directory-select"><span className="ob-sr-only">Sort stores</span>
@@ -72,7 +75,7 @@ export function StoreDirectory({ onOpen, onFollowChanged }: { onOpen: (storeId: 
     {stores.error && <p className="ob-form-error" role="alert">{stores.error}</p>}
     {stores.loading && !stores.data ? <p role="status">Loading stores…</p> : !stores.data ? null : visible.length ? <>
       <p className="ob-directory-status" role="status" aria-live="polite">{visible.length === all.length ? plural(all.length) : `${visible.length.toLocaleString("en-US")} of ${plural(all.length)}`}</p>
-      <div className="ob-directory-grid">{visible.map(store => <StoreDirectoryCard key={store.key} store={store} onOpen={onOpen} onFollowChanged={refreshed} directory={shared}/>)}</div>
+      <div className="ob-directory-grid">{visible.map(store => <StoreDirectoryCard key={store.key} store={store} coins={coins.data} onOpen={onOpen} onFollowChanged={refreshed} directory={shared}/>)}</div>
     </> : <DirectoryEmpty empty={all.length === 0} following={filters.scope === "following" && filtersActive({ ...filters, scope: "all" }) === false} onClear={() => setFilters(current => ({ ...DEFAULT_OPTIONS, sort: current.sort }))} onAll={() => set({ scope: "all" })} onFollow={() => setAdding(true)}/>}
     {adding && <FollowStoreDialog onClose={() => setAdding(false)} onFollowed={refreshed}/>}
   </section>;

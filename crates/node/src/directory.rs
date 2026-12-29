@@ -1965,12 +1965,16 @@ impl Node {
                 .unwrap_or_else(|err| err.into_inner());
             (replica.head(), replica.admissions())
         };
-        let live = crate::admission::live_admissions(
-            self.chain.as_ref(),
-            self.network,
-            head.as_ref(),
-            &admissions,
-        );
+        let live = if self.bitcoin_on() {
+            crate::admission::live_admissions(
+                self.chain.as_ref(),
+                self.network,
+                head.as_ref(),
+                &admissions,
+            )
+        } else {
+            admissions.into_iter().map(|admission| admission.store_id).collect()
+        };
         self.seed_replica
             .lock()
             .unwrap_or_else(|err| err.into_inner())
@@ -4285,6 +4289,7 @@ mod tests {
                 accepts_xmr: false,
                 accepts_lightning: false,
                 accepts_zec: false,
+                accepts_bitcoin: true,
             },
             &secret,
         )
@@ -4430,6 +4435,7 @@ mod tests {
                 accepts_xmr: false,
                 accepts_lightning: false,
                 accepts_zec: false,
+                accepts_bitcoin: true,
             },
             &secret,
         )
@@ -4631,6 +4637,7 @@ mod tests {
                 accepts_xmr: false,
                 accepts_lightning: false,
                 accepts_zec: false,
+                accepts_bitcoin: true,
             },
             &secret,
         )
@@ -4869,6 +4876,7 @@ mod tests {
                 accepts_xmr: false,
                 accepts_lightning: false,
                 accepts_zec: false,
+                accepts_bitcoin: true,
             },
             &secret,
         )
@@ -5119,6 +5127,7 @@ mod tests {
                 accepts_xmr: false,
                 accepts_lightning: false,
                 accepts_zec: false,
+                accepts_bitcoin: true,
             },
             &secret,
         )
@@ -5379,6 +5388,7 @@ mod tests {
                 accepts_xmr: false,
                 accepts_lightning: false,
                 accepts_zec: false,
+                accepts_bitcoin: true,
             },
             &secret,
         )
@@ -5667,6 +5677,7 @@ mod tests {
                 accepts_xmr: false,
                 accepts_lightning: false,
                 accepts_zec: false,
+                accepts_bitcoin: true,
             },
             &secret,
         )

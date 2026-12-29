@@ -428,13 +428,19 @@ impl ServeOptions {
         } else {
             proxy.clone()
         };
-        if !xmr_daemons.is_empty() {
+        // Coin settings can turn a rail off even when the desktop still passes
+        // its flags. Skip that rail's reach checks so a Monero-only node starts
+        // without Tor just to refuse Lightning, Zcash, or a public daemon.
+        let coins = crate::coins::load(&network.data_dir(&data_root));
+        if coins.monero && !xmr_daemons.is_empty() {
             openbazaar_xmr::DaemonConfig::new(network.monero(), &xmr_daemons, reach.clone())?;
         }
-        if !zec_indexers.is_empty() {
+        if coins.zcash && !zec_indexers.is_empty() {
             openbazaar_zec::IndexerConfig::new(network.zcash(), &zec_indexers, reach.clone())?;
         }
-        lightning.plan(network, reach.as_deref())?;
+        if coins.bitcoin && coins.lightning {
+            lightning.plan(network, reach.as_deref())?;
+        }
         Ok(Self {
             port,
             network,

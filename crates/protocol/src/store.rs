@@ -24,10 +24,12 @@ pub const MAX_MODERATORS: usize = 16;
 pub const MAX_SHIPS_TO: usize = 64;
 const ONION_HOST_LEN: usize = 56;
 /// The last byte of a v3 record: bit 0 Monero, bit 1 Lightning, bit 2
-/// Zcash. A record signed before a rail existed has its bit clear and reads
-/// the same. A decoder from before a bit refuses the whole record, so a node
-/// sets a new bit only once releases that read it are out.
-const RAIL_FLAGS: u8 = 0b111;
+/// Zcash, bit 3 declines on-chain Bitcoin. A record signed before a rail
+/// existed has its bit clear and reads the same. Bitcoin stays accepted
+/// unless bit 3 is set, so older records keep taking Bitcoin. A decoder
+/// from before a bit refuses the whole record, so a node sets a new bit
+/// only once releases that read it are out.
+const RAIL_FLAGS: u8 = 0b1111;
 
 /// X-only store key. Listings name the store by this value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -117,6 +119,9 @@ pub struct StoreDetails {
     /// The store takes Zcash direct pay, to a shielded address per order.
     /// Escrow stays Bitcoin-only.
     pub accepts_zec: bool,
+    /// The store takes on-chain Bitcoin. True unless the signed record
+    /// declines it, so a store can take only Monero, Lightning, or Zcash.
+    pub accepts_bitcoin: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -352,7 +357,12 @@ impl StoreDetails {
             writer.bytes(&country.0);
         }
         writer.u32(profile.created_on);
-        writer.u8(u8::from(self.accepts_xmr) | u8::from(self.accepts_lightning) << 1 | u8::from(self.accepts_zec) << 2);
+        writer.u8(
+            u8::from(self.accepts_xmr)
+                | u8::from(self.accepts_lightning) << 1
+                | u8::from(self.accepts_zec) << 2
+                | u8::from(!self.accepts_bitcoin) << 3,
+        );
         Ok(())
     }
 
@@ -405,6 +415,7 @@ impl StoreDetails {
             accepts_xmr: rails & 1 != 0,
             accepts_lightning: rails & 2 != 0,
             accepts_zec: rails & 4 != 0,
+            accepts_bitcoin: rails & 8 == 0,
         })
     }
 }
@@ -468,6 +479,7 @@ mod tests {
             accepts_xmr: true,
             accepts_lightning: true,
             accepts_zec: true,
+            accepts_bitcoin: true,
         }
     }
 
@@ -548,6 +560,7 @@ mod tests {
             Box::new(|d| d.accepts_xmr = !d.accepts_xmr),
             Box::new(|d| d.accepts_lightning = !d.accepts_lightning),
             Box::new(|d| d.accepts_zec = !d.accepts_zec),
+            Box::new(|d| d.accepts_bitcoin = !d.accepts_bitcoin),
         ];
         for tamper in tampers {
             let mut changed = store.clone();
@@ -584,8 +597,11 @@ mod tests {
         let mut bytes = sample().encode().unwrap();
         let rails = bytes.len() - 64 - 1;
         assert_eq!(bytes[rails], 7, "Monero, Lightning, and Zcash flags");
-        bytes[rails] = 8;
+        bytes[rails] = 16;
         assert!(matches!(Store::decode(&bytes), Err(Error::BadProfile(_))));
+        bytes[rails] = 9;
+        let no_bitcoin = Store::decode(&bytes).unwrap().details.unwrap();
+        assert!(no_bitcoin.accepts_xmr && !no_bitcoin.accepts_bitcoin && !no_bitcoin.accepts_lightning && !no_bitcoin.accepts_zec);
         bytes[rails] = 1;
         let monero_only = Store::decode(&bytes).unwrap();
         let details = monero_only.details.as_ref().unwrap();
@@ -606,7 +622,9 @@ mod tests {
         assert_eq!(bytes[bytes.len() - 64 - 1], 3, "the byte a Monero and Lightning store signed");
         let read = Store::decode(&bytes).unwrap();
         read.verify().unwrap();
-        assert!(!read.details.unwrap().accepts_zec);
+        let details = read.details.unwrap();
+        assert!(!details.accepts_zec);
+        assert!(details.accepts_bitcoin, "a record signed before the Bitcoin decline bit still takes Bitcoin");
     }
 
     #[test]

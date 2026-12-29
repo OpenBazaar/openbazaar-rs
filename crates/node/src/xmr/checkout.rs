@@ -53,16 +53,17 @@ pub(crate) fn catalog_response(node: &Node, origin: Option<&str>) -> Vec<u8> {
 
 /// `acceptsXmr` on each listing of a catalog value, and the node's top-level `xmr` state.
 pub(crate) fn add_xmr_flags(node: &Node, value: &mut Value) {
-    let enabled = node.xmr.chain().is_some();
+    let enabled = node.monero_on() && node.xmr.chain().is_some();
     if let Some(listings) = value["listings"].as_array_mut() {
         for listing in listings {
             let seller = listing["seller"].as_str().unwrap_or_default();
             // A store with its wallet here needs this node's daemon. A store on another node watches its own payments.
-            let can = if node.xmr_holds_wallet(seller) { enabled } else { true };
+            let can = if node.xmr_holds_wallet(seller) { enabled } else { node.monero_on() };
             listing["acceptsXmr"] = json!(can && node.accepts_xmr(seller));
         }
     }
     value["xmr"] = json!({ "enabled": enabled, "network": node.xmr.xmr_network().as_str() });
+    crate::coins::add_btc_flags(node, value);
 }
 
 pub(super) fn amount_of(payment: &Value, key: &str) -> u64 {

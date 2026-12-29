@@ -209,6 +209,7 @@ mod tests {
                 accepts_xmr: false,
                 accepts_lightning: false,
                 accepts_zec: false,
+                accepts_bitcoin: true,
             },
             &secret,
         )
@@ -285,6 +286,7 @@ mod tests {
                 accepts_xmr: false,
                 accepts_lightning: false,
                 accepts_zec: false,
+                accepts_bitcoin: true,
             },
             &secret,
         )
