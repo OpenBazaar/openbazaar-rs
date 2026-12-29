@@ -222,23 +222,28 @@ export async function crawl(page: Page, options: CrawlOptions): Promise<Finding[
     let acted = true
     try {
       if (['text', 'number', 'search', 'password', 'email', 'url', 'textarea'].includes(control.kind) || control.tag === 'textarea') {
-        const label = await labelOf(handle)
-        const pool = control.kind === 'number' ? NUMBER_FUZZ : FUZZ
-        const value = /passphrase/i.test(label) && control.kind !== 'number' ? options.passphrase : pool[Math.floor(random() * pool.length)]
-        // Playwright's fill() clears with an empty string first; some engines then refuse
-        // to type into input[type=number] ("Cannot type text into input[type=number]").
-        if (control.kind === 'number') {
-          await handle.evaluate((el, next) => {
-            const input = el as HTMLInputElement
-            input.focus()
-            input.value = next
-            input.dispatchEvent(new Event('input', { bubbles: true }))
-            input.dispatchEvent(new Event('change', { bubbles: true }))
-          }, value)
+        const stillInput = await handle.evaluate((el, tag) => el.tagName.toLowerCase() === tag, control.tag)
+        if (!stillInput) {
+          acted = false
         } else {
-          await handle.fill(value, { timeout: 3000 })
+          const label = await labelOf(handle)
+          const pool = control.kind === 'number' ? NUMBER_FUZZ : FUZZ
+          const value = /passphrase/i.test(label) && control.kind !== 'number' ? options.passphrase : pool[Math.floor(random() * pool.length)]
+          // Playwright's fill() clears with an empty string first; some engines then refuse
+          // to type into input[type=number] ("Cannot type text into input[type=number]").
+          if (control.kind === 'number') {
+            await handle.evaluate((el, next) => {
+              const input = el as HTMLInputElement
+              input.focus()
+              input.value = next
+              input.dispatchEvent(new Event('input', { bubbles: true }))
+              input.dispatchEvent(new Event('change', { bubbles: true }))
+            }, value)
+          } else {
+            await handle.fill(value, { timeout: 3000 })
+          }
+          await handle.press(random() < 0.3 ? 'Enter' : 'Tab', { timeout: 3000 })
         }
-        await handle.press(random() < 0.3 ? 'Enter' : 'Tab', { timeout: 3000 })
       } else if (control.tag === 'select') {
         const values = await handle.locator('option').evaluateAll(os => os.map(o => (o as HTMLOptionElement).value))
         if (values.length) await handle.selectOption(values[Math.floor(random() * values.length)], { timeout: 3000 })
@@ -249,7 +254,7 @@ export async function crawl(page: Page, options: CrawlOptions): Promise<Finding[
       acted = false
       // Timeouts and covered or moving elements are the crawler's problem, not the page's.
       const message = (e as Error).message.split('\n')[0]
-      if (!/Timeout|detached|not attached|outside of the viewport|intercepts pointer events|Target page|closed/.test(message))
+      if (!/Timeout|detached|not attached|outside of the viewport|intercepts pointer events|Element is not an <input>|Element is not a <select>|Target page|closed/.test(message))
         await report({ kind: 'click failed', screen, control: control.name, detail: message, step })
     }
     await settle(page)

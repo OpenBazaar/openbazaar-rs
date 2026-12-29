@@ -151,3 +151,34 @@ render()
     await new Promise<void>(r => pageServer.close(() => r()))
   }
 })
+
+test('a dialog input replaced by a button mid-step is not reported as a failed click', async ({ page }) => {
+  // Mirrors WalletLockPanel inside the Wallet security dialog swapping between
+  // UnlockForm (password input) and the unlocked view (buttons) during a poll.
+  const pageServer = createServer((_, res) => res.writeHead(200, { 'Content-Type': 'text/html' }).end(`<!doctype html><html><body>
+<h1>Moderator desk</h1>
+<dialog id="sec" open aria-label="Wallet security">
+  <h2>Wallet security</h2>
+  <div id="slot"><label>Wallet passphrase<input type="password"></label></div>
+  <button type="button" onclick="document.getElementById('sec').close()">Done</button>
+</dialog>
+<script>
+let locked = true
+setInterval(() => {
+  locked = !locked
+  document.getElementById('slot').innerHTML = locked
+    ? '<label>Wallet passphrase<input type="password"></label>'
+    : '<button type="button" onclick="this.dataset.n = Number(this.dataset.n || 0) + 1">Lock now</button>'
+}, 40)
+</script>
+</body></html>`))
+  await new Promise<void>(r => pageServer.listen(0, '127.0.0.1', r))
+  const url = `http://127.0.0.1:${(pageServer.address() as { port: number }).port}/`
+  try {
+    await page.goto(url)
+    const findings = await crawl(page, { seed: 5, maxSteps: 10, maxMs: 20000, passphrase: 'x', home: url })
+    expect(findings.filter(f => f.kind === 'click failed')).toEqual([])
+  } finally {
+    await new Promise<void>(r => pageServer.close(() => r()))
+  }
+})
