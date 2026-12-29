@@ -364,7 +364,7 @@ export function WalletPanel({ currency, onOrders, embedded = false }: {
               <button className='ob-text-link' type='button' disabled={busy || receiveBlocked} onClick={() => void nextAddress()}>{busy ? 'Creating address…' : 'New address'}</button>
             </div>
           </div> : <p className='ob-wallet-note'>{current?.network === 'mainnet' && needsBackup ? 'Confirm your recovery phrase backup before a receive address is shown.' : 'The receive address is unavailable until your node connects.'}</p>}
-          {current?.network === 'testnet4' && <p className='ob-wallet-faucet'>Need test coins? <a className='ob-inline-link' href='https://mempool.space/testnet4/faucet' target='_blank' rel='noreferrer'>Open testnet4 faucet ↗</a><small>Opens an external website.</small></p>}
+          {current?.network === 'testnet4' && <p className='ob-wallet-faucet'>Need test coins? <a className='ob-inline-link' href='https://mempool.space/testnet4/faucet' target='_blank' rel='noreferrer'>Mempool faucet ↗</a>, <a className='ob-inline-link' href='https://testnet4.info/' target='_blank' rel='noreferrer'>testnet4.info ↗</a>, or <a className='ob-inline-link' href='https://bitcoinfaucet.uo1.net/' target='_blank' rel='noreferrer'>uo1 faucet ↗</a><small>These open external websites. Test coins have no value.</small></p>}
           {current?.network && address && !mismatch && !pairing && !(current?.network === 'mainnet' && needsBackup) && (
             <OnrampPanel
               mode='wallet'

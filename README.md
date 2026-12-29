@@ -30,3 +30,9 @@ npm run build
 ```
 
 The export is written to `apps/mobile/dist`. The Tauri 2 shell in `apps/desktop` hosts that export.
+
+## Testers
+
+After you install the alpha, the app walks you through testnet4 practice coins, a faucet, and a first test order. You can skip that guide and open it later from Settings, Getting started. Written steps are in [docs/getting-started.md](docs/getting-started.md).
+
+To report a bug, use Settings, Report a bug, or see [docs/bug-reports.md](docs/bug-reports.md). Security issues stay private; see [SECURITY.md](SECURITY.md).

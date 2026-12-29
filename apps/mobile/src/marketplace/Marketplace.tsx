@@ -43,6 +43,8 @@ import { applyResolvedTheme, persistThemePreference, readThemePreference, resolv
 import { fetchProfile, formatPrice, setRole } from "../seller";
 import { readSalesSeen, salesBadge, salesSeenSnapshot, writeSalesSeen, type SaleSight, type SalesSeen } from "../salesBadge";
 import { Onboarding } from "./Onboarding";
+import { GettingStarted } from "./GettingStarted";
+import { BugReportDialog } from "./BugReport";
 import { StoreSetup } from "./StoreSetup";
 import { Coupons } from "./Coupons";
 import { StoreListings } from "./StoreListings";
@@ -261,6 +263,8 @@ export default function Marketplace() {
     media.addEventListener("change", onChange);
     return () => media.removeEventListener("change", onChange);
   }, [themePreference]);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [bugOpen, setBugOpen] = useState(false);
   const [toast, setToast] = useState<ToastNotice>("");
   const toastMessage = typeof toast === "string" ? toast : toast.message;
   const toastAction = typeof toast === "string" ? undefined : toast.action;
@@ -845,7 +849,7 @@ export default function Marketplace() {
     return <StoreSetup key={own.storeKey} profile={own} onSaved={(next, message, viewStore = true) => { profile.update(next); storeChanged(message); if (viewStore) navigate("storefront"); }} onViewStore={() => navigate("storefront")}/>;
   }
   const needsRole = !!profile.data && profile.data.role === null;
-  return <NodePaymentsProvider enabled={nodeAvailable} activeWallet={section === "wallet" || section === "orders" || page.name === "receipt" || page.name === "order"} onWallet={() => navigate("wallet")}>{needsRole ? <Onboarding onChosen={next => { profile.update(next); if (next.role === "seller") navigate("store"); }}/> : <div className={`ob-app ${resizing ? "is-resizing" : ""} ${merchantWorkspace ? "is-merchant" : ""}`} style={{ "--ob-sidebar": `${!mobile && collapsed ? 72 : sidebarWidth}px` } as CSSProperties}>
+  return <NodePaymentsProvider enabled={nodeAvailable} activeWallet={section === "wallet" || section === "orders" || page.name === "receipt" || page.name === "order" || guideOpen} onWallet={() => navigate("wallet")}>{needsRole ? <Onboarding onChosen={next => { profile.update(next); if (next.role === "seller") navigate("store"); setGuideOpen(true); }}/> : <div className={`ob-app ${resizing ? "is-resizing" : ""} ${merchantWorkspace ? "is-merchant" : ""}`} style={{ "--ob-sidebar": `${!mobile && collapsed ? 72 : sidebarWidth}px` } as CSSProperties}>
     <a className="ob-skip" href="#ob-content">Skip to content</a>
     {menu && <button className="ob-menu-scrim" aria-label="Close navigation" onClick={() => setMenu(false)}/>}
     <aside ref={sidebarRef} className={`ob-sidebar ${menu ? "is-open" : ""} ${collapsed && !mobile ? "is-collapsed" : ""}`} aria-label="Main navigation" inert={(mobile && !menu)}>
@@ -894,6 +898,8 @@ export default function Marketplace() {
         hasProfile={Boolean(profile.data)}
         seller={seller}
         onStartSelling={() => void startSelling()}
+        onGettingStarted={() => { setSettingsOpen(false); setMenu(false); setGuideOpen(true); }}
+        onReportBug={() => { setSettingsOpen(false); setMenu(false); setBugOpen(true); }}
         currency={currency}
         onCurrency={c => { setCurrency(c); try { localStorage.setItem("ob-shop-currency", c); } catch {} }}
         build={build}
@@ -997,6 +1003,8 @@ export default function Marketplace() {
       onMarkSaleSeen={id => messageAlerts.markOrderSeen("sales", id)}
     />}
     <PairingDialog/>
+    {guideOpen && !guest && <GettingStarted testnet4={network.data ? network.data.network === "testnet4" : null} onClose={() => setGuideOpen(false)} onWallet={() => navigate("wallet")} onProducts={() => navigate("discover")} onStartSelling={() => void startSelling()} onReportBug={() => setBugOpen(true)}/>}
+    {bugOpen && <BugReportDialog version={build.line ?? "OpenBazaar"} diagnostics={build.report} onClose={() => setBugOpen(false)}/>}
   </div>}</NodePaymentsProvider>;
 }
 export function NavItem({ icon, children, active, count, countNew, countLabel, onClick }: { icon: IconName; children: ReactNode; active: boolean; count?: number; countNew?: boolean; countLabel?: string; onClick: () => void }) { return <button className={`ob-nav-item ${active ? "is-active" : ""}`} aria-label={typeof children === "string" ? children : undefined} title={typeof children === "string" ? children : undefined} aria-current={active ? "page" : undefined} onClick={onClick}><Icon name={icon} size={19}/><span>{children}</span>{count !== undefined && <span className={`ob-nav-count${countNew ? " is-new" : ""}`} aria-label={countLabel}>{count}</span>}</button>; }
