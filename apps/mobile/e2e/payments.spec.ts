@@ -712,3 +712,81 @@ test('an unconfirmed payment can be sped up with the passphrase and a fee cap', 
   await expect.poll(() => bumps).toEqual([{ feeRateSatVb: 4, maxFeeSats: 1200, passphrase: PASSPHRASE }])
   await expect(form.getByLabel('Wallet passphrase')).toHaveValue('')
 })
+
+test('held-back change stays unspent until the buyer agrees to link the payments', async ({ page }) => {
+  const { id, order } = await checkout(page)
+  await page.route('**/wallet', async route => {
+    const response = await route.fetch()
+    const wallet = await response.json()
+    await route.fulfill({
+      response,
+      json: {
+        ...wallet,
+        syncError: null,
+        balance: {
+          ...wallet.balance,
+          spendableSats: 0,
+          confirmedSats: 0,
+          pendingSats: 0,
+          totalSats: 200000,
+          heldBackSats: 200000
+        }
+      }
+    })
+  })
+  const tickets = await steppedUp(page)
+  const quotes: unknown[] = []
+  const pays: unknown[] = []
+  await page.route(`**/orders/${id}/pay/quote`, route => {
+    const body = route.request().postDataJSON() ?? {}
+    quotes.push(body)
+    if (body.linkCoins !== true)
+      return route.fulfill({
+        status: 400,
+        json: { error: 'Spending change from a payment to someone else would link the two on chain. Send "linkCoins": true only if you choose to link them.' }
+      })
+    return route.fulfill({
+      json: {
+        orderId: id,
+        network: 'testnet4',
+        amountSats: order.totalSats,
+        feeCapSats: 300,
+        address: order.payment.address,
+        recipientScript: '0014',
+        feeRateSatVb: 2,
+        expiresInSecs: 60,
+        quote: `q-${id}`
+      }
+    })
+  })
+  await page.route(`**/orders/${id}/pay`, route => {
+    pays.push(route.request().postDataJSON())
+    return route.fulfill({ status: 202, json: { ...order, id, paying: true } })
+  })
+  await page.reload()
+  await page.getByRole('button', { name: 'Your orders', exact: true }).click()
+  await page
+    .getByRole('button', { name: /^Order from Marlow Goods/ })
+    .filter({ hasText: `#${id.slice(0, 8)}` })
+    .click()
+  const pay = page.getByRole('button', { name: 'Pay from your node wallet', exact: true })
+  await expect(pay).toBeDisabled()
+  await expect(page.getByText(/change from earlier payments would cover/)).toBeVisible()
+  await expect(page.getByText(/spending it links this payment to the earlier one/)).toBeVisible()
+  expect(quotes).toEqual([])
+  expect(pays).toEqual([])
+
+  await page.getByRole('button', { name: 'Use that change anyway', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Confirm payment' })
+  await expect(dialog).toContainText('This spends change from an earlier payment, so the two payments are linkable on chain.')
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  expect(pays).toEqual([])
+  expect(quotes).toEqual([{ linkCoins: true }])
+
+  await page.getByRole('button', { name: 'Use that change anyway', exact: true }).click()
+  await expect(dialog).toBeVisible()
+  await stepUp(page)
+  await expect.poll(() => pays).toEqual([{ ticket: `t-${id}`, linkCoins: true }])
+  expect(tickets).toEqual([{ quote: `q-${id}`, passphrase: PASSPHRASE }])
+})
