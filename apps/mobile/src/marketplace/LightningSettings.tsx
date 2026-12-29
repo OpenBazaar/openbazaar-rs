@@ -56,7 +56,7 @@ export function LightningSettings() {
         <section className='ob-settings-card'>
           <h2>Lightning is off on this node</h2>
           <p>{ln.network === 'bitcoin'
-            ? 'Lightning stays off on mainnet until this node is started with --lightning, a chain source (--ln-chain), and an LSP you name (--lsp), or --no-lsp to open channels by hand. There is no default mainnet LSP. The desktop app does not turn Lightning on by itself.'
+            ? 'Lightning stays off on this mainnet node. With Tor, a fresh node starts Lightning with the public provider and needs no extra flags. Turn Lightning on in Settings, Coins, if it is off, or restart the node with Tor.'
             : 'Turn Lightning on now to run an LDK node for direct orders. On testnet4 it connects to Mutinynet signet through the public Mutinynet LSP.'}</p>
           {ln.network !== 'bitcoin' && <>
           <FormError message={toggle.error} />

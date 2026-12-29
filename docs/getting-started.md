@@ -32,7 +32,7 @@ Do not send testnet4 coins to a mainnet address.
 2. Choose Buy now, fill in the delivery details, and place the order.
 3. Pay from the order screen. The node asks for the wallet passphrase and a spend confirmation before it sends real bitcoin.
 
-Selling is optional. Direct bitcoin payments work on mainnet. Moderated escrow stays off on mainnet until that protocol is reviewed.
+Selling is optional. A public shop is discoverable without a listing fee, including a shop that takes only Monero. Direct bitcoin payments work on mainnet. With Tor, the node uses public mainnet Monero daemons, Zcash indexers, and a Lightning provider, and each coin can be turned off in Settings. Moderated escrow stays off on mainnet until that protocol is reviewed.
 
 ### Practice on Testnet4
 
@@ -50,7 +50,7 @@ The wallet passphrase and backup steps are the same as on mainnet.
 
 ### Get free testnet4 coins
 
-You need test coins before you can pay for an order. A public shop may also ask for a small listing fee in test coins.
+You need test coins before you can pay for an order. A public shop does not need a listing fee.
 
 1. Open Wallet.
 2. Copy the receive address. Testnet4 addresses start with `tb1`.
@@ -78,7 +78,7 @@ Your orders lists the purchase after that.
 2. Set the store name, location, and a photo, then open the store.
 3. Add a listing with a photo and publish it.
 
-A public listing on the test network may need a small fee in test coins. Fund the wallet first if you plan to sell.
+A public listing does not need a directory fee. The node publishes the store with a renewable proof of work. A signed directory head and its fee are optional curation.
 
 ## Report a problem
 

@@ -205,7 +205,9 @@ fn save_expanded_key(data_dir: &Path, nickname: &str, key: &[u8; 64]) -> Result<
 
 /// Load a previously saved expanded key.
 fn load_expanded_key(data_dir: &Path, nickname: &str) -> Option<[u8; 64]> {
-    let path = data_dir.join("external-tor-keys").join(format!("{nickname}.key"));
+    let path = data_dir
+        .join("external-tor-keys")
+        .join(format!("{nickname}.key"));
     let bytes = std::fs::read(&path).ok()?;
     if bytes.len() == 64 {
         let mut key = [0u8; 64];
@@ -217,8 +219,14 @@ fn load_expanded_key(data_dir: &Path, nickname: &str) -> Option<[u8; 64]> {
 }
 
 /// Resolve the expanded key for `nickname`.
-/// Order: saved key → Arti keystore → `None` (C `tor` will generate one).
-/// When found from the Arti keystore, the key is saved for next time.
+///
+/// A seeded identity wins. Otherwise the Arti keystore is the identity that
+/// published this node's onion address, so it wins over a key C `tor` saved
+/// earlier. That saved key can be a fresh one from a start that failed to
+/// read the Arti keystore; keeping it would change the onion address. When
+/// the Arti key is used, it is written to `external-tor-keys` for the next
+/// start. With no Arti key, the saved C `tor` key is kept. `None` means
+/// C `tor` should generate a new key.
 pub(crate) fn resolve_key(
     data_dir: &Path,
     nickname: &str,
@@ -227,14 +235,13 @@ pub(crate) fn resolve_key(
     if let Some(seed) = identity {
         return Some(expanded_key_from_seed(&seed));
     }
-    if let Some(key) = load_expanded_key(data_dir, nickname) {
-        return Some(key);
-    }
     if let Some(key) = read_arti_hs_key(data_dir, nickname) {
-        let _ = save_expanded_key(data_dir, nickname, &key);
+        if load_expanded_key(data_dir, nickname).as_ref() != Some(&key) {
+            let _ = save_expanded_key(data_dir, nickname, &key);
+        }
         return Some(key);
     }
-    None
+    load_expanded_key(data_dir, nickname)
 }
 
 // ── control-port client ─────────────────────────────────────────────
@@ -248,11 +255,7 @@ fn read_cookie(data_dir: &Path) -> Result<Vec<u8>, String> {
 /// One synchronous exchange with the control port: authenticate, send
 /// `command`, return every `250` reply line.  Each call opens and closes
 /// its own TCP connection — control‐port commands are infrequent.
-fn control_command(
-    addr: SocketAddr,
-    cookie: &[u8],
-    command: &str,
-) -> Result<Vec<String>, String> {
+fn control_command(addr: SocketAddr, cookie: &[u8], command: &str) -> Result<Vec<String>, String> {
     let mut stream =
         TcpStream::connect_timeout(&addr, CONTROL_TIMEOUT).map_err(|e| e.to_string())?;
     stream
@@ -286,9 +289,8 @@ fn read_reply(stream: &mut TcpStream) -> Result<Vec<String>, String> {
             return Err("control port closed".into());
         }
         let trimmed = line.trim_end().to_string();
-        let done = trimmed.starts_with("250 ")
-            || trimmed.starts_with("5")
-            || trimmed.starts_with("4");
+        let done =
+            trimmed.starts_with("250 ") || trimmed.starts_with("5") || trimmed.starts_with("4");
         lines.push(trimmed);
         if done {
             break;
@@ -307,7 +309,10 @@ fn parse_service_id(lines: &[String]) -> Result<String, String> {
             return Ok(rest.trim().to_string());
         }
     }
-    if lines.iter().any(|l| l.starts_with("5") || l.starts_with("4")) {
+    if lines
+        .iter()
+        .any(|l| l.starts_with("5") || l.starts_with("4"))
+    {
         return Err(format!("ADD_ONION failed: {lines:?}"));
     }
     Err(format!("no ServiceID in reply: {lines:?}"))
@@ -347,8 +352,12 @@ fn socks5_exchange(
     isolation: &str,
 ) -> Result<Vec<u8>, String> {
     let mut stream = TcpStream::connect_timeout(&proxy, timeout).map_err(|e| e.to_string())?;
-    stream.set_read_timeout(Some(timeout)).map_err(|e| e.to_string())?;
-    stream.set_write_timeout(Some(timeout)).map_err(|e| e.to_string())?;
+    stream
+        .set_read_timeout(Some(timeout))
+        .map_err(|e| e.to_string())?;
+    stream
+        .set_write_timeout(Some(timeout))
+        .map_err(|e| e.to_string())?;
 
     // SOCKS5 greeting with username/password auth.
     stream.write_all(&[5, 2, 0, 2]).map_err(|e| e.to_string())?;
@@ -494,7 +503,9 @@ impl ExternalTor {
                 Err(e) => last_err = e,
             }
         }
-        Err(format!("cannot reach C tor control port on {control}: {last_err}"))
+        Err(format!(
+            "cannot reach C tor control port on {control}: {last_err}"
+        ))
     }
 
     fn cmd(&self, command: &str) -> Result<Vec<String>, String> {
@@ -514,7 +525,35 @@ impl ExternalTor {
         port: u16,
         target: SocketAddr,
     ) -> Result<ExternalService, String> {
+        self.serve_with_key(nickname, identity, discovery_clients, port, target, false)
+    }
+
+    /// Publish `nickname` only when its identity is already on disk.
+    /// A missing key is an error: this must not mint a new onion address.
+    pub(crate) fn serve_existing(
+        &self,
+        nickname: &str,
+        port: u16,
+        target: SocketAddr,
+    ) -> Result<ExternalService, String> {
+        self.serve_with_key(nickname, None, &[], port, target, true)
+    }
+
+    fn serve_with_key(
+        &self,
+        nickname: &str,
+        identity: Option<[u8; 32]>,
+        discovery_clients: &[(String, String)],
+        port: u16,
+        target: SocketAddr,
+        existing_only: bool,
+    ) -> Result<ExternalService, String> {
         let key_resolved = resolve_key(&self.data_dir, nickname, identity);
+        if existing_only && key_resolved.is_none() {
+            return Err(format!(
+                "no saved identity for {nickname}; refusing to create a new onion"
+            ));
+        }
         let key_part = match &key_resolved {
             Some(key) => format!("ED25519-V3:{}", expanded_key_to_base64(key)),
             None => "NEW:ED25519-V3".to_string(),
@@ -581,7 +620,10 @@ impl ExternalTor {
         secret: [u8; 32],
     ) -> Result<(), String> {
         // ONION_CLIENT_AUTH_ADD <hs_address> x25519:<base64-secret> Flags=Permanent
-        let hs_address = onion.as_str().strip_suffix(".onion").unwrap_or(onion.as_str());
+        let hs_address = onion
+            .as_str()
+            .strip_suffix(".onion")
+            .unwrap_or(onion.as_str());
         let key_b64 = BASE64.encode(&secret);
         let cmd = format!("ONION_CLIENT_AUTH_ADD {hs_address} x25519:{key_b64} Flags=Permanent");
         let lines = self.cmd(&cmd)?;
@@ -773,6 +815,58 @@ QKLfj+jxu+hpJXUPGrn2aVMFrVKIZQbosNQsh85me+kFO4s83OwNQr9XJySe7X+e4EN/au\n\
             &[0xa2, 0xdf, 0x8f, 0xe8],
             "first 4 bytes of expanded key"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn arti_identity_replaces_a_saved_key_from_a_failed_migration() {
+        let openssh = "-----BEGIN OPENSSH PRIVATE KEY-----\n\
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAATAAAACRlZDI1NT\n\
+E5LWV4cGFuZGVkQHNwZWMudG9ycHJvamVjdC5vcmcAAAAgv7GJG/2FhCoxYFyaA8Is20SI\n\
+23Ss3UdNJK7mgBAJ1jIAAACgQKnq90Cp6vcAAAAkZWQyNTUxOS1leHBhbmRlZEBzcGVjLn\n\
+RvcnByb2plY3Qub3JnAAAAIL+xiRv9hYQqMWBcmgPCLNtEiNt0rN1HTSSu5oAQCdYyAAAA\n\
+QKLfj+jxu+hpJXUPGrn2aVMFrVKIZQbosNQsh85me+kFO4s83OwNQr9XJySe7X+e4EN/au\n\
+2eOkiK8bsJLByS0JoAAAAAAQIDBA==\n\
+-----END OPENSSH PRIVATE KEY-----\n";
+        let dir = std::env::temp_dir().join(format!("ob-arti-migrate-{}", std::process::id()));
+        let key_path = dir
+            .join("tor/state/keystore/hss/ob-sale")
+            .join("ks_hs_id.ed25519_expanded_private");
+        std::fs::create_dir_all(key_path.parent().unwrap()).unwrap();
+        std::fs::write(&key_path, openssh).unwrap();
+        let arti = try_read_openssh_expanded(&key_path).unwrap();
+        let stale = [9u8; 64];
+        save_expanded_key(&dir, "ob-sale", &stale).unwrap();
+
+        let resolved = resolve_key(&dir, "ob-sale", None).unwrap();
+        assert_eq!(
+            resolved, arti,
+            "the Arti identity must survive the move to C tor"
+        );
+        assert_eq!(load_expanded_key(&dir, "ob-sale"), Some(arti));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn orders_identity_is_read_from_the_arti_keystore() {
+        let openssh = "-----BEGIN OPENSSH PRIVATE KEY-----\n\
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAATAAAACRlZDI1NT\n\
+E5LWV4cGFuZGVkQHNwZWMudG9ycHJvamVjdC5vcmcAAAAgv7GJG/2FhCoxYFyaA8Is20SI\n\
+23Ss3UdNJK7mgBAJ1jIAAACgQKnq90Cp6vcAAAAkZWQyNTUxOS1leHBhbmRlZEBzcGVjLn\n\
+RvcnByb2plY3Qub3JnAAAAIL+xiRv9hYQqMWBcmgPCLNtEiNt0rN1HTSSu5oAQCdYyAAAA\n\
+QKLfj+jxu+hpJXUPGrn2aVMFrVKIZQbosNQsh85me+kFO4s83OwNQr9XJySe7X+e4EN/au\n\
+2eOkiK8bsJLByS0JoAAAAAAQIDBA==\n\
+-----END OPENSSH PRIVATE KEY-----\n";
+        let dir = std::env::temp_dir().join(format!("ob-orders-key-{}", std::process::id()));
+        let key_path = dir
+            .join("tor/state/keystore/hss/ob-orders")
+            .join("ks_hs_id.ed25519_expanded_private");
+        std::fs::create_dir_all(key_path.parent().unwrap()).unwrap();
+        std::fs::write(&key_path, openssh).unwrap();
+        let arti = try_read_openssh_expanded(&key_path).unwrap();
+        assert_eq!(resolve_key(&dir, "ob-orders", None), Some(arti));
+        assert_eq!(resolve_key(&dir, "ob-sale", None), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -30,11 +30,11 @@ Routes: `GET /ln/status`, `GET|PUT /ln/stores`, `POST /ln/address`, `POST /ln/ch
 
 Public Lightning peers, an Esplora chain source, and Rapid Gossip Sync are dialed through `--proxy` or the SOCKS port built-in `--tor` opens. The node refuses a public host that would be dialed in the clear. Electrum, bitcoind, and `--ln-listen` stay direct, so a public one of those is refused too. With `--remote`, inbound Lightning is an onion on the node's Tor client, forwarded to a loopback socket that is not announced.
 
-A mainnet node with no proxy and no built-in Tor refuses Lightning with "Lightning on mainnet is disabled until its connections run over Tor; it would reveal this node's IP address." With `--proxy` or `--tor`, plus `--lsp` or `--no-lsp`, mainnet Lightning runs. There is no default mainnet LSP.
+A mainnet node with no proxy and no built-in Tor refuses Lightning with "Lightning on mainnet is disabled until its connections run over Tor; it would reveal this node's IP address." With `--proxy` or `--tor`, mainnet Lightning runs. The default LSP is Megalith's public mainnet node `034066e29e402d9cf55af1ae1026cc5adf92eed1e0e421785442f53717ad1453b0@64.23.159.177:9735`, the same node the Railway mainnet stores use, dialed through Tor. The chain view defaults to `https://blockstream.info/api` and gossip defaults to `https://rapidsync.lightningdevkit.org/snapshot`. Megalith's LSPS2 service accepts any token string, including none. No token is compiled into the build. `--lsp-token` remains available for an LSP that asks for one. `--lsp` or `--no-lsp` still override the default.
 
 | Entry point | Mainnet without a Tor path | Mainnet with `--proxy` or `--tor` |
 |---|---|---|
-| `--lightning` without `--lsp` or `--no-lsp` | exits: there is no default LSP | exits: name an LSP or pass `--no-lsp` |
+| `--lightning` without `--lsp` or `--no-lsp` | exits: Lightning needs Tor | uses the default Megalith LSP, Blockstream, and gossip sync |
 | `--lightning` and a public peer, Esplora, or gossip server | exits: that host would see this machine | dials that host through Tor |
 | `GET /ln/status` and checkout | `{"enabled": false, "blocked": "…"}`, no Lightning offered | Lightning is offered; `network` is `bitcoin` |
 | A public `--ln-listen`, Electrum, or bitcoind | refused | refused |
@@ -45,7 +45,7 @@ The shop shows the node's `blocked` string and hides Lightning while it is set. 
 
 A new store has no inbound channel. With an LSP (LSPS2), the invoice carries a route hint through the LSP; when the first payment arrives the LSP opens a channel to the store and keeps a fee out of the payment. The node refuses a JIT fee above 5 % of the payment or 10,000 sats, whichever is higher (`--lsp-max-fee-sats`). Later payments use the channel without a fee while it has room.
 
-OpenBazaar runs no LSP. The default on test mode is Megalith's public Mutinynet one (the one Alby Hub uses); testnet4 and regtest have none, and there is no mainnet default. With `--no-lsp` the seller opens channels by hand (`POST /ln/channels`) and needs inbound liquidity from somewhere else.
+OpenBazaar runs no LSP. The default on test mode is Megalith's public Mutinynet one (the one Alby Hub uses). Mainnet defaults to Megalith's public mainnet LSPS2 node, reached over Tor, with no token in the build. Testnet4 and regtest have none. With `--no-lsp` the seller opens channels by hand (`POST /ln/channels`) and needs inbound liquidity from somewhere else.
 
 | Party | Sees | Does not see |
 |---|---|---|

@@ -143,6 +143,14 @@ impl Node {
         *self.onion_dir.lock().unwrap_or_else(|err| err.into_inner()) = Some(state_dir.into());
     }
 
+    /// True when `--onion` asked this process to publish the letter onion.
+    pub(crate) fn onion_requested(&self) -> bool {
+        self.onion_dir
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .is_some()
+    }
+
     pub(crate) fn advertised_onion(&self) -> Option<String> {
         self.advertised_onion
             .lock()
@@ -826,7 +834,9 @@ mod tests {
             let node_ref = &node;
             scope.spawn(move || serve_shop(shop, shop_port, node_ref, &record, &stopping));
             let stopping = Arc::clone(&stop);
-            scope.spawn(move || crate::sale_gate::serve(gate, shop_port, None, Some(node_ref), &stopping));
+            scope.spawn(move || {
+                crate::sale_gate::serve(gate, shop_port, None, Some(node_ref), &stopping)
+            });
             let counted = Arc::clone(&trap_hits);
             let stopping = Arc::clone(&stop);
             scope.spawn(move || {

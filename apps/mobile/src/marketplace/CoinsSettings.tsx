@@ -90,5 +90,5 @@ export function CoinsSettings({ onChanged }: { onChanged?: () => void }) {
 function RestartNote({ coins }: { coins: CoinSettings | null }) {
   if (!coins) return null;
   if (coins.network.bitcoin) return null;
-  return <p className="ob-settings-footnote">This node is not using the Bitcoin network. Directory listing fees and moderated escrow still need Bitcoin, so they stay unavailable while Bitcoin is off. Listing prices stay in sats. Monero prices can still use public bitcoin and monero rate quotes, which are not a Bitcoin network connection.</p>;
+  return <p className="ob-settings-footnote">This node is not using the Bitcoin network. A public shop can still be discovered without Bitcoin. Moderated escrow still needs Bitcoin, so it stays unavailable while Bitcoin is off. Listing prices stay in sats. Monero prices can still use public bitcoin and monero rate quotes, which are not a Bitcoin network connection.</p>;
 }

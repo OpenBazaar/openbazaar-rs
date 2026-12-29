@@ -15,8 +15,8 @@
 #
 # The image starts on Bitcoin mainnet. Test coins: add `--network testnet4`
 # (and, if you want the old test rails, `--xmr-daemon default --lightning`).
-# Mainnet Monero and Lightning need explicit daemon/LSP config; they are off
-# in the default command.
+# With Tor, mainnet uses the public Monero, Zcash, and Lightning defaults.
+# Turn a coin off in Settings if you do not want that rail.
 #
 # See docs/home-node.md.
 

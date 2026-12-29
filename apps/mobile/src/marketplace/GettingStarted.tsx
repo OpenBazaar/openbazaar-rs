@@ -187,7 +187,7 @@ function TestnetSteps({
       {step === "shop" && (
         <>
           <p>Selling is optional. If you want to try a shop, open Settings and choose Start selling. Give the store a name, add a photo, and publish a listing.</p>
-          <p>{coins.bitcoin ? "A public shop on the test network may ask you to pay a small listing fee in test coins. Fund the wallet first if you plan to sell." : "Directory listing fees still need Bitcoin. Turn Bitcoin on in Settings, Coins, before you publish a public shop."}</p>
+          <p>A public shop is discoverable without a listing fee. The node publishes the store with a renewable proof of work. A directory fee is optional curation, and it is not required to sell.</p>
           <button type="button" className="ob-secondary" onClick={() => { finish(); onStartSelling(); }}>Start selling</button>
         </>
       )}
@@ -252,7 +252,7 @@ function MainnetSteps({
       {step === "shop" && (
         <>
           <p>Selling is optional. If you want a shop, open Settings and choose Start selling. Give the store a name, add a photo, and publish a listing.</p>
-          <p>{coins.bitcoin ? "A public listing on mainnet may need a directory fee in real bitcoin. Fund the wallet first if you plan to sell. Switch to Testnet4 in Settings, Bitcoin, if you want to practice with test coins." : "Directory listing fees still need Bitcoin. Turn Bitcoin on in Settings, Coins, before you publish a public shop. Switch to Testnet4 in Settings, Bitcoin, if you want to practice with test coins."}</p>
+          <p>A public shop is discoverable without a listing fee, including a shop that takes only Monero. Switch to Testnet4 in Settings, Bitcoin, if you want to practice with test coins.</p>
           <button type="button" className="ob-secondary" onClick={() => { finish(); onStartSelling(); }}>Start selling</button>
         </>
       )}

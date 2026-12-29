@@ -25,18 +25,18 @@ Chain data comes from BIP 157/158 compact block filters by default.
 --no-introductions does not ask the introductions for the directory, and does not open the Tor client that reaches them. The node learns no stores or listings from the directory, does not announce its own store there, and pays no directory fee. A store followed by its address still works.
 --discovery-replica keeps a warm catalog-discovery mesh: this node answers INV / GET / PEX and exchanges journal catch-up with ~4–8 peers. --bootstrap-replica ONION names an independent replica to join (repeatable; not a compiled introduction). --discovery-warm N sets the warm-peer target (4–8, default 6). Follow lists stay local.
 --tracking aftership lets a seller's node look up shipped tracking numbers with AfterShip, and a moderator's node look a disputed shipment up first-hand (docs/tracking.md). OB_TRACKING_API_KEY names the key (it is never taken from the command line, stored with a sale, sent to a buyer, or logged). Only the seller's and a moderator's node ask, only for carrier + tracking number, and only through --proxy: without --proxy the provider is not contacted at all. AfterShip therefore learns that node's tracking numbers and that it uses OpenBazaar; buyers' nodes never contact it. Checkpoint street addresses, coordinates, and signer names are discarded before anything is stored or sent on.
---xmr-daemon turns on Monero direct pay through monerod RPC: your own node (loopback or LAN, direct), or a remote node through --proxy (required for .onion and for any public daemon). On testnet4, `default` names three public stagenet onion daemons and, after those fail, node.monerodevs.org:38089 through Tor; mainnet has no default node. Testnet4 pays on Monero stagenet.
---zec-indexer turns on Zcash direct pay from compact blocks: your own Zebra and Zaino (loopback or LAN, direct), or a remote Zaino or lightwalletd through --proxy (required for .onion and for any public server). http:// is plaintext gRPC (port 9067 if none is given), https:// is gRPC over TLS. There is no default server. The server must speak lightwallet-protocol 0.5.0 or later, which carries Ironwood; an older one is refused. Testnet4 pays on Zcash testnet.
+--xmr-daemon turns on Monero direct pay through monerod RPC: your own node (loopback or LAN, direct), or a remote node through --proxy (required for .onion and for any public daemon). On testnet4, `default` names three public stagenet onion daemons and, after those fail, node.monerodevs.org:38089 through Tor. On mainnet, `default` names public onion daemons, and a mainnet node with --proxy or --tor uses that list when --xmr-daemon is omitted. Testnet4 pays on Monero stagenet.
+--zec-indexer turns on Zcash direct pay from compact blocks: your own Zebra and Zaino (loopback or LAN, direct), or a remote Zaino or lightwalletd through --proxy (required for .onion and for any public server). http:// is plaintext gRPC (port 9067 if none is given), https:// is gRPC over TLS. On mainnet, `default` names public indexers, and a mainnet node with --proxy or --tor uses that list when --zec-indexer is omitted. The server must speak lightwallet-protocol 0.5.0 or later, which carries Ironwood; an older one is refused. Testnet4 pays on Zcash testnet.
 --remote publishes the node's admin API as a Tor onion service that only paired devices can find (docs/home-node.md), and a separate public onion for the store. A buyer follows http://….onion; the catalog, order mail, reviews, and escrow mail go over Tor and a redirect off that onion is not followed. That store onion also answers the public directory protocol, including a seed-document query. An order or escrow reply address is an onion for that one conversation, not the store onion. A follow of http://127.0.0.1 still works on this machine. --escrow-vendor and --moderator take that onion or a loopback URL. On testnet4, without --moderator, a dispute goes to the test network's moderator. `ob-node pair` prints a one-time pairing code and approves the device; `ob-node devices` lists and removes devices.
 --local-shop serves the web shop export on the loopback listener for a browser on this machine. It does not mark that page as a remote home-node client, and it does not change who can call the onion service.
 --lan adds the encrypted LAN channel on port 8790, mDNS discovery, and the first-run setup page at http://openbazaar.local:8790/.
 --push-gateway sends content-free wake-ups to devices that turned push on, through that gateway over Tor. Off unless set.
 --web-dir serves the web shop export to paired browsers over that onion.
 --web-listen with --web-origin also serves it, and the admin API, to a browser on the open web at that one https address, for a node on a host with no screen. The node speaks plain HTTP on --web-listen, so run it only behind a proxy that ends TLS and sets X-Forwarded-Proto; that proxy sees what the admin onion hides. A browser signs in with a passkey, or with an access key: one a paired device made, or OB_WEB_ACCESS_KEY (obkey- and 52 letters). A new node, with no device, no passkey, and no wallet, belongs to the first browser that opens that address and creates a passkey there; set OB_WEB_ACCESS_KEY before the first start to close that, and to get back in if every passkey is lost. Pairing is not offered on that address.
---lightning runs an LDK Lightning node for direct pay (see docs/lightning.md). A public peer, Esplora chain source, or gossip server is reached through --proxy, so it does not see this machine's IP. Without --proxy those stay refused. Electrum and bitcoind stay direct. With --remote, inbound Lightning is an onion on that Tor client, forwarded to a loopback socket that is not announced. A public --ln-listen is refused. Mainnet Lightning requires --proxy and an LSP you name (or --no-lsp). There is no mainnet LSP default.
+--lightning runs an LDK Lightning node for direct pay (see docs/lightning.md). A public peer, Esplora chain source, or gossip server is reached through --proxy, so it does not see this machine's IP. Without --proxy those stay refused. Electrum and bitcoind stay direct. With --remote, inbound Lightning is an onion on that Tor client, forwarded to a loopback socket that is not announced. A public --ln-listen is refused. Mainnet Lightning requires --proxy or --tor. With that path, Lightning uses Megalith's public mainnet LSPS2 node through Tor, with no compiled token, unless --lsp or --no-lsp names another choice.
 --vault passphrase reads OB_VAULT_PASSPHRASE, or asks on the terminal. With no terminal and no env it uses --vault file.
 --vault file keeps the key in the data dir; use it only on headless machines and in tests.
---onion listens for one sealed letter on a Tor onion (virtual port 80) and serves the public shop routes on that same onion: GET /public/store, public media, and reviews. It also answers a seed-document query. The clearnet listener stays on 127.0.0.1. Wallet, escrow spend, and mail secrets stay closed. A clearnet sale URL is still refused.
+--onion listens for one sealed letter on a Tor onion (virtual port 80) and serves the public shop routes on that same onion: GET /public/store, public media, and reviews. It also answers a seed-document query and discovery frames. With --external-tor and --remote, C tor republishes the existing ob-orders identity on the sale gate, and a missing key is not replaced. The clearnet listener stays on 127.0.0.1. Wallet, escrow spend, pairing, and mail secrets stay closed. A clearnet sale URL is still refused.
 send-letter dials --to. An onion uses Arti and fails if the dial fails or times out. A loopback http:// URL posts the letter to /escrow/mail. Any other URL is refused.
 poll-mail lists id and sha256 for each letter in the sealed mailbox. With --expect, it exits 1 when that digest is absent.
 sign-seed --key FILE --sequence N [--introductions ONION,ONION] [--previous FILE] [--tip H] [--append-terms start=H[,sats=N][,confs=C][,epoch=E]] [--prune] [--v2-out FILE] --out FILE signs a version 3 directory head with the operator key. The key file is 64 hex characters and must match the public key in this binary. The head names the introduction list and a schedule of fee terms, first 20,000 sats, 1 confirmation, and a 2,016-block epoch. It does not name stores. A store joins by paying the fee. --previous is the head introductions serve now; the new head keeps its terms. --append-terms adds terms from block H, keeping any value it leaves out; it needs --tip, the chain tip now, and refuses a start sooner than 1,008 blocks after it (288 when the terms only ask less). The fee key does not change. --prune drops terms no listed store was paid under. --v2-out also writes a version 2 head for nodes that do not read version 3; it refuses terms below the first ones. Publish within 144 blocks of --tip. Copy the output file onto an introduction as testnet4/directory/document.obsd under its data dir (the version 2 file as document-v2.obsd beside it), or submit both to one that is already running; do not copy the key.
@@ -187,7 +187,9 @@ fn serve(args: &[String]) -> ExitCode {
             config.privacy(),
             config.reveals()
         ),
-        None if !coins.monero => eprintln!("ob-node: Monero is off in coin settings, so the daemon is not contacted"),
+        None if !coins.monero => {
+            eprintln!("ob-node: Monero is off in coin settings, so the daemon is not contacted")
+        }
         None => eprintln!("ob-node: Monero is off (no --xmr-daemon)"),
     }
     let zec = coins.zcash.then(|| options.zec_config()).flatten();
@@ -204,7 +206,9 @@ fn serve(args: &[String]) -> ExitCode {
             config.privacy(),
             config.reveals()
         ),
-        None if !coins.zcash => eprintln!("ob-node: Zcash is off in coin settings, so the indexer is not contacted"),
+        None if !coins.zcash => {
+            eprintln!("ob-node: Zcash is off in coin settings, so the indexer is not contacted")
+        }
         None => eprintln!("ob-node: Zcash is off (no --zec-indexer)"),
     }
     let lightning = if coins.bitcoin && coins.lightning {
@@ -220,12 +224,19 @@ fn serve(args: &[String]) -> ExitCode {
             "ob-node: Lightning on {} via {}, LSP {}",
             config.network,
             config.chain.describe(),
-            config.lsp.as_ref().map_or("none (open channels by hand)".to_string(), |lsp| lsp.peer.to_string())
+            config
+                .lsp
+                .as_ref()
+                .map_or("none (open channels by hand)".to_string(), |lsp| lsp
+                    .peer
+                    .to_string())
         ),
         None if !coins.bitcoin || !coins.lightning => {
             eprintln!("ob-node: Lightning is off in coin settings, so it is not started")
         }
-        None if network == NetworkMode::Mainnet => eprintln!("ob-node: Lightning is off on mainnet (it needs --proxy and an LSP you name; there is no default)"),
+        None if network == NetworkMode::Mainnet => {
+            eprintln!("ob-node: Lightning is off on mainnet (it needs --proxy or --tor)")
+        }
         None => eprintln!("ob-node: Lightning is off (no --lightning)"),
     }
     let vault = match vault_mode(&options, stdin_is_terminal) {
@@ -348,7 +359,10 @@ fn serve(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     }
-    if let Some(config) = lightning.clone().filter(|_| coins.bitcoin && coins.lightning) {
+    if let Some(config) = lightning
+        .clone()
+        .filter(|_| coins.bitcoin && coins.lightning)
+    {
         if let Err(err) = node.enable_lightning(config) {
             eprintln!("ob-node: {err}");
             return ExitCode::from(1);

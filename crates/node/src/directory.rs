@@ -25,16 +25,16 @@ use std::time::Duration;
 
 use bitcoin::secp256k1::{Secp256k1, SecretKey};
 use openbazaar_protocol::{
-    Admission, AdmissionIndex, Catalog, CatalogIndex, Listing, PublishingLease, SeedDocument, Store,
-    StoreId, ADMISSION_LEN,
+    Admission, AdmissionIndex, Catalog, CatalogIndex, Listing, PublishingLease, SeedDocument,
+    Store, StoreId, ADMISSION_LEN,
 };
 use serde_json::{json, Value};
 
 use crate::directory_head::Heads;
 use crate::discovery_transport::DirectoryTransport;
 use crate::http::{json_body, json_error, local_guard, Client};
-use crate::orders::OrderError;
 use crate::network::NetworkMode;
+use crate::orders::OrderError;
 use crate::{listing_value, Error, Node};
 
 /// One compiled introduction. A checksum that Arti refuses is "down": the
@@ -1853,7 +1853,9 @@ impl Node {
             tormail::SUBMIT_POW_LEASE => {
                 let lease = PublishingLease::decode(body).map_err(|err| err.to_string())?;
                 let id = lease.store_id;
-                let before = discovery.live_lease(&id).and_then(|have| have.encode().ok());
+                let before = discovery
+                    .live_lease(&id)
+                    .and_then(|have| have.encode().ok());
                 discovery.keep_lease(lease)?;
                 Ok(before.as_deref() != Some(body))
             }
@@ -1904,7 +1906,8 @@ impl Node {
                 .lock()
                 .unwrap_or_else(|err| err.into_inner());
             for onion in peers {
-                if let Err(err) = push.enqueue(&onion, store.clone(), index.clone(), listings.clone())
+                if let Err(err) =
+                    push.enqueue(&onion, store.clone(), index.clone(), listings.clone())
                 {
                     eprintln!("ob-node: discovery relay enqueue {onion}: {err}");
                 }
@@ -1919,7 +1922,8 @@ impl Node {
             tormail::SUBMIT_STORE => {
                 let store = Store::decode(body).map_err(|err| err.to_string())?;
                 let id = *store.id.as_bytes();
-                let (sequence, hash) = match discovery.get(&id).and_then(|have| have.index.as_ref()) {
+                let (sequence, hash) = match discovery.get(&id).and_then(|have| have.index.as_ref())
+                {
                     Some(index) => (index.sequence, crate::discovery::index_hash(index)?),
                     None => (0, [0u8; 32]),
                 };
@@ -1988,7 +1992,10 @@ impl Node {
                 &admissions,
             )
         } else {
-            admissions.into_iter().map(|admission| admission.store_id).collect()
+            admissions
+                .into_iter()
+                .map(|admission| admission.store_id)
+                .collect()
         };
         self.seed_replica
             .lock()
@@ -2271,7 +2278,12 @@ impl Node {
                 replica.outbox_listings(),
             )
         };
+        let mut unreachable = std::collections::BTreeSet::new();
         for source in sources {
+            if unreachable.contains(&source.onion) {
+                continue;
+            }
+            let mut failed = None;
             if let Some(bytes) = &pow_lease {
                 if let Err(err) = submit_record(
                     &source.transport,
@@ -2279,38 +2291,51 @@ impl Node {
                     tormail::SUBMIT_POW_LEASE,
                     bytes,
                 ) {
-                    eprintln!("ob-node: submit publishing lease to {}: {err}", source.onion);
+                    failed = Some(err);
                 }
             }
-            if let Some(bytes) = &store {
-                if let Err(err) = submit_record(
-                    &source.transport,
-                    &source.onion,
-                    tormail::SUBMIT_STORE,
-                    bytes,
-                ) {
-                    eprintln!("ob-node: submit store to {}: {err}", source.onion);
+            if failed.is_none() {
+                if let Some(bytes) = &store {
+                    if let Err(err) = submit_record(
+                        &source.transport,
+                        &source.onion,
+                        tormail::SUBMIT_STORE,
+                        bytes,
+                    ) {
+                        failed = Some(err);
+                    }
                 }
             }
-            if let Some(bytes) = &admission {
-                if let Err(err) = submit_record(
-                    &source.transport,
-                    &source.onion,
-                    tormail::SUBMIT_ADMISSION,
-                    bytes,
-                ) {
-                    eprintln!("ob-node: submit admission to {}: {err}", source.onion);
+            if failed.is_none() {
+                if let Some(bytes) = &admission {
+                    if let Err(err) = submit_record(
+                        &source.transport,
+                        &source.onion,
+                        tormail::SUBMIT_ADMISSION,
+                        bytes,
+                    ) {
+                        failed = Some(err);
+                    }
                 }
             }
-            if let Some(bytes) = &catalog_index {
-                if let Err(err) = submit_record(
-                    &source.transport,
-                    &source.onion,
-                    tormail::SUBMIT_CATALOG_INDEX,
-                    bytes,
-                ) {
-                    eprintln!("ob-node: submit catalog index to {}: {err}", source.onion);
+            if failed.is_none() {
+                if let Some(bytes) = &catalog_index {
+                    if let Err(err) = submit_record(
+                        &source.transport,
+                        &source.onion,
+                        tormail::SUBMIT_CATALOG_INDEX,
+                        bytes,
+                    ) {
+                        failed = Some(err);
+                    }
                 }
+            }
+            if let Some(err) = failed {
+                eprintln!(
+                    "ob-node: introduction {} did not answer: {err}. The node keeps serving, and discovery continues with any replica that answers.",
+                    source.onion
+                );
+                unreachable.insert(source.onion.clone());
             }
         }
         for (name, bytes) in &listings {
@@ -2324,6 +2349,9 @@ impl Node {
             }
             let mut kept = false;
             for source in sources {
+                if unreachable.contains(&source.onion) {
+                    continue;
+                }
                 if submit_record(
                     &source.transport,
                     &source.onion,
@@ -2805,14 +2833,10 @@ impl Node {
                             == Some(true);
                     }
                     if let Some(bytes) = &index {
-                        ok &= submit_record(
-                            &transport,
-                            &onion,
-                            tormail::SUBMIT_CATALOG_INDEX,
-                            bytes,
-                        )
-                        .ok()
-                            == Some(true);
+                        ok &=
+                            submit_record(&transport, &onion, tormail::SUBMIT_CATALOG_INDEX, bytes)
+                                .ok()
+                                == Some(true);
                     }
                     for bytes in &listings {
                         ok &= submit_record(&transport, &onion, tormail::SUBMIT_LISTING, bytes)
@@ -2969,9 +2993,9 @@ impl Node {
             let id = *store.id.as_bytes();
             if !rows.iter().any(|(have, _)| have == &id) {
                 let lease_ok = !require_pow
-                    || discovery.live_lease(&id).is_some_and(|lease| {
-                        lease.verify_for(&id, min_difficulty, now).is_ok()
-                    });
+                    || discovery
+                        .live_lease(&id)
+                        .is_some_and(|lease| lease.verify_for(&id, min_difficulty, now).is_ok());
                 if lease_ok {
                     let index = self
                         .seed_replica
@@ -3186,13 +3210,8 @@ impl Node {
             return self.ensure_own_publishing_lease();
         }
         let now = crate::discovery_quota::unix_now();
-        let lease = PublishingLease::mint(
-            &secret,
-            policy.min_difficulty,
-            policy.epoch_secs,
-            now,
-        )
-        .map_err(|err| err.to_string())?;
+        let lease = PublishingLease::mint(&secret, policy.min_difficulty, policy.epoch_secs, now)
+            .map_err(|err| err.to_string())?;
         let bytes = lease.encode().map_err(|err| err.to_string())?;
         self.discovery
             .lock()
@@ -3571,7 +3590,8 @@ pub(crate) fn pull_onions(
     network: NetworkMode,
 ) -> Result<(u64, Vec<String>), String> {
     let key = crate::seeds::document_key(network).ok_or_else(|| {
-        "this network has no shipped directory operator; fetch-seed cannot verify a head".to_string()
+        "this network has no shipped directory operator; fetch-seed cannot verify a head"
+            .to_string()
     })?;
     let mut replica = Replica::open(dir, network).map_err(|err| err.to_string())?;
     let transport = DirectoryTransport::open(
@@ -3628,9 +3648,7 @@ pub(crate) fn submit_admission_index(
             .to_string()
     })?;
     let index = AdmissionIndex::decode(bytes).map_err(|err| err.to_string())?;
-    index
-        .verify_signer(key)
-        .map_err(|err| err.to_string())?;
+    index.verify_signer(key).map_err(|err| err.to_string())?;
     let transport = DirectoryTransport::open(
         &dir.join("tor-client"),
         None,
@@ -6211,7 +6229,9 @@ mod tests {
             .accept_document(&head.encode().unwrap(), &dir_key)
             .unwrap();
 
-        let intro_b_replica = Arc::new(Mutex::new(Replica::open(&intro_b_dir.0, crate::NetworkMode::Testnet4).unwrap()));
+        let intro_b_replica = Arc::new(Mutex::new(
+            Replica::open(&intro_b_dir.0, crate::NetworkMode::Testnet4).unwrap(),
+        ));
         intro_b_replica
             .lock()
             .unwrap()

@@ -456,7 +456,8 @@ impl ServeOptions {
         if tor && proxy.is_some() {
             return Err("--tor runs its own proxy; drop --proxy or --tor".to_string());
         }
-        let xmr_daemons = expand_default_xmr_daemons(xmr_daemons, network)?;
+        let mut xmr_daemons = expand_default_xmr_daemons(xmr_daemons, network)?;
+        let mut zec_indexers = expand_default_zec_indexers(zec_indexers, network)?;
         // The real built-in proxy address is known only once it listens.
         let reach = if tor {
             Some(BUILT_IN_TOR_STAND_IN.to_string())
@@ -467,6 +468,27 @@ impl ServeOptions {
         // its flags. Skip that rail's reach checks so a Monero-only node starts
         // without Tor just to refuse Lightning, Zcash, or a public daemon.
         let coins = crate::coins::load(&network.data_dir(&data_root));
+        // A mainnet node that already has Tor can use the public rails without
+        // naming a server. Without Tor those servers stay off, so they never
+        // see this machine. An explicit `--xmr-daemon` or `--zec-indexer` wins.
+        // Coin settings still skip a rail the user turned off.
+        if network == NetworkMode::Mainnet && reach.is_some() {
+            if coins.monero && xmr_daemons.is_empty() {
+                xmr_daemons = DEFAULT_MAINNET_XMR_DAEMONS
+                    .iter()
+                    .map(|url| url.to_string())
+                    .collect();
+            }
+            if coins.zcash && zec_indexers.is_empty() {
+                zec_indexers = DEFAULT_MAINNET_ZEC_INDEXERS
+                    .iter()
+                    .map(|url| url.to_string())
+                    .collect();
+            }
+            if coins.bitcoin && coins.lightning && !lightning.is_on() {
+                lightning.enable();
+            }
+        }
         if coins.monero && !xmr_daemons.is_empty() {
             openbazaar_xmr::DaemonConfig::new(network.monero(), &xmr_daemons, reach.clone())?;
         }
@@ -616,7 +638,23 @@ pub const DEFAULT_STAGENET_XMR_DAEMONS: [&str; 4] = [
 /// Checks flags that need a proxy while `--tor` has not started one yet.
 const BUILT_IN_TOR_STAND_IN: &str = "socks5h://127.0.0.1:9";
 
-/// Replace `default` with [`DEFAULT_STAGENET_XMR_DAEMONS`]. Mainnet has no default.
+/// Public mainnet monerod nodes used by the Railway mainnet stores. The two
+/// onion services are tried first. `node.monerodevs.org` is the clearnet
+/// fallback, still reached only through `--proxy` or `--tor`.
+pub const DEFAULT_MAINNET_XMR_DAEMONS: [&str; 3] = [
+    "http://moneroceo23uhkg37wq5ovavmbzpri5ozjwimnnnxwqrnuwzzpbajeid.onion:18089",
+    "http://burgscyxpyy54a3hyl7bcn3qq4zcvkzabx6744vglve535l6kqjvtmid.onion:18089",
+    "http://node.monerodevs.org:18089",
+];
+
+/// Public mainnet Zcash indexers used by the Railway mainnet stores. Both are
+/// dialed only through `--proxy` or `--tor`. The client tries them in order.
+pub const DEFAULT_MAINNET_ZEC_INDEXERS: [&str; 2] = [
+    "https://zec.rocks:443",
+    "https://zec-node.cakewallet.com:443",
+];
+
+/// Replace `default` with the public daemon list for this network.
 fn expand_default_xmr_daemons(
     urls: Vec<String>,
     network: NetworkMode,
@@ -624,16 +662,40 @@ fn expand_default_xmr_daemons(
     if !urls.iter().any(|url| url == "default") {
         return Ok(urls);
     }
-    if network != NetworkMode::Testnet4 {
+    let defaults: &[&str] = match network {
+        NetworkMode::Testnet4 => &DEFAULT_STAGENET_XMR_DAEMONS,
+        NetworkMode::Mainnet => &DEFAULT_MAINNET_XMR_DAEMONS,
+    };
+    let mut expanded = Vec::new();
+    for url in urls {
+        if url == "default" {
+            expanded.extend(defaults.iter().map(|url| url.to_string()));
+        } else {
+            expanded.push(url);
+        }
+    }
+    Ok(expanded)
+}
+
+/// Replace `default` with [`DEFAULT_MAINNET_ZEC_INDEXERS`]. Testnet4 names its
+/// own indexer on the command line; `default` there is refused.
+fn expand_default_zec_indexers(
+    urls: Vec<String>,
+    network: NetworkMode,
+) -> Result<Vec<String>, String> {
+    if !urls.iter().any(|url| url == "default") {
+        return Ok(urls);
+    }
+    if network != NetworkMode::Mainnet {
         return Err(
-            "--xmr-daemon default is for testnet4 only. On mainnet, name the daemon".to_string(),
+            "--zec-indexer default is for mainnet. On testnet4, name the indexer".to_string(),
         );
     }
     let mut expanded = Vec::new();
     for url in urls {
         if url == "default" {
             expanded.extend(
-                DEFAULT_STAGENET_XMR_DAEMONS
+                DEFAULT_MAINNET_ZEC_INDEXERS
                     .iter()
                     .map(|url| url.to_string()),
             );
@@ -1052,8 +1114,31 @@ mod tests {
             "--tor",
             "--xmr-daemon",
             "default",
-        ]));
-        assert!(mainnet.unwrap_err().contains("testnet4 only"));
+        ]))
+        .unwrap();
+        assert_eq!(
+            mainnet.xmr_daemons,
+            DEFAULT_MAINNET_XMR_DAEMONS.map(String::from).to_vec()
+        );
+        assert!(
+            ServeOptions::parse(&args(&["--network", "mainnet", "--xmr-daemon", "default"]))
+                .is_err(),
+            "a mainnet onion daemon needs a proxy or --tor"
+        );
+        let auto = ServeOptions::parse(&args(&["--network", "mainnet", "--tor"])).unwrap();
+        assert_eq!(
+            auto.xmr_daemons,
+            DEFAULT_MAINNET_XMR_DAEMONS.map(String::from).to_vec()
+        );
+        assert_eq!(
+            auto.zec_indexers,
+            DEFAULT_MAINNET_ZEC_INDEXERS.map(String::from).to_vec()
+        );
+        assert!(auto.lightning.is_on());
+        let bare = ServeOptions::parse(&args(&["--network", "mainnet"])).unwrap();
+        assert!(bare.xmr_daemons.is_empty());
+        assert!(bare.zec_indexers.is_empty());
+        assert!(!bare.lightning.is_on());
         assert!(!parse_default(&[]).unwrap().tor);
     }
 

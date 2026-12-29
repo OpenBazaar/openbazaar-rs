@@ -24,11 +24,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use tormail::Discovery;
 
 use super::devices::Move;
+use super::external_tor::ExternalTor;
 use super::now_secs;
 use super::pair_log;
 use super::pairing::Code;
 use super::protocol::pairing_onion_seed;
-use super::external_tor::ExternalTor;
 use super::tor::{Service, Tor, ADMIN_PORT, LIGHTNING_PORT};
 use crate::Node;
 
@@ -39,6 +39,8 @@ pub(crate) struct Services {
     admin: Mutex<Vec<(u32, Service)>>,
     pairing: Mutex<HashMap<String, Service>>,
     sale: Mutex<Option<Service>>,
+    /// Legacy letter onion (`ob-orders`). Introduction clients still dial it.
+    orders: Mutex<Option<Service>>,
     /// Loopback address the sale gate is listening on. Reply onions forward here.
     sale_target: Mutex<Option<SocketAddr>>,
     lightning: Mutex<Option<Service>>,
@@ -62,6 +64,7 @@ fn pairing_nickname(code_id: &str) -> String {
 pub(crate) fn role(nickname: &str) -> Option<&'static str> {
     match nickname {
         "ob-sale" => Some("store"),
+        "ob-orders" => Some("introduction"),
         "ob-ln" => Some("lightning"),
         name if name == "ob-home" || name.starts_with("ob-home-") => Some("remote access"),
         _ => None,
@@ -70,7 +73,11 @@ pub(crate) fn role(nickname: &str) -> Option<&'static str> {
 
 /// Slug for one reply onion. Ten seed bytes keep it unique and a valid slug.
 fn reply_nickname(seed: &[u8; 32]) -> String {
-    let hex: String = seed.iter().take(10).map(|byte| format!("{byte:02x}")).collect();
+    let hex: String = seed
+        .iter()
+        .take(10)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     format!("r{hex}")
 }
 
@@ -87,12 +94,18 @@ impl Services {
         self.sale.lock().unwrap_or_else(|err| err.into_inner())
     }
 
+    fn orders(&self) -> MutexGuard<'_, Option<Service>> {
+        self.orders.lock().unwrap_or_else(|err| err.into_inner())
+    }
+
     fn lightning(&self) -> MutexGuard<'_, Option<Service>> {
         self.lightning.lock().unwrap_or_else(|err| err.into_inner())
     }
 
     fn sale_target(&self) -> MutexGuard<'_, Option<SocketAddr>> {
-        self.sale_target.lock().unwrap_or_else(|err| err.into_inner())
+        self.sale_target
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
     }
 
     fn replies(&self) -> MutexGuard<'_, HashMap<String, Service>> {
@@ -142,9 +155,7 @@ impl Services {
     }
 
     pub(crate) fn state(&self) -> Option<String> {
-        self.admin()
-            .last()
-            .map(|(_, service)| service.state())
+        self.admin().last().map(|(_, service)| service.state())
     }
 
     /// Each long-lived service: its role, Tor's state for it, and whether
@@ -153,16 +164,27 @@ impl Services {
         let look = |nickname: &str, service: &Service| {
             role(nickname).map(|role| (role, service.state(), service.is_published()))
         };
-        let admin = self.admin().last().and_then(|(_, service)| look("ob-home", service));
-        let sale = self.sale().as_ref().and_then(|service| look("ob-sale", service));
-        let lightning = self.lightning().as_ref().and_then(|service| look("ob-ln", service));
+        let admin = self
+            .admin()
+            .last()
+            .and_then(|(_, service)| look("ob-home", service));
+        let sale = self
+            .sale()
+            .as_ref()
+            .and_then(|service| look("ob-sale", service));
+        let lightning = self
+            .lightning()
+            .as_ref()
+            .and_then(|service| look("ob-ln", service));
         admin.into_iter().chain(sale).chain(lightning).collect()
     }
 
     /// When the node's own Tor client last got an answer from the store
     /// onion. For [`super::tor_health`].
     pub(crate) fn store_answered(&self) -> Option<u64> {
-        self.sale().as_ref().and_then(|service| service.answered().at())
+        self.sale()
+            .as_ref()
+            .and_then(|service| service.answered().at())
     }
 
     pub(crate) fn set_clients(&self, clients: &[(String, String)]) {
@@ -191,11 +213,15 @@ impl Services {
     /// The address is `onion_for_seed(seed)`. A second call with the same
     /// seed keeps the service already running.
     pub(crate) fn open_reply(&self, tor: &Tor, seed: &[u8; 32]) -> Result<String, String> {
-        let target = (*self.sale_target()).ok_or_else(|| "the sale gate is not listening".to_string())?;
+        let target =
+            (*self.sale_target()).ok_or_else(|| "the sale gate is not listening".to_string())?;
         let expected = tormail::onion_for_seed(seed).to_string();
         let nickname = reply_nickname(seed);
         if let Some(service) = self.replies().get(&nickname) {
-            let got = service.onion_address().map(|onion| onion.to_string()).unwrap_or_default();
+            let got = service
+                .onion_address()
+                .map(|onion| onion.to_string())
+                .unwrap_or_default();
             if got != expected {
                 return Err(format!("reply onion {nickname} is {got}, not {expected}"));
             }
@@ -246,7 +272,12 @@ impl Services {
 
     /// Publish `code`'s onion. The flag turns true once the node's own Tor
     /// client has reached it ([`super::pair_ready`]).
-    pub(crate) fn open_pairing(&self, tor: &Tor, code: &Code, target: SocketAddr) -> Option<Arc<AtomicBool>> {
+    pub(crate) fn open_pairing(
+        &self,
+        tor: &Tor,
+        code: &Code,
+        target: SocketAddr,
+    ) -> Option<Arc<AtomicBool>> {
         match tor.serve(
             &pairing_nickname(&code.id),
             Some(pairing_onion_seed(&code.secret)),
@@ -314,13 +345,35 @@ impl Services {
         }
     }
 
+    /// Republish the existing `ob-orders` identity on the sale gate.
+    /// The gate answers directory and discovery frames and the public shop
+    /// routes. It does not open the wallet, pairing, or the admin API.
+    /// A missing key is left unpublished so the address cannot change.
+    pub(crate) fn open_orders_external(
+        &self,
+        ext: &ExternalTor,
+        target: SocketAddr,
+    ) -> Option<String> {
+        match ext.serve_existing("ob-orders", ADMIN_PORT, target) {
+            Ok(service) => {
+                let onion = service.onion_address().map(|onion| onion.to_string());
+                *self.orders() = Some(Service::External(service));
+                onion
+            }
+            Err(err) => {
+                eprintln!("ob-node: orders onion: {err}");
+                None
+            }
+        }
+    }
+
     pub(crate) fn open_reply_external(
         &self,
         ext: &ExternalTor,
         seed: &[u8; 32],
     ) -> Result<String, String> {
-        let target = (*self.sale_target())
-            .ok_or_else(|| "the sale gate is not listening".to_string())?;
+        let target =
+            (*self.sale_target()).ok_or_else(|| "the sale gate is not listening".to_string())?;
         let expected = tormail::onion_for_seed(seed).to_string();
         let nickname = reply_nickname(seed);
         if let Some(service) = self.replies().get(&nickname) {
@@ -341,8 +394,7 @@ impl Services {
         if got != expected {
             return Err(format!("reply onion came up as {got}, not {expected}"));
         }
-        self.replies()
-            .insert(nickname, Service::External(service));
+        self.replies().insert(nickname, Service::External(service));
         Ok(format!("http://{expected}"))
     }
 
@@ -358,8 +410,7 @@ impl Services {
                 .map(|o| o.to_string())
                 .ok_or_else(|| "Lightning onion has no address yet".to_string());
         }
-        let service =
-            ext.serve("ob-ln", None, &[], LIGHTNING_PORT, target)?;
+        let service = ext.serve("ob-ln", None, &[], LIGHTNING_PORT, target)?;
         let onion = service
             .onion_address()
             .map(|o| o.to_string())
@@ -403,13 +454,7 @@ impl Services {
         let mut admin = self.admin();
         let mut updated = Vec::new();
         for (gen, service) in admin.drain(..) {
-            match ext.serve(
-                &admin_nickname(gen),
-                None,
-                clients,
-                ADMIN_PORT,
-                target,
-            ) {
+            match ext.serve(&admin_nickname(gen), None, clients, ADMIN_PORT, target) {
                 Ok(new) => updated.push((gen, Service::External(new))),
                 Err(err) => {
                     eprintln!("ob-node: admin onion {gen}: could not update clients: {err}");

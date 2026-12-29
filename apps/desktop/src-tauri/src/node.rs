@@ -19,8 +19,9 @@ const NETWORK_FILE: &str = "network";
 /// `zec-indexer` file in the app data folder names another URL.
 const DEFAULT_ZEC_INDEXER: &str = "https://testnet.zec.rocks";
 const ZEC_INDEXER_FILE: &str = "zec-indexer";
-/// The node's own list of public Monero stagenet onion daemons. Testnet4 only;
-/// mainnet has no default. Override with an `xmr-daemon` file in the app data
+/// The node's own list of public Monero stagenet onion daemons, passed on
+/// testnet4. Mainnet leaves the flag off so the node fills its public list
+/// when Tor is running. Override with an `xmr-daemon` file in the app data
 /// folder (one line, comma-separated URLs).
 const DEFAULT_XMR_DAEMONS: &str = "default";
 const XMR_DAEMON_FILE: &str = "xmr-daemon";
@@ -416,8 +417,9 @@ fn launch_log(log_path: &Path, from: u64) -> Option<String> {
 /// port, so nothing needs to be installed and a Tor already on 9050 is left
 /// alone. On testnet4, `zec-indexer` and `xmr-daemon` files override the Zcash
 /// and Monero defaults, and Lightning runs on Mutinynet signet through the
-/// node's default LSP. On mainnet those rails stay off unless the matching
-/// settings file is present; Lightning is omitted until the user enables it.
+/// node's default LSP. On mainnet the sidecar still passes `--tor` and omits
+/// those flags, and the node fills the public Monero, Zcash, and Lightning
+/// defaults. A settings file still overrides the server list.
 fn sidecar_args(
     port: u16,
     app_data_dir: &Path,
@@ -884,7 +886,7 @@ mod tests {
             assert!(has_flag(&mainnet, "--network", "mainnet"), "{mainnet:?}");
             assert!(
                 !mainnet.iter().any(|arg| arg == "--lightning"),
-                "mainnet must not enable lightning by default: {mainnet:?}"
+                "mainnet sidecar leaves Lightning to the node's Tor default: {mainnet:?}"
             );
 
             set_network(&dir, "testnet4").unwrap();

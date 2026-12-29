@@ -16,9 +16,8 @@
 #
 # --tor runs Tor inside ob-node, so no tor package is needed and a system Tor
 # is left alone. The unit starts on Bitcoin mainnet. Test coins: pass
-# `--network testnet4`. Stagenet Monero (`--xmr-daemon default`) and Mutinynet
-# Lightning (`--lightning`) are for `--network testnet4` only. Mainnet Monero
-# and Lightning need explicit daemon, chain, and LSP flags.
+# `--network testnet4`. With `--tor`, mainnet uses the public Monero, Zcash,
+# and Lightning defaults. Turn a coin off in Settings if you do not want it.
 #
 # See docs/home-node.md.
 

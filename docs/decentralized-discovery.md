@@ -13,6 +13,10 @@ A fresh node cannot see a new unpaid store or its listings without:
 
 Directory fees and curated multi-directory support ([`docs/directories.md`](directories.md), design for PR #228) remain valuable as an optional curation layer. They must not be the only gate to discoverability.
 
+A store is discoverable from its signed store record, catalog index, and listings, plus a renewable publishing lease. The signed directory head `document.obsd` and the directory fee are optional curation. They are not required for a fresh node to find the store, including a store that takes only Monero. The live mainnet introduction keeps `/data/mainnet/discovery/` and has no `document.obsd`, which matches that default path.
+
+The compiled Testnet4 introductions are Railway services `intro-a` and `intro-b`. Those addresses are the nodes' Arti `ob-orders` identities, still stored under `/data/testnet4/tor/state/keystore/hss/ob-orders/`. The live processes publish `ob-home`, `ob-sale`, and `ob-ln` through C tor and do not publish `ob-orders`, so clients that dial the compiled addresses cannot reach them. The live `ob-sale` onions are a different pair of addresses. A rebuild with `--onion --external-tor --remote --network testnet4` republishes the existing `ob-orders` key on the sale gate. That gate answers directory and discovery frames and the public store routes, and it leaves the wallet and pairing closed. `packaging/railway/intro.sh` pins `--network testnet4` so an upgrade does not follow the mainnet default. Until those services are redeployed onto that build, a fresh Testnet4 install cannot rely on the compiled onions. The node keeps serving when an introduction does not answer, and it logs that outage once per introduction on each publish pass.
+
 ## Goals
 
 - Nodes discover each other’s **verified store records and listing metadata** automatically and permissionlessly.

@@ -5,6 +5,7 @@ Images and entrypoints for headless OpenBazaar nodes on [Railway](https://railwa
 | Service | Dockerfile | Entrypoint | Network | Role |
 |---------|------------|------------|---------|------|
 | Vendor / home node | `/Dockerfile` (`ENTRYPOINT vendor`) | `packaging/railway/vendor.sh` | mainnet (CMD) or override | Tor home node + web shop |
+| Testnet4 introduction | `packaging/railway/intro.Dockerfile` | `packaging/railway/intro.sh` | testnet4 | Republishes the existing `ob-orders` introduction onion |
 | Moderator | `packaging/railway/moderator.Dockerfile` | `packaging/railway/moderator.sh` | testnet4 | Dispute moderator |
 | **Mainnet seed + clearnet gateway** | `packaging/railway/mainnet-gateway.Dockerfile` | `packaging/railway/mainnet-gateway.sh` | **mainnet** | Discovery replica + `ob-gateway` marketplace |
 
@@ -54,9 +55,9 @@ Single Railway service that is both:
 | `OB_GATEWAY_NETWORK` | no | Homepage badge (default `mainnet`) |
 | `OB_GUEST_CHECKOUT` | no | Node-side guest checkout (`0`/`false` to disable; default on) |
 | `OB_GUEST_STORE_ENDPOINTS` | no | Optional `storeIdHex=http://host:port` overrides so the seed can reach a vendor over private HTTP (e.g. Railway internal URL for `mainnet-merch`) when onion dial is undesired |
-| `OB_XMR_DAEMON` | no | Passed as `--xmr-daemon` (mainnet needs an explicit monerod URL; no default) |
-| `OB_ZEC_INDEXER` | no | Passed as `--zec-indexer` (Zaino / lightwalletd); unlocks mainnet own-store Zcash once synced |
-| `OB_LIGHTNING` | no | Set `1`/`true`/`on` to pass `--lightning` (mainnet also needs `OB_LSP` or `OB_NO_LSP`) |
+| `OB_XMR_DAEMON` | no | Passed as `--xmr-daemon`. When unset, a mainnet node with the Tor proxy uses the public daemon list |
+| `OB_ZEC_INDEXER` | no | Passed as `--zec-indexer`. When unset, a mainnet node with the Tor proxy uses the public indexer list |
+| `OB_LIGHTNING` | no | Set `1`/`true`/`on` to pass `--lightning`. When unset, a mainnet node with the Tor proxy still starts Lightning with the default LSP |
 | `OB_LSP` | no | Passed as `--lsp` |
 | `OB_LSP_TOKEN` | no | Passed as `--lsp-token` |
 | `OB_NO_LSP` | no | Set `1`/`true`/`on` to pass `--no-lsp` |
@@ -82,9 +83,11 @@ The same rail env vars are honored by `packaging/railway/vendor.sh` (root `/Dock
 `ob-node sign-seed` / `sign_admission_index` accept either the testnet4 or mainnet shipped operator key. Sign a head offline:
 
 ```bash
-openssl rand -hex 32 > data/mainnet-seed-document.key   # only if rotating; keep existing secret offline
+# Use the offline secret that matches MAINNET_DOCUMENT_KEY. A new random key
+# will not verify against the shipped pubkey. The signed head is optional
+# curation; free discovery does not need it.
 ob-node sign-seed \
-  --key data/mainnet-seed-document.key \
+  --key /path/to/offline/mainnet-seed-document.key \
   --sequence 1 \
   --introductions fuwycuprgvfudxyirl5djo5toam7dl25u7yz7an3bu25nyoja5rakwyd.onion \
   --out /tmp/document.obsd
@@ -101,6 +104,23 @@ RAILWAY_DOCKERFILE_PATH=packaging/railway/moderator.Dockerfile
 ```
 
 Requires `OB_VAULT_PASSPHRASE`, volume at `/data`, and usually `OB_WEB_ACCESS_KEY` plus a public domain for browser admin (`--web-listen` on `$PORT`).
+
+## Testnet4 introduction
+
+`intro-a` and `intro-b` keep their existing `/data` volumes. The compiled addresses are the `ob-orders` keys under `/data/testnet4/tor/state/keystore/hss/ob-orders/`. `intro.sh` starts:
+
+```text
+ob-node serve 8787 --remote --onion --network testnet4 --discovery-replica \
+  --web-dir /usr/share/openbazaar/web --data-dir /data --vault passphrase \
+  --xmr-daemon default --lightning \
+  --proxy socks5h://127.0.0.1:9050 --external-tor /data/tor-c
+```
+
+`--onion` republishes that saved key through C tor onto the sale gate. The gate answers directory and discovery traffic and does not open the wallet or pairing. A missing key is not replaced with a new address. `--network testnet4` is pinned in the entrypoint.
+
+```text
+RAILWAY_DOCKERFILE_PATH=packaging/railway/intro.Dockerfile
+```
 
 ## Vendor / home node
 

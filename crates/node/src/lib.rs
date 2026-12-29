@@ -28,11 +28,9 @@ mod chain_filters;
 mod checkout_terms;
 mod classifieds;
 mod classifieds_http;
-mod coins;
 mod coin_locks;
-mod dms;
-mod dms_http;
 mod coin_provenance;
+mod coins;
 mod commerce_draft;
 mod commerce_http;
 mod coupons;
@@ -41,12 +39,14 @@ mod directory_head;
 mod discovery;
 mod discovery_curation;
 mod discovery_journal;
-mod discovery_quota;
-mod discovery_rank;
 mod discovery_mesh;
 mod discovery_peers;
 mod discovery_push;
+mod discovery_quota;
+mod discovery_rank;
 mod discovery_transport;
+mod dms;
+mod dms_http;
 mod egress;
 mod escrow_bump;
 mod escrow_buyer;
@@ -64,6 +64,7 @@ mod escrow_store;
 mod escrow_tracking;
 mod escrow_vendor;
 mod fiat;
+mod guest_checkout;
 mod head_plan;
 mod http;
 mod http_guard;
@@ -90,7 +91,6 @@ mod nostr_http;
 mod nostr_publish;
 mod offers;
 mod onion_mail;
-mod guest_checkout;
 mod order_mail;
 mod order_terms;
 mod orders;
@@ -145,19 +145,19 @@ mod admission_tests;
 #[cfg(test)]
 mod buyer_light_tests;
 #[cfg(test)]
-mod coins_tests;
-#[cfg(test)]
 mod checkout_tests;
 #[cfg(test)]
 mod classifieds_tests;
 #[cfg(test)]
-mod dms_tests;
-#[cfg(test)]
-mod discovery_phase4_tests;
+mod coins_tests;
 #[cfg(test)]
 mod discovery_phase2_tests;
 #[cfg(test)]
 mod discovery_phase3_tests;
+#[cfg(test)]
+mod discovery_phase4_tests;
+#[cfg(test)]
+mod dms_tests;
 #[cfg(test)]
 mod fee_schedule_tests;
 #[cfg(test)]
@@ -240,9 +240,9 @@ pub use buyer_light::{
     RetainedContract, RetainedEscrow, VerifiedEscrow,
 };
 pub use chain::{AddressTx, ChainSource, ChainStatus, EsploraChain, OfflineChain, WalletRequest};
-pub use coins::{load as load_coins, CoinSet};
 pub use chain_backend::ChainPlan;
 pub use chain_filters::{ChainStore, FilterChain, FilterConfig};
+pub use coins::{load as load_coins, CoinSet};
 pub use discovery_mesh::MeshConfig;
 pub use discovery_quota::AbusePolicy;
 pub use egress::Egress;
@@ -554,7 +554,8 @@ impl Node {
         catalog.stores.retain(|store| store.id != own_store);
         catalog.stores.extend(own.record);
         let mut seed_replica = directory::Replica::open(&dir, network)?;
-        let discovery = discovery::Discovery::open_with_policy(&dir, local.discovery_abuse.clone())?;
+        let discovery =
+            discovery::Discovery::open_with_policy(&dir, local.discovery_abuse.clone())?;
         let discovery_root = dir.join("discovery");
         let discovery_curation = discovery_curation::CurationOverlay::open(&discovery_root)?;
         let discovery_journal = discovery_journal::ChangeJournal::open(&discovery_root)?;
@@ -573,7 +574,11 @@ impl Node {
         } else {
             // Directory fee confirmation needs a Bitcoin tip. Keep stored
             // admissions without asking the chain.
-            seed_replica.admissions().into_iter().map(|admission| admission.store_id).collect()
+            seed_replica
+                .admissions()
+                .into_iter()
+                .map(|admission| admission.store_id)
+                .collect()
         };
         seed_replica.set_live(live);
         // Capture the fixture/demo sellers before `seed_replica.apply` adds
@@ -632,7 +637,13 @@ impl Node {
         own_listings::serve_at_boot(&mut catalog, &own_listings);
         let replicas = replicas::Replicas::open(&dir, vault.clone())?;
         let demo_sellers: Vec<String> = store_wallets.keys().cloned().collect();
-        Self::serve_replicas_at_boot(&replicas, &mut catalog, &own_store, &demo_sellers, &dir.join("media"));
+        Self::serve_replicas_at_boot(
+            &replicas,
+            &mut catalog,
+            &own_store,
+            &demo_sellers,
+            &dir.join("media"),
+        );
         let peers = Arc::new(peer_http::PeerLink::default());
         let escrow_peers = Arc::clone(&peers);
         let lock = wallet_lock::WalletLock::open(&dir, vault.clone(), &local.vault)?;
@@ -872,12 +883,9 @@ impl Node {
                     eprintln!("ob-node: publishing lease pre-mint: {err}");
                 }
             });
-            if self
-                .onion_dir
-                .lock()
-                .unwrap_or_else(|err| err.into_inner())
-                .is_some()
-            {
+            // `--external-tor` republishes `ob-orders` from `remote::run`.
+            // Starting Arti here would fight that sidecar for the same identity.
+            if self.onion_requested() && !self.remote.uses_external_tor() {
                 match crate::sale_gate::bind() {
                     Ok(listener) => match listener.local_addr() {
                         Ok(addr) => {
@@ -885,7 +893,9 @@ impl Node {
                                 .onion_shop
                                 .lock()
                                 .unwrap_or_else(|err| err.into_inner()) = Some(addr);
-                            scope.spawn(|| crate::sale_gate::serve(listener, port, None, Some(self), &stop));
+                            scope.spawn(|| {
+                                crate::sale_gate::serve(listener, port, None, Some(self), &stop)
+                            });
                         }
                         Err(err) => eprintln!("ob-node: store onion: {err}"),
                     },
