@@ -19,7 +19,7 @@ const MAX_TIERS = 4;
 // Section ids, in page order, and the section each field sits in.
 const BASICS = "ob-listing-details", PHOTOS = "ob-listing-photos", PRICING = "ob-listing-pricing", DISCOUNTS = "ob-listing-discounts", ITEM = "ob-listing-item", OPTIONS = "ob-listing-options", SHIPPING = "ob-listing-shipping", RETURNS = "ob-listing-returns", CONTENT = "ob-listing-content";
 const TITLE = "ob-f-title", CATEGORY = "ob-f-category", SUBCATEGORY = "ob-f-subcategory", CURRENCY = "ob-f-currency", PRICE = "ob-f-price", STOCK = "ob-f-stock", SHIP_FROM = "ob-f-ship-from", FLAT_SHIPPING = "ob-f-shipping";
-const SECTION_OF: Record<string, string> = { [TITLE]: BASICS, [CATEGORY]: BASICS, [SUBCATEGORY]: BASICS, [CURRENCY]: PRICING, [PRICE]: PRICING, [STOCK]: PRICING, [SHIP_FROM]: SHIPPING, [FLAT_SHIPPING]: SHIPPING };
+const SECTION_OF: Record<string, string> = { [TITLE]: BASICS, [CATEGORY]: BASICS, [SUBCATEGORY]: BASICS, [PHOTOS]: PHOTOS, [CURRENCY]: PRICING, [PRICE]: PRICING, [STOCK]: PRICING, [SHIP_FROM]: SHIPPING, [FLAT_SHIPPING]: SHIPPING };
 
 function formOf(draft: ListingDraft): Form {
   const sale = saleFieldsOf(draft.price, draft.commerce?.sale ?? null, draft.currency);
@@ -29,13 +29,15 @@ function formOf(draft: ListingDraft): Form {
 }
 
 /// The draft the node takes, or what to fix first and where.
-function draftFrom(form: Form): ListingDraft | Problem {
+/// `publish` requires at least one photo; drafts may still be saved without one.
+function draftFrom(form: Form, publish = false): ListingDraft | Problem {
   const fail = (at: string, message: string): Problem => ({ at, message });
   const fiat = form.currency !== "SAT";
   const { salePrice: _salePrice, saleStarts: _saleStarts, saleEnds: _saleEnds, compareAt: _compareAt, acceptsOffers: _acceptsOffers, lotSize: _lotSize, availability: _availability, tiers: _tiers, variantWeights: _variantWeights, taxonomy: _taxonomy, subcategory: _subcategory, weightG: _weightG, lengthMm: _lengthMm, widthMm: _widthMm, heightMm: _heightMm, handlingDays: _handlingDays, freeOver: _freeOver, specifics: _specifics, returns: _returns, ...rest } = form;
   if (!form.title.trim()) return fail(TITLE, "Give the listing a title.");
   const category = signedCategory(form, fiat);
   if (typeof category === "string") return fail(category.startsWith("A subcategory") ? SUBCATEGORY : CATEGORY, category);
+  if (publish && form.images.length === 0) return fail(PHOTOS, "Add at least one photo to publish.");
   const price = toMinorUnits(form.price, form.currency);
   if (!price) return fail(PRICE, fiat ? `Enter a price in ${form.currency}, like 12.50.` : "Enter a price in whole sats.");
   const stock = Number(form.stock);
@@ -121,7 +123,7 @@ export function ListingEditor({ listing, savedDraft, rates, onSaved, onCancel }:
     e.preventDefault();
     if (busy) return;
     const publish = (e.nativeEvent as SubmitEvent).submitter?.getAttribute("data-action") !== "draft";
-    const draft = draftFrom(form);
+    const draft = draftFrom(form, publish);
     if ("message" in draft) {
       setError(draft);
       return;
@@ -155,6 +157,7 @@ export function ListingEditor({ listing, savedDraft, rates, onSaved, onCancel }:
   if (physical) sections.push([SHIPPING, "Shipping"]);
   if (fiat) sections.push([RETURNS, "Returns"]);
   sections.push([CONTENT, "Content rating"]);
+  const canPublish = form.images.length > 0;
   const sectionError = (id: string) => at(id) && <p className="ob-section-error">{at(id)}</p>;
   return <form id="ob-listing-form" className="ob-listing-editor" noValidate onSubmit={e => void save(e)} aria-label={listing ? `Edit ${listing.title}` : "New listing"}>
     <nav className="ob-editor-sections" aria-label="Listing sections">
@@ -181,7 +184,9 @@ export function ListingEditor({ listing, savedDraft, rates, onSaved, onCancel }:
 
     <fieldset className="ob-store-section" id={PHOTOS} aria-label="Product media">
       <legend>Photos</legend>
-      <p className="ob-field-hint">Up to {MAX_LISTING_IMAGES}. The first photo is the cover. Move a photo to change the cover.</p>
+      <p className="ob-field-hint">At least one photo is required to publish. Up to {MAX_LISTING_IMAGES}. The first photo is the cover. Move a photo to change the cover.</p>
+      {at(PHOTOS) && <p className="ob-section-error" id="ob-photo-required">{at(PHOTOS)}</p>}
+      {!at(PHOTOS) && form.images.length === 0 && <p className="ob-section-error" id="ob-photo-required" role="status">Add at least one photo to publish.</p>}
       <div className="ob-listing-photos">
         {form.images.map((hash, i) => <figure key={hash} className="ob-listing-photo">
           <button type="button" className="ob-photo-open" aria-label={`View photo ${i + 1} larger`} onClick={() => setLarger(i)}><MediaImage hash={hash} alt={`Photo ${i + 1}`}/></button>
@@ -281,7 +286,7 @@ export function ListingEditor({ listing, savedDraft, rates, onSaved, onCancel }:
       <div className="ob-form-actions">
         <button type="button" className="ob-secondary" onClick={onCancel}>Cancel</button>
         <button type="submit" data-action="draft" className="ob-secondary" disabled={busy}>Save draft</button>
-        <button type="submit" data-action="publish" className="ob-primary" disabled={busy}>{busy ? "Saving…" : listingId ? "Save changes" : "Publish listing"}</button>
+        <button type="submit" data-action="publish" className="ob-primary" disabled={busy || !canPublish} title={canPublish ? undefined : "Add at least one photo to publish"} aria-describedby={canPublish ? undefined : "ob-photo-required"}>{busy ? "Saving…" : listingId ? "Save changes" : "Publish listing"}</button>
       </div>
     </div>
     {dialog}

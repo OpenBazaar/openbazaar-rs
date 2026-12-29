@@ -45,7 +45,7 @@ export function ZcashSettings() {
           <h2>Zcash is off on this node</h2>
           <p>
             Connect a Zcash indexer URL (Zebra + Zaino locally, or a public indexer over Tor) to enable Zcash on the fly.
-            {zec.network === 'testnet' ? ' On testnet4 the node pays on Zcash testnet.' : ''}
+            {zec.network === 'testnet' ? ' On testnet4 the node pays on Zcash testnet.' : ' On mainnet with Tor, the node uses public indexers. You can name a different server.'}
           </p>
           <form onSubmit={submitEnable} className='ob-form-stack'>
             <label className='ob-field'>

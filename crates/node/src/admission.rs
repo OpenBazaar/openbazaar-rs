@@ -3,8 +3,9 @@
 //! A store pays `fee_sats` to its own fee address: the fee key tweaked by the
 //! store id ([`store_fee_key`]). The head schedules those terms; a payment is
 //! judged by the entry in force at the height that confirmed it, so a new
-//! entry reaches each store when it next pays. The seller's node pays from its
-//! wallet, or the seller pays from any wallet, exchange, or swap. After
+//! entry reaches each store when it next pays. The fee is opt-in. The node
+//! does not pay it from the wallet. The seller pays from any wallet, exchange,
+//! or swap. After
 //! `fee_confs` confirmations inside `epoch_blocks` of the tip, the store key
 //! signs an admission over that outpoint, and over a new payment once the old
 //! one leaves the epoch. Version 1 admissions paid the head's fee key with an
@@ -14,11 +15,11 @@
 
 use std::collections::BTreeSet;
 
-use bitcoin::consensus::{deserialize, serialize};
+use bitcoin::consensus::deserialize;
 use bitcoin::hashes::Hash;
 use bitcoin::script::PushBytesBuf;
 use bitcoin::secp256k1::{Secp256k1, XOnlyPublicKey};
-use bitcoin::{Address, Amount, Network, Script, ScriptBuf, Transaction, Txid};
+use bitcoin::{Address, Network, Script, ScriptBuf, Transaction, Txid};
 use serde_json::{json, Value};
 
 use openbazaar_protocol::{store_fee_key, Admission, DirectoryTerms, SeedDocument, TermsSchedule};
@@ -224,12 +225,15 @@ pub(crate) struct FeeSeen {
 
 impl Node {
     /// Admit the own store for this epoch. A payment to the store's fee
-    /// address from anywhere counts. With none, the node pays from its wallet
-    /// unless its last fee has not confirmed yet. A missing head, mainnet, or
-    /// a node that has not chosen to sell does nothing: a buyer's wallet
-    /// never pays this. No new head sequence is signed.
+    /// address from anywhere counts. With none, the store stays unlisted and
+    /// the node does not spend from the wallet. A missing head, mainnet, or
+    /// a node that has not chosen to sell does nothing. No new head sequence
+    /// is signed.
     pub(crate) fn publish_admission(&self) -> Result<(), String> {
         if self.network != NetworkMode::Testnet4 || self.role() != Some(Role::Seller) {
+            return Ok(());
+        }
+        if !self.bitcoin_on() {
             return Ok(());
         }
         let Some(head) = self.seed_head() else { return Ok(()) };
@@ -257,11 +261,7 @@ impl Node {
                 return Ok(());
             }
             FeePayment::Unpaid => {
-                if let Err(err) = self.broadcast_fee(&script, pay.fee_sats) {
-                    self.set_fee_state(FeeState::Unpaid { error: Some(err.clone()) }, tip);
-                    return Err(err);
-                }
-                self.set_fee_state(FeeState::Confirming, tip);
+                self.set_fee_state(FeeState::Unpaid { error: None }, tip);
                 return Ok(());
             }
         };
@@ -289,42 +289,6 @@ impl Node {
         Ok(matches!(self.chain.transaction(&tx.compute_txid())?, Some((_, Some(_)))))
     }
 
-    fn broadcast_fee(&self, script: &Script, sats: u64) -> Result<Transaction, String> {
-        self.sync_buyer_wallet()?;
-        let fee_rate = self.pay_fee_rate().map_err(|err| format!("{err:?}"))?;
-        let mut psbt = {
-            let mut wallet = self.buyer_wallet();
-            let mut builder = wallet.wallet.build_tx();
-            builder.add_recipient(script.to_owned(), Amount::from_sat(sats)).fee_rate(fee_rate);
-            // The directory fee may spend unconfirmed external receives
-            // (untrusted_pending) so a fresh deposit funds the fee without
-            // waiting for a confirmation. Escrow coins are still excluded.
-            for outpoint in self.escrow.coins.outpoints() {
-                builder.add_unspendable(outpoint);
-            }
-            let psbt = builder.finish().map_err(|err| format!("the wallet cannot pay the directory fee: {err}"))?;
-            wallet.persist().map_err(|err| err.to_string())?;
-            psbt
-        };
-        let tx = {
-            let wallet = self.buyer_wallet();
-            let seed = self.spend_seed(&wallet).map_err(|err| format!("{err:?}"))?;
-            if !wallet.sign(&mut psbt, &seed).map_err(|err| err.to_string())? {
-                return Err("the directory fee could not be fully signed".into());
-            }
-            psbt.extract_tx().map_err(|err| err.to_string())?
-        };
-        self.chain.broadcast(&tx)?;
-        {
-            let mut wallet = self.buyer_wallet();
-            wallet.wallet.apply_unconfirmed_txs([(tx.clone(), crate::buyer_orders::now_secs())]);
-            let _ = wallet.persist();
-        }
-        let replica = self.seed_replica.lock().unwrap_or_else(|err| err.into_inner());
-        replica.write_outbox("fee", &serialize(&tx))?;
-        Ok(tx)
-    }
-
     fn seed_head(&self) -> Option<SeedDocument> {
         self.seed_replica.lock().unwrap_or_else(|err| err.into_inner()).head()
     }
@@ -348,7 +312,7 @@ impl Node {
     pub(crate) fn directory_fee_value(&self) -> Value {
         let unavailable = |reason: &str| json!({ "available": false, "reason": reason });
         if self.network != NetworkMode::Testnet4 {
-            return unavailable("The directory fee runs on testnet4 only.");
+            return unavailable("This store is discoverable for free.");
         }
         if !self.local.introductions {
             return unavailable("Introductions are off on this node, so it is not listed in the directory.");

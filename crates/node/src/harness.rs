@@ -69,6 +69,10 @@ impl MockChain {
         *self.0.tip.lock().unwrap()
     }
 
+    pub fn tip_reads(&self) -> usize {
+        self.0.tip_reads.load(Ordering::SeqCst)
+    }
+
     /// Someone outside this node pays `sats` to `address`. Returns the fake txid.
     pub fn pay_external(&self, address: &str, sats: u64) -> Txid {
         static NEXT: AtomicU64 = AtomicU64::new(1);

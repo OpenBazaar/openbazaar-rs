@@ -165,18 +165,18 @@ fn a_peer_asks_for_version_3_and_falls_back_to_version_2_on_an_old_introduction(
     }
 
     let intro_dir = TempDir::new();
-    let mut intro = Replica::open(&intro_dir.0).unwrap();
+    let mut intro = Replica::open(&intro_dir.0, crate::NetworkMode::Testnet4).unwrap();
     intro.accept_document(&v2(4).encode().unwrap(), &key()).unwrap();
     intro.accept_document(&head(4, &[]).encode().unwrap(), &key()).unwrap();
     let served = |kind| SeedDocument::decode(&intro.answer(kind, &[0u8; 32]).unwrap()).unwrap().version;
     assert_eq!((served(tormail::QUERY_SEED), served(tormail::QUERY_HEAD)), (2, 3));
 
     let peer_dir = TempDir::new();
-    let mut peer = Replica::open(&peer_dir.0).unwrap();
+    let mut peer = Replica::open(&peer_dir.0, crate::NetworkMode::Testnet4).unwrap();
     peer.pull_at(&[&intro], &key(), [0u8; 32], Some(100)).unwrap();
     assert_eq!(peer.head().unwrap().version, 3);
     let old_dir = TempDir::new();
-    let mut behind = Replica::open(&old_dir.0).unwrap();
+    let mut behind = Replica::open(&old_dir.0, crate::NetworkMode::Testnet4).unwrap();
     behind.pull_at(&[&OldIntroduction(v2(4).encode().unwrap())], &key(), [0u8; 32], Some(100)).unwrap();
     assert_eq!(behind.head().unwrap().version, 2);
 }

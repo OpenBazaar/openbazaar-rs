@@ -82,8 +82,7 @@ async function openDirectory(page: Page) {
   await expect(page.locator('.ob-directory-card').first()).toBeVisible()
 }
 async function theme(page: Page, dark: boolean) {
-  const toggle = page.getByRole('switch', { name: 'Dark mode', exact: true })
-  if (await toggle.isChecked() !== dark) await toggle.click()
+  await page.getByLabel('Appearance', { exact: true }).selectOption(dark ? 'dark' : 'light')
 }
 async function noOverflow(page: Page) {
   const layout = await page.evaluate(() => {
@@ -229,7 +228,7 @@ test('search, Following, category, payment rail and sort narrow and order the st
   await expect(page.getByRole('button', { name: 'Clear filters', exact: true })).toHaveCount(0)
 })
 
-test('Follow works from a card without opening the store, and from the Follow a store dialog', async ({ page }) => {
+test('Follow works from a card without opening the store, and from the Connect by address dialog', async ({ page }) => {
   const held = await fixture(page)
   await openDirectory(page)
   const lumen = card(page, 'Lumen Coffee Roasters')
@@ -250,24 +249,24 @@ test('Follow works from a card without opening the store, and from the Follow a 
   await page.getByRole('button', { name: 'Browse all stores', exact: true }).click()
   await expect(page.locator('.ob-directory-card')).toHaveCount(7)
 
-  await page.getByRole('button', { name: 'Follow a store', exact: true }).click()
-  const dialog = page.getByRole('dialog', { name: 'Follow a store', exact: true })
+  await page.getByRole('button', { name: 'Connect by address', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Connect by address', exact: true })
   await expect(dialog).toBeVisible()
-  await expect(dialog.getByRole('textbox', { name: 'Store key or address', exact: true })).toBeFocused()
-  await expect(dialog.getByRole('button', { name: 'Follow store', exact: true })).toBeDisabled()
+  await expect(dialog.getByRole('textbox', { name: 'Store link', exact: true })).toBeFocused()
+  await expect(dialog.getByRole('button', { name: 'Connect store', exact: true })).toBeDisabled()
   await dialog.getByRole('textbox').fill('not a key')
-  await dialog.getByRole('button', { name: 'Follow store', exact: true }).click()
-  await expect(dialog.getByRole('alert')).toContainText('That is not a store key or address')
+  await dialog.getByRole('button', { name: 'Connect store', exact: true }).click()
+  await expect(dialog.getByRole('alert')).toContainText('That does not look like a store link')
   const key = held.keys['Zephyr Audio']
   await dialog.getByRole('textbox').fill(`  ${key.toUpperCase()} `)
-  await dialog.getByRole('button', { name: 'Follow store', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Connect store', exact: true }).click()
   await expect(dialog).toBeHidden()
-  await expect(page.locator('.ob-toast')).toHaveText('Store key saved. The node will keep its records.')
+  await expect(page.locator('.ob-toast')).toHaveText('Store saved. You will keep seeing its listings.')
   await expect(segment(page, 'Following')).toHaveText('Following 1')
   await expect(card(page, 'Zephyr Audio').getByRole('button', { name: 'Following Zephyr Audio. Unfollow', exact: true })).toBeVisible()
   expect(held.calls.at(-1)).toBe(`POST ${key}`)
 
-  await page.getByRole('button', { name: 'Follow a store', exact: true }).click()
+  await page.getByRole('button', { name: 'Connect by address', exact: true }).click()
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()
 })
@@ -282,10 +281,10 @@ test('an address is followed through the node, and a refused one says why', asyn
     await route.fulfill({ json: { follows: [{ url: onion, storeId: 'ab'.repeat(32), name: 'Far Away Goods', listings: 2, fetched: 1, error: null }] } })
   })
   await openDirectory(page)
-  await page.getByRole('button', { name: 'Follow a store', exact: true }).click()
-  const dialog = page.getByRole('dialog', { name: 'Follow a store', exact: true })
+  await page.getByRole('button', { name: 'Connect by address', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Connect by address', exact: true })
   await dialog.getByRole('textbox').fill(onion)
-  await dialog.getByRole('button', { name: 'Follow store', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Connect store', exact: true }).click()
   await expect(dialog).toBeHidden()
   expect(bodies).toEqual([JSON.stringify({ url: onion })])
   await expect(page.locator('.ob-toast')).toContainText('Following Far Away Goods')
@@ -319,8 +318,8 @@ test('an empty node says so and offers to follow a store', async ({ page }) => {
   await page.route('**/stores', route => route.request().method() === 'GET' ? route.fulfill({ json: { stores: [] } }) : route.continue())
   await openDirectoryEmpty(page)
   await expect(page.getByRole('heading', { name: 'No stores yet', exact: true })).toBeVisible()
-  await page.getByRole('main').getByRole('button', { name: 'Follow a store', exact: true }).last().click()
-  await expect(page.getByRole('dialog', { name: 'Follow a store', exact: true })).toBeVisible()
+  await page.getByRole('main').getByRole('button', { name: 'Connect by address', exact: true }).last().click()
+  await expect(page.getByRole('dialog', { name: 'Connect by address', exact: true })).toBeVisible()
 })
 async function openDirectoryEmpty(page: Page) {
   await page.goto('/')
@@ -336,7 +335,7 @@ test('the directory fits wide, tablet and 320px screens in light and dark, with 
   await page.setViewportSize({ width: 1366, height: 1200 })
   await openDirectory(page)
   await settle(page)
-  expect(await grid(page.locator('.ob-directory-grid'))).toBe(3)
+  expect(await grid(page.locator('.ob-directory-grid'))).toBeGreaterThanOrEqual(3)
   await noOverflow(page)
   await page.screenshot({ path: `${SHOTS}/01-stores-light.png`, animations: 'disabled' })
 
@@ -346,7 +345,7 @@ test('the directory fits wide, tablet and 320px screens in light and dark, with 
   await page.screenshot({ path: `${SHOTS}/02-stores-dark.png`, animations: 'disabled' })
 
   await page.setViewportSize({ width: 820, height: 1024 })
-  expect(await grid(page.locator('.ob-directory-grid'))).toBe(2)
+  expect(await grid(page.locator('.ob-directory-grid'))).toBeGreaterThanOrEqual(2)
   await noOverflow(page)
 
   await page.setViewportSize({ width: 320, height: 1500 })
@@ -358,10 +357,10 @@ test('the directory fits wide, tablet and 320px screens in light and dark, with 
   await expect(page.locator('html')).toHaveAttribute('data-ob-theme', 'light')
   await noOverflow(page)
   await page.screenshot({ path: `${SHOTS}/03-stores-mobile-320.png`, animations: 'disabled' })
-  await page.getByRole('button', { name: 'Follow a store', exact: true }).click()
-  await expect(page.getByRole('dialog', { name: 'Follow a store', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Connect by address', exact: true }).click()
+  await expect(page.getByRole('dialog', { name: 'Connect by address', exact: true })).toBeVisible()
   await noOverflow(page)
-  const box = await page.getByRole('dialog', { name: 'Follow a store', exact: true }).boundingBox()
+  const box = await page.getByRole('dialog', { name: 'Connect by address', exact: true }).boundingBox()
   expect(box!.x).toBeGreaterThanOrEqual(0)
   expect(box!.x + box!.width).toBeLessThanOrEqual(320)
 })

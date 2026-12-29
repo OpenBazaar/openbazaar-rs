@@ -50,6 +50,8 @@ test('a new seller protects the wallet, chooses to sell, and opens a store', asy
   await protectWallet(page)
   await expect(page.getByRole('heading', { name: 'How will you use OpenBazaar?' })).toBeVisible()
   await page.getByRole('button', { name: /^Sell/ }).click()
+  await expect(page.getByRole('heading', { name: 'This alpha uses practice coins' })).toBeVisible()
+  await page.getByRole('button', { name: 'Skip' }).click()
 
   await expect(page.getByRole('heading', { name: 'Set up your store' })).toBeVisible()
   await page.getByLabel('Display name').fill('Brook and Pine')
@@ -172,6 +174,9 @@ test('the seller lists, edits, and removes goods', async ({ page }, info) => {
   await page.screenshot({ path: info.outputPath('draft-listing-320.png') })
   await page.setViewportSize({ width: 1366, height: 900 })
   await page.getByRole('button', { name: 'Edit draft Glaze recipe card', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Publish listing' })).toBeDisabled()
+  await expect(page.getByText('Add at least one photo to publish.')).toBeVisible()
+  await page.locator('input[type=file][aria-label="Add photos"]').setInputFiles(image('recipe.png'))
   await page.getByRole('button', { name: 'Publish listing' }).click()
   await expect(draft).toHaveCount(0)
   await expect(published.filter({ hasText: 'Glaze recipe card' })).toHaveCount(1)

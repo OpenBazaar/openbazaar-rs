@@ -209,6 +209,7 @@ impl Node {
         if let Err(err) = self.bootstrap_discovery_peers() {
             eprintln!("ob-node: discovery mesh bootstrap: {err}");
         }
+        self.wait_for_own_onion(stop);
         self.prewarm_discovery_peers();
         let mut pass: usize = 0;
         while !stop.load(Ordering::Relaxed) {

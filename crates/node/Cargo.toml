@@ -66,6 +66,7 @@ tormail = { path = "../tormail" }
 tracing = "0.1"
 ureq = { version = "2.12", features = ["socks-proxy"] }
 url = "2"
+webpki-roots = "1"
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 zeroize = "1.8"
 

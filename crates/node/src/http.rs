@@ -228,10 +228,13 @@ fn route(node: &Node, request: &Request<'_>, client: Client, origin: Option<&str
     }
     let modules = [
         crate::store_http::response,
+        crate::nostr_http::response,
         crate::sales_http::response,
         crate::commerce_http::response,
         crate::reviews_http::response,
         crate::classifieds_http::response,
+        crate::dms_http::response,
+        crate::guest_checkout::response,
         crate::public_http::response,
         crate::moderator_http::response,
     ];
@@ -262,6 +265,10 @@ fn route(node: &Node, request: &Request<'_>, client: Client, origin: Option<&str
         }
         ("DELETE", path) if path.starts_with("/addresses/") => {
             addresses_delete(node, client, head, &path["/addresses/".len()..], origin)
+        }
+        ("GET", "/coins") | ("PUT", "/coins") | ("PUT", "/coins/store") => {
+            crate::coins::response(node, client, head, method, path, body, origin)
+                .unwrap_or_else(|| json_error("404 Not Found", "Not found.", origin))
         }
         ("GET", "/network") => wallet_http::network_response(node, client, head, origin),
         ("GET", "/version") => crate::build_info::version_response(node, client, head, origin),

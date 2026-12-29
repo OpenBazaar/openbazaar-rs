@@ -11,8 +11,8 @@
 //! | `POST /zec/spend-tickets` | unlocked | `{quote, passphrase}` | `{ticket, ...terms}` |
 //! | `POST /zec/orders/{id}/pay` | unlocked | `{ticket, confirm?}` | 202, the order with `paying: true` |
 //!
-//! Turning the own store on answers 403 on mainnet, 409 while it could not
-//! take a Zcash order (no `--zec-indexer`, the chain not read yet, no ZEC
+//! Turning the own store on answers 409 while it could not take a Zcash order
+//! (no `--zec-indexer`, the chain not read yet, no ZEC
 //! price), and 423 while locked (see `own.rs`). Order amounts
 //! are zatoshi as decimal strings (`"amountZatoshi"`), with the same amount
 //! in ZEC alongside (`"amountZec"`). A payment from this node spends confirmed

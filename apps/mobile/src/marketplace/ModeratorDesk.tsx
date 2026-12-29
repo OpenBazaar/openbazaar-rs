@@ -1,6 +1,7 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { servedByHomeNode, signOut } from "../homeNode/transport";
 import { canDecide, caseFeeText, denyDispute, disputeState, fetchDisputes, partyName, ruleDispute, type Dispute } from "../moderator";
+import { applyResolvedTheme, persistThemePreference, readThemePreference, resolveTheme, syncDesktopWindowTheme, type ThemePreference } from "../theme";
 import { CaseRefunds } from "./CaseRefunds";
 import { DisputeShipment } from "./DisputeShipment";
 import { useNodeResource } from "../useNodeResource";
@@ -35,7 +36,27 @@ export function ModeratorDesk({ onShop }: { onShop: () => void }) {
   const [action, setAction] = useState<"rule" | "deny">("rule");
   const [ruling, setRuling] = useState(false);
   const submitting = useRef(false);
-  const [dark, setDark] = useState(() => document.documentElement.dataset.obTheme === "dark");
+  const [themePreference, setThemePreference] = useState<ThemePreference>(readThemePreference);
+  const [dark, setDark] = useState(() => resolveTheme(readThemePreference()) === "dark");
+  useEffect(() => {
+    const resolved = resolveTheme(themePreference);
+    setDark(resolved === "dark");
+    applyResolvedTheme(resolved);
+    persistThemePreference(themePreference);
+    syncDesktopWindowTheme(themePreference);
+  }, [themePreference]);
+  useEffect(() => {
+    if (themePreference !== "auto") return;
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = () => {
+      const resolved = resolveTheme("auto");
+      setDark(resolved === "dark");
+      applyResolvedTheme(resolved);
+      syncDesktopWindowTheme("auto");
+    };
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, [themePreference]);
   const cases = casesOf(resource.data ?? []);
   const visible = cases.filter(item => filter === "all" || (filter === "resolved" ? item.resolved : !item.resolved));
   const selected = visible.find(item => item.id === selectedId) ?? visible[0];
@@ -75,14 +96,8 @@ export function ModeratorDesk({ onShop }: { onShop: () => void }) {
       setRuling(false);
     }
   }
-  function appearance() {
-    const next = !dark;
-    document.documentElement.dataset.obTheme = next ? "dark" : "light";
-    try { localStorage.setItem("ob-theme", next ? "dark" : "light"); } catch { /* Appearance can still change for this session. */ }
-    setDark(next);
-  }
 
-  const workspaceActions = <><button className="ob-secondary" onClick={onShop}>Open marketplace</button>{servedByHomeNode() && <button className="ob-text-link" onClick={() => { signOut(); location.reload(); }}>Sign out</button>}<button className="ob-moderator-theme" role="switch" aria-label="Dark mode" aria-checked={dark} onClick={appearance}>{dark ? "Light mode" : "Dark mode"}</button></>;
+  const workspaceActions = <><button className="ob-secondary" onClick={onShop}>Open marketplace</button>{servedByHomeNode() && <button className="ob-text-link" onClick={() => { signOut(); location.reload(); }}>Sign out</button>}<label className="ob-theme-picker ob-moderator-theme"><span className="ob-sr-only">Appearance</span><select aria-label="Appearance" value={themePreference} onChange={e => setThemePreference(e.target.value as ThemePreference)}><option value="auto">Automatic</option><option value="light">Light</option><option value="dark">Dark</option></select></label></>;
   return <main className="ob-desk ob-moderator-workspace" id="ob-content">
     <div className="ob-moderator-inner">
       <header className="ob-moderator-topbar">

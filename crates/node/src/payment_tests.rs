@@ -493,7 +493,7 @@ fn each_network_has_its_own_data_dir_and_never_shows_the_other() {
         list.extend(extra.iter().map(|text| text.to_string()));
         ServeOptions::parse(&list).unwrap()
     };
-    let test_dir = args(&[]).data_dir();
+    let test_dir = args(&["--network", "testnet4"]).data_dir();
     let main_dir = args(&["--network", "mainnet"]).data_dir();
     assert_eq!(test_dir, root.0.join("testnet4"));
     assert_eq!(main_dir, root.0.join("mainnet"));

@@ -248,6 +248,9 @@ impl Node {
     /// classified contact reply for a thread this node opened.
     pub(crate) fn receive_reply(&self, bytes: &[u8]) -> Result<(), MailError> {
         let (drop, sealed) = ReplyDelivery::from_frame(bytes).map_err(|_| refused("that is not a reply frame"))?;
+        if self.receive_dm_reply(&drop.0, &sealed)? {
+            return Ok(());
+        }
         if self.receive_contact_reply(&drop.0, &sealed)? {
             return Ok(());
         }

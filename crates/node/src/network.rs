@@ -1,9 +1,9 @@
 //! Which Bitcoin network this node runs on, and the checks that keep them apart.
 //!
-//! Testnet4 is the default. Mainnet is only ever chosen by the exact flag
-//! `--network mainnet`; nothing else selects it. Each network has its own
-//! data directory, so keys, wallets, address book, orders, and mailbox never
-//! share a file.
+//! Mainnet is the default. Testnet4 is chosen by the exact flag
+//! `--network testnet4` or by `OB_NETWORK=testnet4`. The flag wins over the
+//! env var. Each network has its own data directory, so keys, wallets,
+//! address book, orders, and mailbox never share a file.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -29,6 +29,27 @@ impl NetworkMode {
             other => Err(format!(
                 "--network must be testnet4 or mainnet, not {other:?}"
             )),
+        }
+    }
+
+    /// `OB_NETWORK` when it is set. `None` means the variable is absent.
+    pub fn from_env() -> Option<Result<Self, String>> {
+        match std::env::var("OB_NETWORK") {
+            Ok(value) => Some(
+                Self::from_flag(&value)
+                    .map_err(|_| format!("OB_NETWORK must be testnet4 or mainnet, not {value:?}")),
+            ),
+            Err(std::env::VarError::NotPresent) => None,
+            Err(_) => Some(Err("OB_NETWORK is not valid unicode".to_string())),
+        }
+    }
+
+    /// `OB_NETWORK` when set and valid, otherwise mainnet. Invalid values
+    /// fall back to mainnet so a typo cannot silently select testnet.
+    pub fn from_env_or_default() -> Self {
+        match Self::from_env() {
+            Some(Ok(mode)) => mode,
+            Some(Err(_)) | None => NetworkMode::Mainnet,
         }
     }
 
@@ -68,7 +89,7 @@ impl NetworkMode {
                 "https://mempool.space/testnet4/api",
                 "https://blockstream.info/testnet4/api",
             ],
-            NetworkMode::Mainnet => &["https://mempool.space/api"],
+            NetworkMode::Mainnet => &["https://mempool.space/api", "https://blockstream.info/api"],
         }
     }
 
@@ -135,6 +156,14 @@ pub fn resolve_vault_mode(
             Ok(Some(VaultMode::File))
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+pub(crate) fn tests_env_lock() -> std::sync::MutexGuard<'static, ()> {
+    ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner())
 }
 
 /// Everything `serve` needs to know before it opens the data directory.
@@ -210,7 +239,7 @@ pub struct ServeOptions {
 impl ServeOptions {
     /// Parse the arguments after `serve`.
     ///
-    /// With no `--network`, the node runs on testnet4. Mainnet is never a fallback.
+    /// `--network` wins over `OB_NETWORK`. With neither, the node runs on mainnet.
     pub fn parse(args: &[String]) -> Result<Self, String> {
         let mut port = 8787u16;
         let mut network = None;
@@ -239,6 +268,7 @@ impl ServeOptions {
         let mut xmr_daemons: Vec<String> = Vec::new();
         let mut zec_indexers: Vec<String> = Vec::new();
         let mut lightning = crate::LnFlags::default();
+        let mut no_mainnet_rail_defaults = false;
         let mut follows: Vec<String> = Vec::new();
         let mut local_shop = None;
         let mut onion = false;
@@ -338,6 +368,7 @@ impl ServeOptions {
                 }
                 "--no-introductions" => introductions = false,
                 "--discovery-replica" => discovery_replica = true,
+                "--no-mainnet-rail-defaults" => no_mainnet_rail_defaults = true,
                 "--bootstrap-replica" => {
                     let onion = value("--bootstrap-replica")?;
                     tormail::OnionAddress::parse(&onion).map_err(|err| err.to_string())?;
@@ -402,7 +433,13 @@ impl ServeOptions {
                 other => return Err(format!("unknown option {other}")),
             }
         }
-        let network = network.unwrap_or(NetworkMode::Testnet4);
+        let network = match network {
+            Some(chosen) => chosen,
+            None => match NetworkMode::from_env() {
+                Some(parsed) => parsed?,
+                None => NetworkMode::Mainnet,
+            },
+        };
         if fixed_rates.is_some() && network != NetworkMode::Testnet4 {
             return Err(
                 "--fixed-rates is for testnet4 only. Mainnet prices come from the rate servers"
@@ -421,20 +458,50 @@ impl ServeOptions {
         if tor && proxy.is_some() {
             return Err("--tor runs its own proxy; drop --proxy or --tor".to_string());
         }
-        let xmr_daemons = expand_default_xmr_daemons(xmr_daemons, network)?;
+        let mut xmr_daemons = expand_default_xmr_daemons(xmr_daemons, network)?;
+        let mut zec_indexers = expand_default_zec_indexers(zec_indexers, network)?;
         // The real built-in proxy address is known only once it listens.
         let reach = if tor {
             Some(BUILT_IN_TOR_STAND_IN.to_string())
         } else {
             proxy.clone()
         };
-        if !xmr_daemons.is_empty() {
+        // Coin settings can turn a rail off even when the desktop still passes
+        // its flags. Skip that rail's reach checks so a Monero-only node starts
+        // without Tor just to refuse Lightning, Zcash, or a public daemon.
+        let coins = crate::coins::load(&network.data_dir(&data_root));
+        // A mainnet node that already has Tor can use the public rails without
+        // naming a server. Without Tor those servers stay off, so they never
+        // see this machine. An explicit `--xmr-daemon` or `--zec-indexer` wins.
+        // Coin settings still skip a rail the user turned off.
+        // `--no-mainnet-rail-defaults` skips that fill so a gateway can leave
+        // the coins on for guest checkout without running its own wallets.
+        if network == NetworkMode::Mainnet && reach.is_some() && !no_mainnet_rail_defaults {
+            if coins.monero && xmr_daemons.is_empty() {
+                xmr_daemons = DEFAULT_MAINNET_XMR_DAEMONS
+                    .iter()
+                    .map(|url| url.to_string())
+                    .collect();
+            }
+            if coins.zcash && zec_indexers.is_empty() {
+                zec_indexers = DEFAULT_MAINNET_ZEC_INDEXERS
+                    .iter()
+                    .map(|url| url.to_string())
+                    .collect();
+            }
+            if coins.bitcoin && coins.lightning && !lightning.is_on() {
+                lightning.enable();
+            }
+        }
+        if coins.monero && !xmr_daemons.is_empty() {
             openbazaar_xmr::DaemonConfig::new(network.monero(), &xmr_daemons, reach.clone())?;
         }
-        if !zec_indexers.is_empty() {
+        if coins.zcash && !zec_indexers.is_empty() {
             openbazaar_zec::IndexerConfig::new(network.zcash(), &zec_indexers, reach.clone())?;
         }
-        lightning.plan(network, reach.as_deref())?;
+        if coins.bitcoin && coins.lightning {
+            lightning.plan(network, reach.as_deref())?;
+        }
         Ok(Self {
             port,
             network,
@@ -575,7 +642,23 @@ pub const DEFAULT_STAGENET_XMR_DAEMONS: [&str; 4] = [
 /// Checks flags that need a proxy while `--tor` has not started one yet.
 const BUILT_IN_TOR_STAND_IN: &str = "socks5h://127.0.0.1:9";
 
-/// Replace `default` with [`DEFAULT_STAGENET_XMR_DAEMONS`]. Mainnet has no default.
+/// Public mainnet monerod nodes used by the Railway mainnet stores. The two
+/// onion services are tried first. `node.monerodevs.org` is the clearnet
+/// fallback, still reached only through `--proxy` or `--tor`.
+pub const DEFAULT_MAINNET_XMR_DAEMONS: [&str; 3] = [
+    "http://moneroceo23uhkg37wq5ovavmbzpri5ozjwimnnnxwqrnuwzzpbajeid.onion:18089",
+    "http://burgscyxpyy54a3hyl7bcn3qq4zcvkzabx6744vglve535l6kqjvtmid.onion:18089",
+    "http://node.monerodevs.org:18089",
+];
+
+/// Public mainnet Zcash indexers used by the Railway mainnet stores. Both are
+/// dialed only through `--proxy` or `--tor`. The client tries them in order.
+pub const DEFAULT_MAINNET_ZEC_INDEXERS: [&str; 2] = [
+    "https://zec.rocks:443",
+    "https://zec-node.cakewallet.com:443",
+];
+
+/// Replace `default` with the public daemon list for this network.
 fn expand_default_xmr_daemons(
     urls: Vec<String>,
     network: NetworkMode,
@@ -583,16 +666,40 @@ fn expand_default_xmr_daemons(
     if !urls.iter().any(|url| url == "default") {
         return Ok(urls);
     }
-    if network != NetworkMode::Testnet4 {
+    let defaults: &[&str] = match network {
+        NetworkMode::Testnet4 => &DEFAULT_STAGENET_XMR_DAEMONS,
+        NetworkMode::Mainnet => &DEFAULT_MAINNET_XMR_DAEMONS,
+    };
+    let mut expanded = Vec::new();
+    for url in urls {
+        if url == "default" {
+            expanded.extend(defaults.iter().map(|url| url.to_string()));
+        } else {
+            expanded.push(url);
+        }
+    }
+    Ok(expanded)
+}
+
+/// Replace `default` with [`DEFAULT_MAINNET_ZEC_INDEXERS`]. Testnet4 names its
+/// own indexer on the command line; `default` there is refused.
+fn expand_default_zec_indexers(
+    urls: Vec<String>,
+    network: NetworkMode,
+) -> Result<Vec<String>, String> {
+    if !urls.iter().any(|url| url == "default") {
+        return Ok(urls);
+    }
+    if network != NetworkMode::Mainnet {
         return Err(
-            "--xmr-daemon default is for testnet4 only. On mainnet, name the daemon".to_string(),
+            "--zec-indexer default is for mainnet. On testnet4, name the indexer".to_string(),
         );
     }
     let mut expanded = Vec::new();
     for url in urls {
         if url == "default" {
             expanded.extend(
-                DEFAULT_STAGENET_XMR_DAEMONS
+                DEFAULT_MAINNET_ZEC_INDEXERS
                     .iter()
                     .map(|url| url.to_string()),
             );
@@ -726,30 +833,53 @@ mod tests {
         list.iter().map(|text| text.to_string()).collect()
     }
 
+    fn testnet4(extra: &[&str]) -> Vec<String> {
+        let mut list = vec!["--network".to_string(), "testnet4".to_string()];
+        list.extend(extra.iter().map(|text| text.to_string()));
+        list
+    }
+
+    /// Parse without `--network`, ignoring a leftover `OB_NETWORK` from another test.
+    fn parse_default(list: &[String]) -> Result<ServeOptions, String> {
+        if list.iter().any(|arg| arg == "--network") {
+            return ServeOptions::parse(list);
+        }
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let previous = std::env::var("OB_NETWORK").ok();
+        std::env::remove_var("OB_NETWORK");
+        let result = ServeOptions::parse(list);
+        match previous {
+            Some(value) => std::env::set_var("OB_NETWORK", value),
+            None => std::env::remove_var("OB_NETWORK"),
+        }
+        result
+    }
+
     #[test]
-    fn testnet4_is_the_default_and_mainnet_needs_the_exact_flag() {
-        let options = ServeOptions::parse(&[]).unwrap();
-        assert_eq!(options.network, NetworkMode::Testnet4);
+    fn mainnet_is_the_default_and_testnet4_needs_the_exact_flag() {
+        let options = parse_default(&[]).unwrap();
+        assert_eq!(options.network, NetworkMode::Mainnet);
         assert_eq!(options.port, 8787);
-        assert_eq!(options.confirmations, 1);
-        assert_eq!(options.data_dir(), PathBuf::from("data/testnet4"));
+        assert_eq!(options.confirmations, 3);
+        assert_eq!(options.data_dir(), PathBuf::from("data/mainnet"));
         assert!(options.esplora_urls.is_empty());
+        assert!(
+            !options.uses_public_server(),
+            "mainnet uses compact filters and no public server by default"
+        );
+
+        let test = ServeOptions::parse(&testnet4(&["9100"])).unwrap();
+        assert_eq!(test.network, NetworkMode::Testnet4);
+        assert_eq!(test.port, 9100);
+        assert_eq!(test.confirmations, 1);
+        assert_eq!(test.data_dir(), PathBuf::from("data/testnet4"));
         assert_eq!(
-            options.chain_plan().esplora_servers(),
+            test.chain_plan().esplora_servers(),
             [
                 "https://mempool.space/testnet4/api",
                 "https://blockstream.info/testnet4/api"
             ],
             "testnet4 falls back to public Esplora only while no filter peer answers"
-        );
-
-        let main = ServeOptions::parse(&args(&["9100", "--network", "mainnet"])).unwrap();
-        assert_eq!(main.network, NetworkMode::Mainnet);
-        assert_eq!(main.port, 9100);
-        assert_eq!(main.data_dir(), PathBuf::from("data/mainnet"));
-        assert!(
-            !main.uses_public_server(),
-            "mainnet uses compact filters and no public server by default"
         );
 
         for bad in [
@@ -765,6 +895,42 @@ mod tests {
     }
 
     #[test]
+    fn ob_network_selects_testnet4_and_the_flag_wins() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let previous = std::env::var("OB_NETWORK").ok();
+        std::env::set_var("OB_NETWORK", "testnet4");
+        let from_env = ServeOptions::parse(&[]).unwrap();
+        assert_eq!(from_env.network, NetworkMode::Testnet4);
+        assert_eq!(from_env.data_dir(), PathBuf::from("data/testnet4"));
+        let flagged = ServeOptions::parse(&args(&["--network", "mainnet"])).unwrap();
+        assert_eq!(flagged.network, NetworkMode::Mainnet);
+        std::env::set_var("OB_NETWORK", "mainnet");
+        let env_main = ServeOptions::parse(&[]).unwrap();
+        assert_eq!(env_main.network, NetworkMode::Mainnet);
+        let flagged_test = ServeOptions::parse(&args(&["--network", "testnet4"])).unwrap();
+        assert_eq!(flagged_test.network, NetworkMode::Testnet4);
+        std::env::set_var("OB_NETWORK", "bitcoin");
+        assert!(ServeOptions::parse(&[]).is_err());
+        match previous {
+            Some(value) => std::env::set_var("OB_NETWORK", value),
+            None => std::env::remove_var("OB_NETWORK"),
+        }
+    }
+
+    #[test]
+    fn mainnet_and_testnet4_data_dirs_differ() {
+        let main = parse_default(&[]).unwrap();
+        let test = ServeOptions::parse(&testnet4(&[])).unwrap();
+        assert_eq!(main.data_dir(), PathBuf::from("data/mainnet"));
+        assert_eq!(test.data_dir(), PathBuf::from("data/testnet4"));
+        assert_ne!(main.data_dir(), test.data_dir());
+        assert_eq!(
+            NetworkMode::Mainnet.default_esplora(),
+            ["https://mempool.space/api", "https://blockstream.info/api"]
+        );
+    }
+
+    #[test]
     fn onion_listen_keeps_the_shop_on_loopback() {
         let options = ServeOptions::parse(&args(&["9000", "--onion"])).unwrap();
         assert!(options.onion);
@@ -772,7 +938,7 @@ mod tests {
             options.escrow_config().mailbox_url.as_deref(),
             Some("http://127.0.0.1:9000")
         );
-        assert!(!ServeOptions::parse(&[]).unwrap().onion);
+        assert!(!parse_default(&[]).unwrap().onion);
         let moderator = |flags: &[&str]| {
             ServeOptions::parse(&args(flags))
                 .unwrap()
@@ -784,16 +950,22 @@ mod tests {
             crate::test_network::TEST_NETWORK_MODERATOR_ONION
         );
         assert_eq!(
-            moderator(&[]),
+            moderator(&["--network", "testnet4"]),
             Some(railway),
             "testnet4 disputes go to the test network's moderator"
         );
         assert_eq!(
-            moderator(&["--moderator", "http://127.0.0.1:9100"]).as_deref(),
+            moderator(&[
+                "--network",
+                "testnet4",
+                "--moderator",
+                "http://127.0.0.1:9100"
+            ])
+            .as_deref(),
             Some("http://127.0.0.1:9100")
         );
         assert_eq!(
-            moderator(&["--moderate"]),
+            moderator(&["--network", "testnet4", "--moderate"]),
             None,
             "the moderator does not write to itself"
         );
@@ -811,7 +983,7 @@ mod tests {
 
     #[test]
     fn local_surface_flags_parse() {
-        let options = ServeOptions::parse(&[]).unwrap();
+        let options = parse_default(&[]).unwrap();
         assert_eq!(
             options.vault,
             VaultChoice::Keystore,
@@ -893,9 +1065,15 @@ mod tests {
 
     #[test]
     fn built_in_tor_stands_in_for_a_proxy_and_monero_has_a_testnet4_default() {
-        let options =
-            ServeOptions::parse(&args(&["--tor", "--xmr-daemon", "default", "--lightning"]))
-                .unwrap();
+        let options = ServeOptions::parse(&args(&[
+            "--network",
+            "testnet4",
+            "--tor",
+            "--xmr-daemon",
+            "default",
+            "--lightning",
+        ]))
+        .unwrap();
         assert!(options.tor);
         assert_eq!(
             options.proxy, None,
@@ -917,13 +1095,16 @@ mod tests {
             "http://node.monerodevs.org:38089"
         );
         assert!(
-            ServeOptions::parse(&args(&["--xmr-daemon", "default"])).is_err(),
+            ServeOptions::parse(&args(&["--network", "testnet4", "--xmr-daemon", "default"]))
+                .is_err(),
             "an onion daemon needs a proxy or --tor"
         );
         assert!(
             ServeOptions::parse(&args(&["--tor", "--proxy", "socks5h://127.0.0.1:9050"])).is_err()
         );
         let mixed = ServeOptions::parse(&args(&[
+            "--network",
+            "testnet4",
             "--tor",
             "--xmr-daemon",
             "http://127.0.0.1:38081,default",
@@ -937,14 +1118,75 @@ mod tests {
             "--tor",
             "--xmr-daemon",
             "default",
-        ]));
-        assert!(mainnet.unwrap_err().contains("testnet4 only"));
-        assert!(!ServeOptions::parse(&[]).unwrap().tor);
+        ]))
+        .unwrap();
+        assert_eq!(
+            mainnet.xmr_daemons,
+            DEFAULT_MAINNET_XMR_DAEMONS.map(String::from).to_vec()
+        );
+        assert!(
+            ServeOptions::parse(&args(&["--network", "mainnet", "--xmr-daemon", "default"]))
+                .is_err(),
+            "a mainnet onion daemon needs a proxy or --tor"
+        );
+        let auto = ServeOptions::parse(&args(&["--network", "mainnet", "--tor"])).unwrap();
+        assert_eq!(
+            auto.xmr_daemons,
+            DEFAULT_MAINNET_XMR_DAEMONS.map(String::from).to_vec()
+        );
+        assert_eq!(
+            auto.zec_indexers,
+            DEFAULT_MAINNET_ZEC_INDEXERS.map(String::from).to_vec()
+        );
+        assert!(auto.lightning.is_on());
+        let gateway = ServeOptions::parse(&args(&[
+            "--network",
+            "mainnet",
+            "--proxy",
+            "socks5h://127.0.0.1:9050",
+            "--no-mainnet-rail-defaults",
+        ]))
+        .unwrap();
+        assert!(gateway.xmr_daemons.is_empty());
+        assert!(gateway.zec_indexers.is_empty());
+        assert!(!gateway.lightning.is_on());
+        let gateway_explicit = ServeOptions::parse(&args(&[
+            "--network",
+            "mainnet",
+            "--proxy",
+            "socks5h://127.0.0.1:9050",
+            "--no-mainnet-rail-defaults",
+            "--xmr-daemon",
+            "default",
+            "--zec-indexer",
+            "default",
+            "--lightning",
+        ]))
+        .unwrap();
+        assert_eq!(
+            gateway_explicit.xmr_daemons,
+            DEFAULT_MAINNET_XMR_DAEMONS.map(String::from).to_vec()
+        );
+        assert_eq!(
+            gateway_explicit.zec_indexers,
+            DEFAULT_MAINNET_ZEC_INDEXERS.map(String::from).to_vec()
+        );
+        assert!(gateway_explicit.lightning.is_on());
+        let bare = ServeOptions::parse(&args(&["--network", "mainnet"])).unwrap();
+        assert!(bare.xmr_daemons.is_empty());
+        assert!(bare.zec_indexers.is_empty());
+        assert!(!bare.lightning.is_on());
+        assert!(!parse_default(&[]).unwrap().tor);
     }
 
     #[test]
     fn fixed_rates_are_for_testnet4_and_ask_no_rate_server() {
-        let fixed = &["--fixed-rates", "BTCUSD=100000,ZECUSD=50"][..];
+        let fixed = &[
+            "--network",
+            "testnet4",
+            "--fixed-rates",
+            "BTCUSD=100000,ZECUSD=50",
+        ][..];
         let options = ServeOptions::parse(&args(fixed)).unwrap();
         assert_eq!(options.fixed_rates, Some((100_000, 50)));
         assert!(
@@ -958,9 +1200,11 @@ mod tests {
                 .fixed_rates,
             Some((100_000, 50))
         );
-        assert_eq!(ServeOptions::parse(&[]).unwrap().fixed_rates, None);
+        assert_eq!(parse_default(&[]).unwrap().fixed_rates, None);
         assert_eq!(options.fixed_xmr_usd, None);
         let with_xmr = ServeOptions::parse(&args(&[
+            "--network",
+            "testnet4",
             "--fixed-rates",
             "BTCUSD=100000,ZECUSD=50,XMRUSD=300",
         ]))
@@ -969,12 +1213,20 @@ mod tests {
             (with_xmr.fixed_rates, with_xmr.fixed_xmr_usd),
             (Some((100_000, 50)), Some(300))
         );
-        assert!(
-            ServeOptions::parse(&args(&["--fixed-rates", "BTCUSD=1,ZECUSD=1,XMRUSD=0"])).is_err()
-        );
-        assert!(
-            ServeOptions::parse(&args(&["--fixed-rates", "BTCUSD=1,ZECUSD=1,ETHUSD=2"])).is_err()
-        );
+        assert!(ServeOptions::parse(&args(&[
+            "--network",
+            "testnet4",
+            "--fixed-rates",
+            "BTCUSD=1,ZECUSD=1,XMRUSD=0"
+        ]))
+        .is_err());
+        assert!(ServeOptions::parse(&args(&[
+            "--network",
+            "testnet4",
+            "--fixed-rates",
+            "BTCUSD=1,ZECUSD=1,ETHUSD=2"
+        ]))
+        .is_err());
 
         let err =
             ServeOptions::parse(&args(&[fixed, &["--network", "mainnet"]].concat())).unwrap_err();
@@ -986,13 +1238,14 @@ mod tests {
             "BTCUSD=100000,ZECUSD=49.5",
             "BTCUSD=100000,ZECUSD=50,EURUSD=1",
         ] {
-            let err = ServeOptions::parse(&args(&["--fixed-rates", bad])).unwrap_err();
+            let err = ServeOptions::parse(&args(&["--network", "testnet4", "--fixed-rates", bad]))
+                .unwrap_err();
             assert!(
                 err.contains("--fixed-rates must be BTCUSD=N,ZECUSD=N"),
                 "{bad}: {err}"
             );
         }
-        assert!(ServeOptions::parse(&args(&["--fixed-rates"])).is_err());
+        assert!(ServeOptions::parse(&args(&["--network", "testnet4", "--fixed-rates"])).is_err());
     }
 
     #[test]
@@ -1066,13 +1319,16 @@ mod tests {
             ServeOptions::parse(&args(&["--network", "mainnet", "--public-fallback"])).unwrap();
         assert_eq!(
             opted.chain_plan().esplora_servers(),
-            ["https://mempool.space/api"]
+            ["https://mempool.space/api", "https://blockstream.info/api"]
         );
         assert!(opted.uses_public_server());
-        let quiet = ServeOptions::parse(&args(&["--no-public-fallback"])).unwrap();
+        let quiet =
+            ServeOptions::parse(&args(&["--network", "testnet4", "--no-public-fallback"])).unwrap();
         assert!(quiet.chain_plan().esplora_servers().is_empty() && !quiet.uses_public_server());
 
         let own = ServeOptions::parse(&args(&[
+            "--network",
+            "testnet4",
             "--peer",
             "192.168.1.5:48333,node.local",
             "--peer",
@@ -1100,11 +1356,24 @@ mod tests {
         assert_eq!(main_peer.peers, [("10.0.0.2".to_string(), 8333)]);
 
         for bad in [
-            &["--peer", "10.0.0.2", "--esplora", "http://127.0.0.1:3002"][..],
-            &["--peer", "10.0.0.2", "--public-fallback"],
-            &["--peer", "10.0.0.2:0"],
-            &["--peer", "a:b:c"],
-            &["--peer", "user@host:1"],
+            &[
+                "--network",
+                "testnet4",
+                "--peer",
+                "10.0.0.2",
+                "--esplora",
+                "http://127.0.0.1:3002",
+            ][..],
+            &[
+                "--network",
+                "testnet4",
+                "--peer",
+                "10.0.0.2",
+                "--public-fallback",
+            ],
+            &["--network", "testnet4", "--peer", "10.0.0.2:0"],
+            &["--network", "testnet4", "--peer", "a:b:c"],
+            &["--network", "testnet4", "--peer", "user@host:1"],
         ] {
             assert!(ServeOptions::parse(&args(bad)).is_err(), "{bad:?}");
         }
@@ -1113,7 +1382,7 @@ mod tests {
     #[test]
     fn a_proxied_mempool_base_is_its_onion() {
         let onion = format!("http://{MEMPOOL_ONION_HOST}");
-        let clear = ServeOptions::parse(&[]).unwrap();
+        let clear = ServeOptions::parse(&testnet4(&[])).unwrap();
         assert_eq!(
             clear.chain_plan().esplora_servers(),
             [
@@ -1123,7 +1392,13 @@ mod tests {
             "no proxy keeps the clearnet mempool host"
         );
 
-        let tor = ServeOptions::parse(&args(&["--proxy", "socks5h://127.0.0.1:9050"])).unwrap();
+        let tor = ServeOptions::parse(&args(&[
+            "--network",
+            "testnet4",
+            "--proxy",
+            "socks5h://127.0.0.1:9050",
+        ]))
+        .unwrap();
         assert_eq!(
             tor.chain_plan().esplora_servers(),
             [
@@ -1143,7 +1418,7 @@ mod tests {
             ServeOptions::parse(&args(&["--network", "mainnet", "--public-fallback"])).unwrap();
         assert_eq!(
             main.chain_plan().esplora_servers(),
-            ["https://mempool.space/api"]
+            ["https://mempool.space/api", "https://blockstream.info/api"]
         );
         let main_tor = ServeOptions::parse(&args(&[
             "--network",
@@ -1155,7 +1430,10 @@ mod tests {
         .unwrap();
         assert_eq!(
             main_tor.chain_plan().esplora_servers(),
-            [format!("{onion}/api")]
+            [
+                format!("{onion}/api"),
+                "https://blockstream.info/api".to_string()
+            ]
         );
         assert!(main_tor.uses_public_server());
 
@@ -1188,10 +1466,16 @@ mod tests {
         assert_eq!(NetworkMode::Testnet4.monero(), XmrNetwork::Stagenet);
         assert_eq!(NetworkMode::Mainnet.monero(), XmrNetwork::Mainnet);
         assert!(
-            ServeOptions::parse(&[]).unwrap().xmr_config().is_none(),
+            parse_default(&[]).unwrap().xmr_config().is_none(),
             "no default Monero node"
         );
-        let own = ServeOptions::parse(&args(&["--xmr-daemon", "http://127.0.0.1"])).unwrap();
+        let own = ServeOptions::parse(&args(&[
+            "--network",
+            "testnet4",
+            "--xmr-daemon",
+            "http://127.0.0.1",
+        ]))
+        .unwrap();
         let config = own.xmr_config().unwrap();
         assert_eq!(
             (config.network, config.nodes[0].url.as_str()),
@@ -1206,7 +1490,12 @@ mod tests {
         assert!(ServeOptions::parse(&args(&main))
             .unwrap_err()
             .contains("Tor"));
-        let stagenet = ["--xmr-daemon", "http://node.example.org:38081"];
+        let stagenet = [
+            "--network",
+            "testnet4",
+            "--xmr-daemon",
+            "http://node.example.org:38081",
+        ];
         assert!(ServeOptions::parse(&args(&stagenet))
             .unwrap_err()
             .contains("Tor"));
@@ -1223,10 +1512,12 @@ mod tests {
         assert_eq!(NetworkMode::Testnet4.zcash(), ZecNetwork::Testnet);
         assert_eq!(NetworkMode::Mainnet.zcash(), ZecNetwork::Mainnet);
         assert!(
-            ServeOptions::parse(&[]).unwrap().zec_config().is_none(),
+            parse_default(&[]).unwrap().zec_config().is_none(),
             "no default Zcash indexer"
         );
         let own = ServeOptions::parse(&args(&[
+            "--network",
+            "testnet4",
             "--zec-indexer",
             "http://127.0.0.1:8137,https://192.168.1.9",
         ]))
@@ -1301,5 +1592,21 @@ mod tests {
             Some(PathBuf::from("/data/seed-document.key"))
         );
         assert!(ServeOptions::parse(&args(&["--admission-key"])).is_err());
+    }
+
+    #[test]
+    fn from_env_or_default_is_mainnet_unless_ob_network_is_testnet4() {
+        let _lock = tests_env_lock();
+        let previous = std::env::var("OB_NETWORK").ok();
+        std::env::remove_var("OB_NETWORK");
+        assert_eq!(NetworkMode::from_env_or_default(), NetworkMode::Mainnet);
+        std::env::set_var("OB_NETWORK", "testnet4");
+        assert_eq!(NetworkMode::from_env_or_default(), NetworkMode::Testnet4);
+        std::env::set_var("OB_NETWORK", "bitcoin");
+        assert_eq!(NetworkMode::from_env_or_default(), NetworkMode::Mainnet);
+        match previous {
+            Some(value) => std::env::set_var("OB_NETWORK", value),
+            None => std::env::remove_var("OB_NETWORK"),
+        }
     }
 }

@@ -19,6 +19,7 @@ jobs:
           node-version: 22
       - run: node scripts/version.mjs check
       - run: node --test scripts/version.test.mjs
+      - run: node --test scripts/tauri-acl.test.mjs
 
   umbrel:
     name: umbrel package

@@ -555,6 +555,13 @@ fn the_setup_page_shows_a_code_on_first_run_only() {
     let decide = format!("POST /setup/decide HTTP/1.1\r\nHost: openbazaar.local:8790\r\nOrigin: http://evil.example\r\nContent-Length: {}\r\n\r\n{form}", form.len());
     assert!(lan::respond(&node, decide.as_bytes(), MAIN_PORT).starts_with(b"HTTP/1.1 403"));
     assert!(node.remote.devices().list().is_empty());
+    // Origin: null is the browser form post under no-referrer. Without
+    // Sec-Fetch-Site: same-origin it is treated as cross-site.
+    let decide = format!("POST /setup/decide HTTP/1.1\r\nHost: openbazaar.local:8790\r\nOrigin: null\r\nContent-Length: {}\r\n\r\n{form}", form.len());
+    assert!(lan::respond(&node, decide.as_bytes(), MAIN_PORT).starts_with(b"HTTP/1.1 403"));
+    let decide = format!("POST /setup/decide HTTP/1.1\r\nHost: openbazaar.local:8790\r\nOrigin: null\r\nSec-Fetch-Site: cross-site\r\nContent-Length: {}\r\n\r\n{form}", form.len());
+    assert!(lan::respond(&node, decide.as_bytes(), MAIN_PORT).starts_with(b"HTTP/1.1 403"));
+    assert!(node.remote.devices().list().is_empty());
     // Missing CSRF nonce is refused.
     let no_csrf_form = format!("id={}&approve=1", asked["requestId"].as_str().unwrap());
     let no_csrf = format!("POST /setup/decide HTTP/1.1\r\nHost: openbazaar.local:8790\r\nContent-Length: {}\r\n\r\n{no_csrf_form}", no_csrf_form.len());
@@ -563,6 +570,89 @@ fn the_setup_page_shows_a_code_on_first_run_only() {
         "missing CSRF nonce should be rejected"
     );
     assert!(node.remote.devices().list().is_empty());
+    // Same-origin browser Approve: Origin null plus Sec-Fetch-Site.
+    let decide = format!("POST /setup/decide HTTP/1.1\r\nHost: openbazaar.local:8790\r\nOrigin: null\r\nSec-Fetch-Site: same-origin\r\nContent-Length: {}\r\n\r\n{form}", form.len());
+    let posted = String::from_utf8(lan::respond(&node, decide.as_bytes(), MAIN_PORT)).unwrap();
+    assert!(posted.starts_with("HTTP/1.1 303"), "{posted}");
+    assert!(posted.contains("Phone was approved"), "{posted}");
+    assert!(posted.contains("Location: /"), "{posted}");
+    assert_eq!(node.remote.devices().list().len(), 1);
+    let closed = lan_get(&node);
+    assert!(closed.starts_with("HTTP/1.1 200"), "{closed}");
+    assert!(closed.contains("Phone was approved"), "{closed}");
+    assert!(closed.contains("Your home node is running"), "{closed}");
+    assert_eq!(csp_headers(&closed).len(), 1, "{closed}");
+    assert!(
+        !closed.contains("action=/setup/decide") && !closed.contains("class=words"),
+        "a paired node does not offer another code or an approve form"
+    );
+    let again = String::from_utf8(lan::respond(
+        &node,
+        b"GET /setup/decide HTTP/1.1\r\nHost: openbazaar.local:8790\r\n\r\n",
+        MAIN_PORT,
+    ))
+    .unwrap();
+    assert!(again.starts_with("HTTP/1.1 303"), "{again}");
+    assert!(again.contains("Phone was approved"), "{again}");
+}
+
+#[test]
+fn setup_decide_accepts_https_origin() {
+    let (_dir, node) = home();
+    let page = lan_get(&node);
+    let code_words = page
+        .split("<p class=words>")
+        .nth(1)
+        .unwrap()
+        .split("</p>")
+        .next()
+        .unwrap();
+    let secret = parse_words(code_words).unwrap();
+    let (_, asked) = Ask::phone("Phone").send(&node, &secret);
+    let shown = lan_get(&node);
+    let csrf = shown
+        .split("name=csrf value=")
+        .nth(1)
+        .unwrap()
+        .split('>')
+        .next()
+        .unwrap();
+    let form = format!(
+        "id={}&approve=1&csrf={csrf}",
+        asked["requestId"].as_str().unwrap()
+    );
+    let decide = format!("POST /setup/decide HTTP/1.1\r\nHost: openbazaar.local:8790\r\nOrigin: https://openbazaar.local:8790\r\nContent-Length: {}\r\n\r\n{form}", form.len());
+    let posted = String::from_utf8(lan::respond(&node, decide.as_bytes(), MAIN_PORT)).unwrap();
+    assert!(posted.starts_with("HTTP/1.1 303"), "{posted}");
+    assert!(posted.contains("Phone was approved"), "{posted}");
+    assert_eq!(node.remote.devices().list().len(), 1);
+}
+
+#[test]
+fn setup_decide_still_accepts_a_request_with_no_origin() {
+    let (_dir, node) = home();
+    let page = lan_get(&node);
+    let code_words = page
+        .split("<p class=words>")
+        .nth(1)
+        .unwrap()
+        .split("</p>")
+        .next()
+        .unwrap();
+    let secret = parse_words(code_words).unwrap();
+    let (_, asked) = Ask::phone("Phone").send(&node, &secret);
+    let shown = lan_get(&node);
+    let csrf = shown
+        .split("name=csrf value=")
+        .nth(1)
+        .unwrap()
+        .split('>')
+        .next()
+        .unwrap();
+    let form = format!(
+        "id={}&approve=1&csrf={csrf}",
+        asked["requestId"].as_str().unwrap()
+    );
     // Valid CSRF nonce and no evil origin succeeds.
     let decide = format!("POST /setup/decide HTTP/1.1\r\nHost: openbazaar.local:8790\r\nContent-Length: {}\r\n\r\n{form}", form.len());
     let posted = String::from_utf8(lan::respond(&node, decide.as_bytes(), MAIN_PORT)).unwrap();

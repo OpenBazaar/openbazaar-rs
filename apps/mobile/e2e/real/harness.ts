@@ -171,7 +171,7 @@ export async function protectWallet(page: Page, passphrase = PASSPHRASE) {
   return words
 }
 
-type Spawn = (name: string, options?: { role?: 'buyer' | 'seller' | null; args?: string[]; bare?: boolean; chainUrl?: string }) => Promise<TestNode>
+type Spawn = (name: string, options?: { role?: 'buyer' | 'seller' | null; args?: string[]; bare?: boolean; chainUrl?: string; network?: 'testnet4' | 'mainnet' }) => Promise<TestNode>
 
 /** The simulated chain every node in a test shares (e2e/chain.mjs). */
 export type Chain = {
@@ -243,7 +243,11 @@ export const test = base.extend<{ chain: Chain; spawn: Spawn; guard: Guard; sell
       const logFile = join(info.outputDir, `node-${name}.log`)
       await mkdir(info.outputDir, { recursive: true })
       const { pairToken, startNode, startUi, waitForNode } = await nodes
-      const node = await startNode({ port, uiPort, role: options.role ?? null, logFile, extraArgs: [...DETERMINISTIC_ARGS, ...(options.args ?? [])], chainUrl: options.chainUrl ?? chain.url, pollSecs: 2 })
+      const network = options.network ?? 'testnet4'
+      const extraArgs = network === 'mainnet'
+        ? ['--no-introductions', ...(options.args ?? [])]
+        : [...DETERMINISTIC_ARGS, ...(options.args ?? [])]
+      const node = await startNode({ port, uiPort, role: options.role ?? null, logFile, extraArgs, chainUrl: options.chainUrl ?? chain.url, pollSecs: 2, network })
       const server = startUi({ uiPort, nodePort: port, data: node.data })
       await waitForNode(node)
       const token = await pairToken(node.data)

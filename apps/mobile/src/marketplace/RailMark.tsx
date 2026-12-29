@@ -49,19 +49,21 @@ export function EscrowMark({ size = 20 }: { size?: number }) {
   );
 }
 
-/** The rails a listing can be paid on, each with its mark. Bitcoin is always one of them. */
-export function ListingRails({ listing }: { listing: { acceptsModerator: boolean; acceptsLightning: boolean; acceptsXmr: boolean; acceptsZec?: boolean } }) {
+/** The rails a listing can be paid on, each with its mark. */
+export function ListingRails({ listing }: { listing: { acceptsModerator: boolean; acceptsLightning: boolean; acceptsXmr: boolean; acceptsZec?: boolean; acceptsBtc?: boolean } }) {
+  const bitcoin = listing.acceptsBtc !== false;
+  const names = [bitcoin ? "bitcoin" : "", listing.acceptsLightning ? "Lightning" : "", listing.acceptsXmr ? "Monero" : "", listing.acceptsZec ? "Zcash" : ""].filter(Boolean);
   return (
     <div className="ob-payment-note">
       <div>
         <strong>Payment options</strong>
         <p className="ob-rail-row">
-          <span className="ob-rail"><RailMark rail="bitcoin" /> Bitcoin</span>
+          {bitcoin && <span className="ob-rail"><RailMark rail="bitcoin" /> Bitcoin</span>}
           {listing.acceptsLightning && <span className="ob-rail"><RailMark rail="lightning" /> Lightning</span>}
           {listing.acceptsXmr && <span className="ob-rail"><RailMark rail="monero" /> Monero</span>}
           {listing.acceptsZec && <span className="ob-rail"><RailMark rail="zcash" /> Zcash</span>}
         </p>
-        <p>{listing.acceptsModerator ? "Pay the seller directly, or choose moderated escrow at checkout." : "Pay the seller directly with bitcoin."}</p>
+        <p>{listing.acceptsModerator && bitcoin ? "Pay the seller directly. Moderated escrow is offered at checkout on Testnet4 only." : names.length ? `Pay the seller directly with ${names.join(", ")}.` : "This store does not take a coin this node uses."}</p>
       </div>
     </div>
   );

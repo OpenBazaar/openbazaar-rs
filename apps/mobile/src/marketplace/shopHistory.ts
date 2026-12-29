@@ -8,7 +8,7 @@ import type { CartLine } from "../cart";
 
 export type ShopPage =
   | { name: "browse" }
-  | { name: "store"; storeId: string }
+  | { name: "store"; storeId: string; listingRef?: string }
   | { name: "detail"; listing: ListingHeader; fromStore?: string }
   | { name: "checkout"; lines: CartLine[]; returnTo?: ListingHeader; fromStore?: string }
   | { name: "receipt"; receipt: CheckoutReceipt }
@@ -35,7 +35,10 @@ export type HistoryLike = {
 
 export function locationToHash(loc: ShopLocation): string {
   const { page, section, category } = loc;
-  if (page.name === "store") return `#/store/${encodeURIComponent(page.storeId)}`;
+  if (page.name === "store") {
+    if (page.listingRef) return `#/store/${encodeURIComponent(page.storeId)}/listing/${encodeURIComponent(page.listingRef)}`;
+    return `#/store/${encodeURIComponent(page.storeId)}`;
+  }
   if (page.name === "detail") return `#/product/${encodeURIComponent(page.listing.hash)}`;
   if (page.name === "checkout") return "#/checkout";
   if (page.name === "receipt") return `#/receipt/${encodeURIComponent(page.receipt.checkoutId)}`;
@@ -58,6 +61,9 @@ export function hashToInitial(hash: string, fallback: ShopLocation): ShopLocatio
     return { section: "discover", category: parts[1], page: { name: "browse" } };
   }
   if (parts[0] === "store" && parts[1]) {
+    if (parts[2] === "listing" && parts[3]) {
+      return { section: "discover", category: null, page: { name: "store", storeId: parts[1], listingRef: parts[3] } };
+    }
     return { section: "discover", category: null, page: { name: "store", storeId: parts[1] } };
   }
   if (parts[0] === "orders" && parts[1]) {
@@ -106,7 +112,7 @@ function knownPage(page: ShopPage | undefined): page is ShopPage {
 function samePage(a: ShopPage, b: ShopPage): boolean {
   if (a.name !== b.name) return false;
   if (a.name === "browse" && b.name === "browse") return true;
-  if (a.name === "store" && b.name === "store") return a.storeId === b.storeId;
+  if (a.name === "store" && b.name === "store") return a.storeId === b.storeId && (a.listingRef ?? "") === (b.listingRef ?? "");
   if (a.name === "detail" && b.name === "detail") return a.listing.hash === b.listing.hash && (a.fromStore ?? "") === (b.fromStore ?? "");
   if (a.name === "checkout" && b.name === "checkout") {
     return (a.fromStore ?? "") === (b.fromStore ?? "")

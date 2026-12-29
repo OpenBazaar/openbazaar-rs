@@ -32,7 +32,13 @@ pub fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             name: Some(app.package_info().name.clone()),
             short_version: Some(VERSION.into()),
             version: Some(format!("{COMMIT}{}", if DIRTY { "-dirty" } else { "" })),
-            credits: Some(format!("{KIND} build {DATE}\nBitcoin {}", crate::node::NETWORK)),
+            credits: Some({
+                let network = crate::app_data_dir(app)
+                    .ok()
+                    .map(|dir| crate::node::resolve_network(&dir))
+                    .unwrap_or(crate::node::DEFAULT_NETWORK);
+                format!("{KIND} build {DATE}\nBitcoin {network}")
+            }),
             ..Default::default()
         };
         app_menu.remove_at(0)?;

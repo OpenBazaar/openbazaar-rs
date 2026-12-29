@@ -19,6 +19,7 @@
 mod auth;
 mod batch;
 mod devices;
+pub(crate) mod external_tor;
 mod gateway;
 mod home;
 mod home_link;
@@ -37,7 +38,6 @@ mod protocol;
 mod push;
 mod services;
 mod sync;
-pub(crate) mod external_tor;
 mod tor;
 mod tor_counts;
 mod tor_health;
@@ -437,8 +437,7 @@ impl Remote {
     pub(crate) fn refresh_discovery(&self) {
         let clients = self.devices().discovery_clients();
         if let (Some(ext), Some(target)) = (self.running_ext_tor(), self.gateway.get()) {
-            self.services
-                .set_clients_external(&ext, &clients, *target);
+            self.services.set_clients_external(&ext, &clients, *target);
         } else {
             self.services.set_clients(&clients);
         }
@@ -503,7 +502,9 @@ pub(crate) fn run(node: &Node, main_port: u16, stop: &AtomicBool) {
                     Some(onion) => eprintln!(
                         "ob-node: remote access at http://{onion}/ (C tor, paired devices only)"
                     ),
-                    None => eprintln!("ob-node: remote access: the onion service has no address yet"),
+                    None => {
+                        eprintln!("ob-node: remote access: the onion service has no address yet")
+                    }
                 }
                 match crate::sale_gate::bind() {
                     Ok(listener) => match listener.local_addr() {
@@ -517,6 +518,22 @@ pub(crate) fn run(node: &Node, main_port: u16, stop: &AtomicBool) {
                             }
                             if remote.services.has_sale() {
                                 node.republish_reply_onions();
+                                if node.onion_requested() {
+                                    match remote.services.open_orders_external(&ext, addr) {
+                                        Some(onion) => {
+                                            if let Ok(parsed) = tormail::OnionAddress::parse(&onion)
+                                            {
+                                                let _ = node.publish_onion(&parsed);
+                                            }
+                                            eprintln!(
+                                                "ob-node: introduction at http://{onion}/ (C tor; directory, discovery, and the public store)"
+                                            );
+                                        }
+                                        None => eprintln!(
+                                            "ob-node: introduction onion was not published"
+                                        ),
+                                    }
+                                }
                                 Some(listener)
                             } else {
                                 None
@@ -600,7 +617,9 @@ pub(crate) fn run(node: &Node, main_port: u16, stop: &AtomicBool) {
     std::thread::scope(|scope| {
         if let Some(listener) = sale_listener {
             let shop = node.remote.web_dir().map(std::path::Path::to_path_buf);
-            scope.spawn(move || crate::sale_gate::serve(listener, main_port, shop, stop));
+            scope.spawn(move || {
+                crate::sale_gate::serve(listener, main_port, shop, Some(node), stop)
+            });
         }
         if let Some(addr) = config.lan {
             scope.spawn(move || lan::serve(node, addr, main_port, stop));

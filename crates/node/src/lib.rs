@@ -30,6 +30,7 @@ mod classifieds;
 mod classifieds_http;
 mod coin_locks;
 mod coin_provenance;
+mod coins;
 mod commerce_draft;
 mod commerce_http;
 mod coupons;
@@ -38,12 +39,14 @@ mod directory_head;
 mod discovery;
 mod discovery_curation;
 mod discovery_journal;
-mod discovery_quota;
-mod discovery_rank;
 mod discovery_mesh;
 mod discovery_peers;
 mod discovery_push;
+mod discovery_quota;
+mod discovery_rank;
 mod discovery_transport;
+mod dms;
+mod dms_http;
 mod egress;
 mod escrow_bump;
 mod escrow_buyer;
@@ -61,6 +64,7 @@ mod escrow_store;
 mod escrow_tracking;
 mod escrow_vendor;
 mod fiat;
+mod guest_checkout;
 mod head_plan;
 mod http;
 mod http_guard;
@@ -82,6 +86,9 @@ mod moderator_identity;
 mod moderator_track;
 mod moderators;
 mod network;
+mod nostr;
+mod nostr_http;
+mod nostr_publish;
 mod offers;
 mod onion_mail;
 mod order_mail;
@@ -142,11 +149,15 @@ mod checkout_tests;
 #[cfg(test)]
 mod classifieds_tests;
 #[cfg(test)]
-mod discovery_phase4_tests;
+mod coins_tests;
 #[cfg(test)]
 mod discovery_phase2_tests;
 #[cfg(test)]
 mod discovery_phase3_tests;
+#[cfg(test)]
+mod discovery_phase4_tests;
+#[cfg(test)]
+mod dms_tests;
 #[cfg(test)]
 mod fee_schedule_tests;
 #[cfg(test)]
@@ -231,6 +242,7 @@ pub use buyer_light::{
 pub use chain::{AddressTx, ChainSource, ChainStatus, EsploraChain, OfflineChain, WalletRequest};
 pub use chain_backend::ChainPlan;
 pub use chain_filters::{ChainStore, FilterChain, FilterConfig};
+pub use coins::{load as load_coins, CoinSet};
 pub use discovery_mesh::MeshConfig;
 pub use discovery_quota::AbusePolicy;
 pub use egress::Egress;
@@ -253,16 +265,18 @@ pub use tor_socks::TorSocks;
 pub fn pull_seed(
     data_dir: &std::path::Path,
     onions: &[String],
+    network: NetworkMode,
 ) -> Result<(u64, Vec<String>), String> {
-    directory::pull_onions(data_dir, onions)
+    directory::pull_onions(data_dir, onions, network)
 }
 
 /// Read `(head_sequence, next_snapshot_sequence, admitted_store_ids)` from the
 /// pulled directory replica in `data_dir`.
 pub fn replica_admission_state(
     data_dir: &std::path::Path,
+    network: NetworkMode,
 ) -> Result<(u64, u64, Vec<[u8; 32]>), String> {
-    directory::replica_admission_state(data_dir)
+    directory::replica_admission_state(data_dir, network)
 }
 
 /// Submit a signed admission snapshot (`OBAX`) to each introduction onion.
@@ -270,8 +284,9 @@ pub fn submit_admission_index(
     data_dir: &std::path::Path,
     onions: &[String],
     bytes: &[u8],
+    network: NetworkMode,
 ) -> Result<Vec<(String, bool)>, String> {
-    directory::submit_admission_index(data_dir, onions, bytes)
+    directory::submit_admission_index(data_dir, onions, bytes, network)
 }
 pub use orders::OrderError;
 pub use pay_order::PayError;
@@ -404,6 +419,8 @@ pub struct Node {
     pub(crate) offers: Mutex<offers::OfferBook>,
     /// Local WTB / WTS board and contact threads.
     pub(crate) classifieds: Mutex<classifieds::ClassifiedBoard>,
+    /// Direct-message threads outside a specific order.
+    pub(crate) dms: Mutex<dms::DmBook>,
     pub(crate) reviews: Mutex<reviews::ReviewPool>,
     /// Order letters and replies on their way to other nodes.
     pub(crate) order_outbox: escrow_outbox::Outbox,
@@ -482,6 +499,8 @@ pub struct Node {
     /// Paired devices and the home node this node is a client of.
     pub(crate) remote: remote::Remote,
     pub(crate) ln: lightning::LnNode,
+    /// Which payment coins this node uses. Missing `coins.json` means every coin stays on.
+    pub(crate) coins: coins::CoinState,
     /// One-time paths and short-lived cookies for a browser on this machine.
     pub(crate) browser: browser::Browser,
 }
@@ -534,8 +553,15 @@ impl Node {
         let own_store = own.id;
         catalog.stores.retain(|store| store.id != own_store);
         catalog.stores.extend(own.record);
-        let mut seed_replica = directory::Replica::open(&dir)?;
-        let discovery = discovery::Discovery::open_with_policy(&dir, local.discovery_abuse.clone())?;
+        let mut seed_replica = directory::Replica::open(&dir, network)?;
+        let mut discovery =
+            discovery::Discovery::open_with_policy(&dir, local.discovery_abuse.clone())?;
+        if let Ok(list) = std::env::var("OB_BLOCK_STORES") {
+            let ids = discovery::parse_block_list(&list);
+            if !ids.is_empty() {
+                discovery.block_stores(&ids).map_err(Error::Detail)?;
+            }
+        }
         let discovery_root = dir.join("discovery");
         let discovery_curation = discovery_curation::CurationOverlay::open(&discovery_root)?;
         let discovery_journal = discovery_journal::ChangeJournal::open(&discovery_root)?;
@@ -543,12 +569,23 @@ impl Node {
         let discovery_cursors = discovery_journal::PeerCursors::open(&discovery_root)?;
         let discovery_peers = discovery_peers::PeerTable::open(&discovery_root)?;
         eprintln!("ob-node: checking directory admissions");
-        let live = admission::live_admissions(
-            config.chain.as_ref(),
-            network,
-            seed_replica.head().as_ref(),
-            &seed_replica.admissions(),
-        );
+        let coins = coins::CoinState::open(&dir);
+        let live = if coins.started.bitcoin {
+            admission::live_admissions(
+                config.chain.as_ref(),
+                network,
+                seed_replica.head().as_ref(),
+                &seed_replica.admissions(),
+            )
+        } else {
+            // Directory fee confirmation needs a Bitcoin tip. Keep stored
+            // admissions without asking the chain.
+            seed_replica
+                .admissions()
+                .into_iter()
+                .map(|admission| admission.store_id)
+                .collect()
+        };
         seed_replica.set_live(live);
         // Capture the fixture/demo sellers before `seed_replica.apply` adds
         // directory-replicated listings to `catalog.listings`, so admitted
@@ -606,7 +643,13 @@ impl Node {
         own_listings::serve_at_boot(&mut catalog, &own_listings);
         let replicas = replicas::Replicas::open(&dir, vault.clone())?;
         let demo_sellers: Vec<String> = store_wallets.keys().cloned().collect();
-        Self::serve_replicas_at_boot(&replicas, &mut catalog, &own_store, &demo_sellers);
+        Self::serve_replicas_at_boot(
+            &replicas,
+            &mut catalog,
+            &own_store,
+            &demo_sellers,
+            &dir.join("media"),
+        );
         let peers = Arc::new(peer_http::PeerLink::default());
         let escrow_peers = Arc::clone(&peers);
         let lock = wallet_lock::WalletLock::open(&dir, vault.clone(), &local.vault)?;
@@ -618,15 +661,19 @@ impl Node {
         let xmr = xmr::XmrNode::open(&dir, &vault, network, &demo_wallets, local.egress.clone())?;
         let zec = zec::ZecNode::open(&dir, &vault, network, &demo_wallets, local.egress.clone())?;
         let wallet_tip = buyer_wallet.wallet.latest_checkpoint().block_id();
-        eprintln!("ob-node: opening the chain store");
-        config
-            .chain
-            .open(ChainStore {
-                dir: dir.join("filters"),
-                vault: vault.clone(),
-                wallet_tip: Some(wallet_tip),
-            })
-            .map_err(Error::Detail)?;
+        if coins.started.bitcoin {
+            eprintln!("ob-node: opening the chain store");
+            config
+                .chain
+                .open(ChainStore {
+                    dir: dir.join("filters"),
+                    vault: vault.clone(),
+                    wallet_tip: Some(wallet_tip),
+                })
+                .map_err(Error::Detail)?;
+        } else {
+            eprintln!("ob-node: Bitcoin is off, so the chain store is not opened");
+        }
         let node = Self {
             catalog: RwLock::new(catalog),
             own_store,
@@ -640,6 +687,7 @@ impl Node {
             coupons: Mutex::new(coupons::CouponBook::open(&dir, vault.clone())?),
             offers: Mutex::new(offers::OfferBook::open(&dir, vault.clone())?),
             classifieds: Mutex::new(classifieds::ClassifiedBoard::open(&dir, vault.clone())?),
+            dms: Mutex::new(dms::DmBook::open(&dir, vault.clone())?),
             reviews: Mutex::new(reviews::ReviewPool::open(&dir, vault.clone())?),
             order_outbox: order_mail::open_outbox(&dir, vault.clone(), Arc::clone(&peers))?,
             peers,
@@ -696,10 +744,13 @@ impl Node {
             zec,
             remote: remote::Remote::open(&dir, vault.clone())?,
             ln: lightning::LnNode::open(&dir, &vault)?,
+            coins,
             browser: browser::Browser::new(),
         };
         node.drop_uncommitted_spend()?;
-        node.hold_moderator_fee_addresses();
+        if node.bitcoin_on() {
+            node.hold_moderator_fee_addresses();
+        }
         eprintln!("ob-node: the data dir is open");
         Ok(node)
     }
@@ -838,12 +889,9 @@ impl Node {
                     eprintln!("ob-node: publishing lease pre-mint: {err}");
                 }
             });
-            if self
-                .onion_dir
-                .lock()
-                .unwrap_or_else(|err| err.into_inner())
-                .is_some()
-            {
+            // `--external-tor` republishes `ob-orders` from `remote::run`.
+            // Starting Arti here would fight that sidecar for the same identity.
+            if self.onion_requested() && !self.remote.uses_external_tor() {
                 match crate::sale_gate::bind() {
                     Ok(listener) => match listener.local_addr() {
                         Ok(addr) => {
@@ -851,7 +899,9 @@ impl Node {
                                 .onion_shop
                                 .lock()
                                 .unwrap_or_else(|err| err.into_inner()) = Some(addr);
-                            scope.spawn(|| crate::sale_gate::serve(listener, port, None, &stop));
+                            scope.spawn(|| {
+                                crate::sale_gate::serve(listener, port, None, Some(self), &stop)
+                            });
                         }
                         Err(err) => eprintln!("ob-node: store onion: {err}"),
                     },

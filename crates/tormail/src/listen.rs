@@ -16,8 +16,8 @@ use tor_rtcompat::Runtime;
 use crate::mailbox::Mailbox;
 use crate::onion::{OnionAddress, ORDER_PORT};
 use crate::transport::{
-    read_exact, read_letter, read_query_after_magic, read_query_body, read_submit_after_magic,
-    write_query_reply, QUERY_MAGIC, STORED_ACK, SUBMIT_MAGIC,
+    query_magic, read_exact, read_letter, read_query_after_magic, read_query_body,
+    read_submit_after_magic, submit_magic, write_query_reply, STORED_ACK,
 };
 use crate::Error;
 use crate::LetterId;
@@ -72,7 +72,14 @@ impl OnionListener {
     /// is not used here.
     pub async fn accept_letter(&mut self, mailbox: &Mailbox) -> Result<LetterId, Error> {
         match self
-            .accept_next(mailbox, None, |_, _, _| None, |_, _| false)
+            .accept_next(
+                mailbox,
+                None,
+                query_magic(false),
+                submit_magic(false),
+                |_, _, _| None,
+                |_, _| false,
+            )
             .await?
         {
             Arrival::Letter(id) => Ok(id),
@@ -90,6 +97,8 @@ impl OnionListener {
         &mut self,
         mailbox: &Mailbox,
         shop: Option<SocketAddr>,
+        query_magic: &[u8; 4],
+        submit_magic: &[u8; 4],
         answer: F,
         ingest: G,
     ) -> Result<Arrival, Error>
@@ -106,7 +115,16 @@ impl OnionListener {
             .next()
             .await
             .ok_or(Error::Listener("rendezvous closed before a stream"))?;
-        serve_request(Incoming(request), mailbox, shop, answer, ingest).await
+        serve_request(
+            Incoming(request),
+            mailbox,
+            shop,
+            query_magic,
+            submit_magic,
+            answer,
+            ingest,
+        )
+        .await
     }
 
     /// Hand over every stream clients open, so each can be served on its own
@@ -141,6 +159,8 @@ pub async fn serve_request<F, G>(
     incoming: Incoming,
     mailbox: &Mailbox,
     shop: Option<SocketAddr>,
+    query_magic: &[u8; 4],
+    submit_magic: &[u8; 4],
     answer: F,
     ingest: G,
 ) -> Result<Arrival, Error>
@@ -178,7 +198,7 @@ where
         let _ = stream.read(&mut done).await;
         return Ok(Arrival::Letter(id));
     }
-    if preface == *QUERY_MAGIC {
+    if preface == *query_magic {
         let (kind, id) = read_query_after_magic(&mut stream).await?;
         let body = if crate::transport::query_kind_has_body(kind) {
             read_query_body(&mut stream).await?
@@ -189,7 +209,7 @@ where
         stream.flush().await?;
         return Ok(Arrival::Query);
     }
-    if preface == *SUBMIT_MAGIC {
+    if preface == *submit_magic {
         let (kind, body) = read_submit_after_magic(&mut stream).await?;
         let kept = ingest(kind, &body);
         stream.write_all(&[u8::from(!kept)]).await?;
@@ -342,7 +362,14 @@ impl RunningMailbox {
         G: FnOnce(u8, &[u8]) -> bool,
     {
         self.listener
-            .accept_next(mailbox, self.shop, answer, ingest)
+            .accept_next(
+                mailbox,
+                self.shop,
+                query_magic(false),
+                submit_magic(false),
+                answer,
+                ingest,
+            )
             .await
     }
 

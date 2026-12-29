@@ -47,7 +47,7 @@ function PaymentRecord({ order }: { order: BuyerOrder }) {
   return <details className={settled ? "ob-order-record" : "ob-order-live-payment"} open={!settled || open} onToggle={event => { if (settled) setOpen(event.currentTarget.open); }}><summary hidden={!settled}>Payment record</summary><Payment receipt={order} hideStatus/></details>;
 }
 
-function PurchaseDetail({ order, rates, currency, onChange }: { order: BuyerOrder; rates: RateTable; currency: CurrencyCode; onChange: () => void }) {
+function PurchaseDetail({ order, rates, currency, onChange, onOpenChat }: { order: BuyerOrder; rates: RateTable; currency: CurrencyCode; onChange: () => void; onOpenChat?: () => void }) {
   const settled = ["Paid", "Shipped", "Completed"].includes(order.status);
   // Keep payment first when an order is opened while still awaiting payment.
   const [paymentFirst] = useState(!settled);
@@ -82,7 +82,7 @@ function PurchaseDetail({ order, rates, currency, onChange }: { order: BuyerOrde
       <div className="ob-order-detail-grid">
         <div className="ob-order-primary">
           {paymentFirst && payment}
-          <RemoteOrderStatus order={order} onChange={onChange}/>
+          <RemoteOrderStatus order={order} onChange={onChange} onOpenChat={onOpenChat}/>
           {!paymentFirst && payment}
         </div>
         <aside className="ob-order-facts-panel">
@@ -108,9 +108,10 @@ type OrdersProps = {
   unreadByOrder?: Record<string, number>;
   onSelectOrder: (id: string) => void;
   onBack: () => void;
+  onOpenChat?: (orderId: string) => void;
 };
 
-export function Orders({ rates, currency, onBrowse, selectedOrderId = null, unreadByOrder = {}, onSelectOrder, onBack }: OrdersProps) {
+export function Orders({ rates, currency, onBrowse, selectedOrderId = null, unreadByOrder = {}, onSelectOrder, onBack, onOpenChat }: OrdersProps) {
   const resource = useNodeResource(fetchOrders, 12000, true, ordersSettled, sameOrderSnapshot);
   const orders = resource.data ?? [];
   const listState = useRef<OrderWorkspaceState | null>(null);
@@ -133,7 +134,7 @@ export function Orders({ rates, currency, onBrowse, selectedOrderId = null, unre
             ? null
             : !order
               ? <Empty icon="bag" title="Order not found" text="This order could not be found in your order history."><button type="button" className="ob-primary" onClick={onBack}>Back to orders</button></Empty>
-              : <PurchaseDetail key={order.id} order={order} rates={rates} currency={currency} onChange={() => void resource.refresh()}/>}
+              : <PurchaseDetail key={order.id} order={order} rates={rates} currency={currency} onChange={() => void resource.refresh()} onOpenChat={order.remote && onOpenChat ? () => onOpenChat(order.id) : undefined}/>}
       </section>
     );
   }

@@ -8,13 +8,13 @@ services:
       APP_PORT: 8790
 
   ob-node:
-    image: ghcr.io/openbazaar/ob-node:0.1.0-alpha.25@sha256:71f8aa5524834b403ca83cdb9790e271ce6fd2943ebcb8c442bb4ffbef95f209
+    image: ghcr.io/openbazaar/ob-node:0.1.0-alpha.26@sha256:71f8aa5524834b403ca83cdb9790e271ce6fd2943ebcb8c442bb4ffbef95f209
     # The image's entrypoint (packaging/railway/vendor.sh) replaces --tor with
     # a C tor sidecar for Railway. Run ob-node itself so --tor runs Tor inside
     # the node, as the systemd unit does.
     entrypoint: ["ob-node"]
     # Same flags as packaging/systemd/ob-node.service, with the image's paths.
-    command: ["serve", "8787", "--remote", "--lan", "--web-dir", "/usr/share/openbazaar/web", "--data-dir", "/data", "--vault", "passphrase", "--tor", "--xmr-daemon", "default", "--lightning"]
+    command: ["serve", "8787", "--remote", "--lan", "--web-dir", "/usr/share/openbazaar/web", "--data-dir", "/data", "--vault", "passphrase", "--tor", "--network", "mainnet"]
     restart: on-failure
     init: true
     user: "1000:1000"

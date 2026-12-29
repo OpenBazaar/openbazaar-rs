@@ -15,7 +15,9 @@ The wire format is in [home-node-protocol.md](home-node-protocol.md). Code:
 
 ## Set it up
 
-The node runs on testnet4 only (test coins). Pick one:
+The node runs on Bitcoin mainnet by default. This alpha uses real funds on mainnet. Test coins: pass `--network testnet4`, or for the desktop app set `OB_NETWORK=testnet4`, choose Testnet4 under Settings → Bitcoin, or write `testnet4` in a `network` file in the app data folder. Each network keeps its own data directory, so an alpha.25 node that ran on testnet4 still has that data under `testnet4/` after you upgrade; start with `--network testnet4` to open it. Mainnet ships a directory seed. A public shop is discoverable without a directory fee. With `--tor`, a mainnet node uses the same public Monero daemons, Zcash indexers, and Lightning provider as the Railway mainnet stores, all reached over Tor. Turn a coin off in Settings if you do not want that rail. Packaged home-node units (systemd, Docker, Umbrel, StartOS, and the macOS launch agent) start on mainnet with Tor, so those rails come up without extra flags.
+
+Pick one:
 
 **The desktop app.** Settings → Home node → **Run this computer as a home
 node**. The app restarts its own node with remote access on. It serves only
@@ -55,7 +57,7 @@ serves on its LAN and Tor addresses. mDNS and the LAN fast path do not leave
 the container, so devices use Tor.
 
 **One command, from source.** `cargo build --release -p ob-node`, then
-`ob-node serve --remote --lan --data-dir DIR --vault passphrase`
+`ob-node serve --remote --lan --data-dir DIR --vault passphrase --network mainnet`
 (add `--web-dir apps/mobile/dist` to serve the web shop to Tor Browser).
 
 `--remote` publishes the onion service. `--lan` opens port 8790 on the home

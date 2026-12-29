@@ -1,9 +1,24 @@
 {
   "identifier": "default",
-  "description": "The shop window shows the shared catalog.",
+  "description": "The shop window may hear update status, drive updates, switch networks, open external links, set theme chrome, and toggle home-node mode.",
   "windows": ["main"],
   "remote": {
     "urls": ["http://127.0.0.1:*/*"]
   },
-  "permissions": ["core:default"]
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-home-node-mode",
+    "allow-set-home-node-mode",
+    "allow-set-theme",
+    "allow-desktop-bitcoin",
+    "allow-set-desktop-network",
+    "allow-set-desktop-esplora",
+    "allow-update-status",
+    "allow-check-for-updates",
+    "allow-install-available-update",
+    "allow-cancel-update-download",
+    "allow-set-automatic-updates",
+    "allow-open-external-url"
+  ]
 }

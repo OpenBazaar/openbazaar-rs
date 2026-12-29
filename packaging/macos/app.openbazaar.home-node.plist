@@ -17,8 +17,9 @@
   argument below to use Tor only.
 
   "tor" runs Tor inside ob-node, so nothing else needs installing and a Tor
-  you already run is left alone. Monero (the node's stagenet onion daemons)
-  and Lightning (Mutinynet) go through it, as in the desktop app.
+  you already run is left alone. The agent starts on Bitcoin mainnet. Test
+  coins: add `--network testnet4`. With Tor, mainnet uses the public Monero,
+  Zcash, and Lightning defaults. Turn a coin off in Settings if you do not want it.
 
   See docs/home-node.md.
 -->
@@ -41,9 +42,8 @@
     <string>--vault</string>
     <string>keystore</string>
     <string>--tor</string>
-    <string>--xmr-daemon</string>
-    <string>default</string>
-    <string>--lightning</string>
+    <string>--network</string>
+    <string>mainnet</string>
   </array>
   <key>RunAtLoad</key>
   <true/>

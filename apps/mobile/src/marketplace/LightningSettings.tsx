@@ -55,7 +55,10 @@ export function LightningSettings() {
       ) : !ln.enabled ? (
         <section className='ob-settings-card'>
           <h2>Lightning is off on this node</h2>
-          <p>Turn Lightning on now to run an LDK node for direct orders. On testnet4 it connects to Mutinynet signet through the public Mutinynet LSP.</p>
+          <p>{ln.network === 'bitcoin'
+            ? 'Lightning stays off on this mainnet node. With Tor, a fresh node starts Lightning with the public provider and needs no extra flags. Turn Lightning on in Settings, Coins, if it is off, or restart the node with Tor.'
+            : 'Turn Lightning on now to run an LDK node for direct orders. On testnet4 it connects to Mutinynet signet through the public Mutinynet LSP.'}</p>
+          {ln.network !== 'bitcoin' && <>
           <FormError message={toggle.error} />
           <div className='ob-form-actions'>
             <button
@@ -70,6 +73,7 @@ export function LightningSettings() {
               {toggle.busy ? 'Enabling…' : 'Enable Lightning'}
             </button>
           </div>
+          </>}
         </section>
       ) : (
         <>

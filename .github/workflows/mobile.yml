@@ -203,8 +203,8 @@ jobs:
           flags=()
           case "$APP_VERSION" in *-*) flags+=(--prerelease) ;; esac
           gh release create "$tag" "$APK" "$APK.sha256" --target "$GITHUB_SHA" \
-            --title "OpenBazaar ${APP_VERSION} (testnet4)" \
-            --notes "OpenBazaar ${APP_VERSION} for Android, to manage your home node from your phone. It runs on Bitcoin testnet4, not mainnet." \
+            --title "OpenBazaar ${APP_VERSION}" \
+            --notes "OpenBazaar ${APP_VERSION} for Android, to manage your home node from your phone. The paired node runs on Bitcoin mainnet by default; select testnet4 on the node for test coins." \
             "${flags[@]}" \
             || gh release upload "$tag" "$APK" "$APK.sha256" --clobber
 

@@ -29,6 +29,7 @@ fn network_response_inner(node: &Node, paired: bool, origin: Option<&str>) -> Ve
         "confirmations": node.settings.confirmations,
         "publicChainServer": chain.public_server(),
         "chainBackend": chain.to_json(),
+        "coins": node.coins_value(),
         "xmrBackend": node.xmr.backend_value(),
         "zecBackend": node.zec.backend_value(),
         "lightning": node.ln_wallet_value(),

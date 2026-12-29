@@ -1,9 +1,10 @@
 // Apply the saved appearance before the stylesheet and app paint their first frame.
 (() => {
-  let theme;
-  try { theme = localStorage.getItem('ob-theme'); } catch {}
-  if (theme !== 'light' && theme !== 'dark') {
-    theme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-  }
+  let preference;
+  try { preference = localStorage.getItem('ob-theme'); } catch {}
+  const auto = preference !== 'light' && preference !== 'dark';
+  const theme = auto
+    ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+    : preference;
   document.documentElement.dataset.obTheme = theme;
 })();

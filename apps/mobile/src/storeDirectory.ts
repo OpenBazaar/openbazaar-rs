@@ -5,7 +5,7 @@ import { compareLiveFirst, isDemoStore } from "./demoStores.ts";
 
 export type DirectoryStoreFields = Pick<
   StoreSummary,
-  "key" | "name" | "tagline" | "region" | "categories" | "listingCount" | "reviewCount" | "reviewAverage" | "acceptsLightning" | "acceptsXmr" | "acceptsZec"
+  "key" | "name" | "tagline" | "region" | "categories" | "listingCount" | "reviewCount" | "reviewAverage" | "acceptsLightning" | "acceptsXmr" | "acceptsZec" | "acceptsBitcoin"
 >;
 
 export type DirectoryScope = "all" | "following";
@@ -25,15 +25,23 @@ export type DirectoryOptions = {
 
 export const DEFAULT_OPTIONS: Omit<DirectoryOptions, "followedIds"> = { query: "", scope: "all", category: "", rail: "all", sort: "listings" };
 
-/** The rails a store signs for, as short labels. Every store takes Bitcoin. */
-export function railLabels(store: Pick<StoreSummary, "acceptsLightning" | "acceptsXmr" | "acceptsZec">): string[] {
-  return ["BTC", ...(store.acceptsLightning ? ["LN"] : []), ...(store.acceptsXmr ? ["XMR"] : []), ...(store.acceptsZec ? ["ZEC"] : [])];
+type BuyerCoins = { bitcoin?: boolean; lightning?: boolean; monero?: boolean; zcash?: boolean };
+
+/** The rails a store signs for, as short labels. A coin the buyer turned off is left out. */
+export function railLabels(store: Pick<StoreSummary, "acceptsLightning" | "acceptsXmr" | "acceptsZec" | "acceptsBitcoin">, coins?: BuyerCoins | null): string[] {
+  return [
+    ...(coins?.bitcoin !== false && store.acceptsBitcoin !== false ? ["BTC"] : []),
+    ...(coins?.lightning !== false && coins?.bitcoin !== false && store.acceptsLightning ? ["LN"] : []),
+    ...(coins?.monero !== false && store.acceptsXmr ? ["XMR"] : []),
+    ...(coins?.zcash !== false && store.acceptsZec ? ["ZEC"] : []),
+  ];
 }
 
 function acceptsRail(store: DirectoryStoreFields, rail: DirectoryRail): boolean {
   if (rail === "ln") return store.acceptsLightning;
   if (rail === "xmr") return store.acceptsXmr;
   if (rail === "zec") return store.acceptsZec;
+  if (rail === "btc") return store.acceptsBitcoin !== false;
   return true;
 }
 

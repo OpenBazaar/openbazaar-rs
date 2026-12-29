@@ -10,9 +10,9 @@
 //! The same steps by hand, with `letter.bin` a sealed tormail letter:
 //!
 //! ```text
-//! ob-node serve 0 --vault file --data-dir /tmp/ob-vendor --no-rates --no-public-fallback --onion
-//! ob-node send-letter --to "$(cat /tmp/ob-vendor/testnet4/onion.address)" --file letter.bin --data-dir /tmp/ob-buyer
-//! ob-node poll-mail --data-dir /tmp/ob-vendor --expect "$(ob-node's sha256 of letter.bin)"
+//! ob-node serve 0 --network testnet4 --vault file --data-dir /tmp/ob-vendor --no-rates --no-public-fallback --onion
+//! ob-node send-letter --network testnet4 --to "$(cat /tmp/ob-vendor/testnet4/onion.address)" --file letter.bin --data-dir /tmp/ob-buyer
+//! ob-node poll-mail --network testnet4 --data-dir /tmp/ob-vendor --expect "$(ob-node's sha256 of letter.bin)"
 //! ```
 //!
 //! Success is send-letter exiting 0 and poll-mail exiting 0 with the letter
@@ -59,6 +59,8 @@ fn two_nodes_exchange_a_letter_over_tor() {
         let output = Command::new(env!("CARGO_BIN_EXE_ob-node"))
             .args([
                 "send-letter",
+                "--network",
+                "testnet4",
                 "--to",
                 &onion,
                 "--file",
@@ -98,7 +100,15 @@ fn two_nodes_exchange_a_letter_over_tor() {
     assert!(arrived, "the vendor mailbox does not contain the letter.\nvendor log:\n{}", tail(&log_path));
 
     let poll = Command::new(env!("CARGO_BIN_EXE_ob-node"))
-        .args(["poll-mail", "--data-dir", vendor.to_str().unwrap(), "--expect", &digest])
+        .args([
+            "poll-mail",
+            "--network",
+            "testnet4",
+            "--data-dir",
+            vendor.to_str().unwrap(),
+            "--expect",
+            &digest,
+        ])
         .output()
         .unwrap();
     assert!(
@@ -197,6 +207,8 @@ impl Serve {
             .args([
                 "serve",
                 "0",
+                "--network",
+                "testnet4",
                 "--vault",
                 "file",
                 "--data-dir",

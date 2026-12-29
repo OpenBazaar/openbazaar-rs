@@ -32,5 +32,6 @@ pub use config::{ChainSource, GossipSource, LnConfig, LspConfig, PeerAddress};
 pub use ldk::LdkRail;
 pub use ldk_node;
 pub use rail::{
-    decode_invoice, Balances, Channel, Incoming, InvoiceInfo, IssuedInvoice, LightningRail, LnError, NodeInfo, Outgoing,
+    decode_invoice, is_transient_ln_error, Balances, Channel, Incoming, InvoiceInfo, IssuedInvoice, LightningRail, LnError,
+    NodeInfo, Outgoing,
 };

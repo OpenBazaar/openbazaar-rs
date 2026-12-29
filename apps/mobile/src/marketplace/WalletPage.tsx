@@ -1,5 +1,6 @@
 import { useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import type { CurrencyCode } from '../catalog'
+import { fetchCoins } from '../coins'
 import { fetchLnStatus, lnNetworkLabel, type LnStatus } from '../lightning'
 import { fetchXmrWallet, formatXmr, newXmrSubaddress, type XmrSubaddress, type XmrBackend, type XmrWallet } from '../xmr'
 import type { CoinRate } from '../walletFiat'
@@ -31,24 +32,29 @@ export function WalletPage({ currency, onOrders, onSales, onManage, onTor }: Pro
   const { wallet, network, lock } = usePairedNode()
   const waiting = waitingForTor(network.data?.tor)
   const lightning = useNodeResource(fetchLnStatus, 20000)
-  const moneroEnabled = !!network.data?.xmrBackend && network.data.xmrBackend.backend !== 'none'
+  const coinSettings = useNodeResource(fetchCoins, 0)
+  const coins = coinSettings.data ?? network.data?.coins
+  const bitcoinEnabled = coins?.bitcoin !== false
+  const lightningEnabled = coins?.lightning !== false && !!lightning.data?.enabled
+  const moneroEnabled = coins?.monero !== false && !!network.data?.xmrBackend && network.data.xmrBackend.backend !== 'none'
   const monero = useNodeResource(fetchXmrWallet, 20000, moneroEnabled)
-  const zcashEnabled = !!network.data?.zecBackend?.enabled
+  const zcashEnabled = coins?.zcash !== false && !!network.data?.zecBackend?.enabled
   const zcash = useNodeResource(fetchZecWallet, 20000, zcashEnabled)
   const { rates: fiatRates } = usePairedNode()
   const [selected, setSelected] = useState<Rail>('bitcoin')
   const [settings, setSettings] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const tabs = useRef<HTMLDivElement>(null)
-  const choices: WalletChoice[] = [{ rail: 'bitcoin', name: 'Bitcoin', network: wallet.data?.network === 'testnet4' ? 'Testnet4' : wallet.data?.network === 'mainnet' ? 'Mainnet' : 'On chain', balance: wallet.data ? `${wallet.data.balance.spendableSats.toLocaleString('en-US')} sats` : 'Balance unavailable' }]
-  if (lightning.data?.enabled) choices.push({ rail: 'lightning', name: 'Lightning', network: lightning.data.network === 'signet' ? 'Mutinynet signet' : lightning.data.network === 'bitcoin' ? 'Mainnet' : lightning.data.network ?? 'Starting', balance: lightning.data.balances ? `${lightning.data.balances.lightningSats.toLocaleString('en-US')} sats` : 'Balance unavailable' })
+  const choices: WalletChoice[] = []
+  if (bitcoinEnabled) choices.push({ rail: 'bitcoin', name: 'Bitcoin', network: wallet.data?.network === 'testnet4' ? 'Testnet4' : wallet.data?.network === 'mainnet' ? 'Mainnet' : 'On chain', balance: wallet.data ? `${wallet.data.balance.spendableSats.toLocaleString('en-US')} sats` : 'Balance unavailable' })
+  if (lightningEnabled) choices.push({ rail: 'lightning', name: 'Lightning', network: lightning.data!.network === 'signet' ? 'Mutinynet signet' : lightning.data!.network === 'bitcoin' ? 'Mainnet' : lightning.data!.network ?? 'Starting', balance: lightning.data!.balances ? `${lightning.data!.balances.lightningSats.toLocaleString('en-US')} sats` : 'Balance unavailable' })
   if (moneroEnabled) choices.push({ rail: 'monero', name: 'Monero', network: network.data!.xmrBackend!.network === 'stagenet' ? 'Stagenet' : 'Mainnet', balance: monero.data?.balance ? `${formatXmr(monero.data.balance.unlocked)} XMR` : monero.loading ? 'Loading balance…' : 'Balance unavailable' })
   if (zcashEnabled) choices.push({ rail: 'zcash', name: 'Zcash', network: network.data!.zecBackend!.network === 'testnet' ? 'Testnet' : 'Mainnet', balance: zcash.data?.balance ? `${formatZec(zcash.data.balance.confirmed)} ZEC` : zcash.loading ? 'Loading balance…' : 'Balance unavailable' })
   const availableToAdd: Array<{ rail: 'lightning' | 'monero' | 'zcash'; name: string; note: string }> = []
-  if (!lightning.data?.enabled) availableToAdd.push({ rail: 'lightning', name: 'Lightning', note: 'Instant Bitcoin payments' })
-  if (!moneroEnabled) availableToAdd.push({ rail: 'monero', name: 'Monero', note: 'Private XMR payments' })
-  if (!zcashEnabled) availableToAdd.push({ rail: 'zcash', name: 'Zcash', note: 'Shielded ZEC payments' })
-  const active = choices.some(choice => choice.rail === selected) ? selected : 'bitcoin'
+  if (coins?.lightning !== false && coins?.bitcoin !== false && !lightning.data?.enabled) availableToAdd.push({ rail: 'lightning', name: 'Lightning', note: 'Instant Bitcoin payments' })
+  if (coins?.monero !== false && !moneroEnabled) availableToAdd.push({ rail: 'monero', name: 'Monero', note: 'Private XMR payments' })
+  if (coins?.zcash !== false && !zcashEnabled) availableToAdd.push({ rail: 'zcash', name: 'Zcash', note: 'Shielded ZEC payments' })
+  const active = choices.some(choice => choice.rail === selected) ? selected : (choices[0]?.rail ?? 'monero')
   function keyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     const next = event.key === 'ArrowRight' ? (index + 1) % choices.length : event.key === 'ArrowLeft' ? (index + choices.length - 1) % choices.length : event.key === 'Home' ? 0 : event.key === 'End' ? choices.length - 1 : null
     if (next == null) return
@@ -75,8 +81,8 @@ export function WalletPage({ currency, onOrders, onSales, onManage, onTor }: Pro
     </div>}
     {waiting && <p className='ob-wallet-discovery-error' role='status'>Waiting for Tor: {torIndicator(network.data?.tor)?.label}. Balances and payments update once it connects. {onTor && <button type='button' className='ob-text-link' onClick={onTor}>Tor status</button>}</p>}
     {lightning.error && !lightning.data && <p className='ob-wallet-discovery-error' role='status'>Lightning status is unavailable. Refresh wallets to try again.</p>}
-    <div id='ob-wallet-panel-bitcoin' className='ob-wallet-tabpanel' role={choices.length > 1 ? 'tabpanel' : undefined} aria-labelledby={choices.length > 1 ? 'ob-wallet-tab-bitcoin' : undefined} hidden={active !== 'bitcoin'}><WalletPanel currency={currency} onOrders={onOrders} embedded/></div>
-    {lightning.data?.enabled && <div id='ob-wallet-panel-lightning' className='ob-wallet-tabpanel' role='tabpanel' aria-labelledby='ob-wallet-tab-lightning' hidden={active !== 'lightning'}>
+    {bitcoinEnabled && <div id='ob-wallet-panel-bitcoin' className='ob-wallet-tabpanel' role={choices.length > 1 ? 'tabpanel' : undefined} aria-labelledby={choices.length > 1 ? 'ob-wallet-tab-bitcoin' : undefined} hidden={active !== 'bitcoin'}><WalletPanel currency={currency} onOrders={onOrders} embedded/></div>}
+    {lightningEnabled && lightning.data && <div id='ob-wallet-panel-lightning' className='ob-wallet-tabpanel' role='tabpanel' aria-labelledby='ob-wallet-tab-lightning' hidden={active !== 'lightning'}>
       <LightningPanel ln={lightning.data} error={lightning.error} waiting={waiting} currency={currency} onManage={() => onManage('lightning')} onOrders={onOrders}/>
     </div>}
     {moneroEnabled && <div id='ob-wallet-panel-monero' className='ob-wallet-tabpanel' role='tabpanel' aria-labelledby='ob-wallet-tab-monero' hidden={active !== 'monero'}>
@@ -194,7 +200,7 @@ function ZcashPanel({ resource, waiting, backend, onManage, onSales }: { resourc
         <Metric title={stale ? 'Last known confirmed balance' : 'Confirmed'} note='Shielded funds with the confirmations this wallet requires.'>{current?.balance ? amount(current.balance.confirmed) : <p className='ob-wallet-unavailable'>{resource.loading ? 'Loading balance…' : 'Balance unavailable'}</p>}</Metric>
         <Metric title='Pending confirmation' note={orchard > 0n ? `${formatZec(orchard)} ZEC is still in notes this wallet is scanning.` : 'Arrived, waiting to become spendable.'}>{current?.balance ? amount(current.balance.pending) : <p className='ob-wallet-unavailable'>Balance unavailable</p>}</Metric>
       </div>
-      <div className='ob-wallet-asset-footer'><button type='button' className='ob-primary' disabled={receiveBlocked} onClick={() => setReceive(true)}>Receive Zcash</button>{onSales && <button type='button' className='ob-secondary' onClick={onSales}>View sales</button>}<button type='button' className='ob-secondary' onClick={onManage}>Zcash settings</button>{current?.network === 'testnet' && backend.network === 'testnet' && !mismatch && current.enabled && current.keys === 'ready' ? <ZcashSendButton blocked={stale || waiting} onSent={() => void resource.refresh()}/> : <><button type='button' className='ob-secondary' disabled aria-describedby='ob-zec-send-note'>Send</button><span id='ob-zec-send-note'>Sending Zcash isn’t available yet.</span></>}<span>{current?.lastSync ? `Last synced ${new Date(current.lastSync * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}` : 'Not synced yet'}</span></div>
+      <div className='ob-wallet-asset-footer'><button type='button' className='ob-primary' disabled={receiveBlocked} onClick={() => setReceive(true)}>Receive Zcash</button>{onSales && <button type='button' className='ob-secondary' onClick={onSales}>View sales</button>}<button type='button' className='ob-secondary' onClick={onManage}>Zcash settings</button>{current?.network === 'testnet' && backend.network === 'testnet' && !mismatch && current.enabled && current.keys === 'ready' ? <ZcashSendButton blocked={stale || waiting} onSent={() => void resource.refresh()}/> : <><button type='button' className='ob-secondary' disabled aria-describedby='ob-zec-send-note'>Send</button><span id='ob-zec-send-note'>Sending Zcash from this wallet is available on Zcash testnet only.</span></>}<span>{current?.lastSync ? `Last synced ${new Date(current.lastSync * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}` : 'Not synced yet'}</span></div>
       {(mismatch || (!waiting && (resource.error || current?.syncError || backend.error))) && <p className='ob-wallet-sync-error' role='alert'>{mismatch ? 'Wallet and Zcash networks do not match. Receiving is disabled.' : resource.error || current?.syncError || backend.error}{stale && current?.balance ? ' Showing the last available balance.' : ''}</p>}
     </section>
     <section className='ob-wallet-asset-receive'><header><div><h2>Receive Zcash</h2><p>This address receives shielded funds into the node wallet. Each order still gets its own address.</p></div><button type='button' className='ob-text-link' onClick={onManage}>Zcash settings</button></header>

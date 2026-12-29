@@ -10,6 +10,9 @@ use crate::Error;
 
 pub(crate) const FRAME_MAGIC: &[u8; 4] = b"OBML";
 pub const QUERY_MAGIC: &[u8; 4] = b"OBQR";
+/// Mainnet directory query magic. Distinct from [`QUERY_MAGIC`] so gossip
+/// namespaces do not cross networks.
+pub const QUERY_MAGIC_MAINNET: &[u8; 4] = b"OBQM";
 const FRAME_VERSION: u8 = 1;
 /// A directory reply larger than this is refused.
 pub const MAX_QUERY_LEN: usize = 1_048_576;
@@ -33,6 +36,8 @@ pub const QUERY_JOURNAL_SINCE: u8 = 12;
 /// Bounded replica peer exchange: body = advertised peer onions; reply = peers.
 pub const QUERY_PEX: u8 = 13;
 pub const SUBMIT_MAGIC: &[u8; 4] = b"OBSB";
+/// Mainnet directory submit magic. Distinct from [`SUBMIT_MAGIC`].
+pub const SUBMIT_MAGIC_MAINNET: &[u8; 4] = b"OBSM";
 pub const SUBMIT_STORE: u8 = 1;
 pub const SUBMIT_LISTING: u8 = 2;
 pub const SUBMIT_DOCUMENT: u8 = 3;
@@ -42,6 +47,24 @@ pub const SUBMIT_ADMISSION_INDEX: u8 = 6;
 pub const SUBMIT_POW_LEASE: u8 = 7;
 /// Sent by the vendor on the same stream, after `Mailbox::accept`.
 pub(crate) const STORED_ACK: u8 = 1;
+
+/// Query magic for this network. Testnet4 keeps the original `OBQR`.
+pub fn query_magic(mainnet: bool) -> &'static [u8; 4] {
+    if mainnet {
+        QUERY_MAGIC_MAINNET
+    } else {
+        QUERY_MAGIC
+    }
+}
+
+/// Submit magic for this network. Testnet4 keeps the original `OBSB`.
+pub fn submit_magic(mainnet: bool) -> &'static [u8; 4] {
+    if mainnet {
+        SUBMIT_MAGIC_MAINNET
+    } else {
+        SUBMIT_MAGIC
+    }
+}
 
 /// Query kinds that carry a request body after the 32-byte id.
 pub fn query_kind_has_body(kind: u8) -> bool {
@@ -272,12 +295,28 @@ where
 }
 
 /// Like [`ask_directory`], with an optional request body for kinds 10–13.
+/// Uses the testnet4 query magic. Mainnet callers use [`ask_directory_with_magic`].
 pub async fn ask_directory_with_body<R>(
     client: &arti_client::TorClient<R>,
     onion: &OnionAddress,
     kind: u8,
     id: [u8; 32],
     body: &[u8],
+) -> Result<Option<Vec<u8>>, Error>
+where
+    R: Runtime + Send + Sync,
+{
+    ask_directory_with_magic(client, onion, kind, id, body, QUERY_MAGIC).await
+}
+
+/// Like [`ask_directory_with_body`], with the query magic for this network.
+pub async fn ask_directory_with_magic<R>(
+    client: &arti_client::TorClient<R>,
+    onion: &OnionAddress,
+    kind: u8,
+    id: [u8; 32],
+    body: &[u8],
+    magic: &[u8; 4],
 ) -> Result<Option<Vec<u8>>, Error>
 where
     R: Runtime + Send + Sync,
@@ -297,7 +336,7 @@ where
         .connect(target)
         .await
         .map_err(|err| Error::Arti(err.to_string()))?;
-    stream.write_all(QUERY_MAGIC).await?;
+    stream.write_all(magic).await?;
     stream.write_all(&[FRAME_VERSION, kind]).await?;
     stream.write_all(&id).await?;
     if query_kind_has_body(kind) {
@@ -326,6 +365,20 @@ pub async fn submit_directory<R>(
 where
     R: Runtime + Send + Sync,
 {
+    submit_directory_with_magic(client, onion, kind, body, SUBMIT_MAGIC).await
+}
+
+/// Like [`submit_directory`], with the submit magic for this network.
+pub async fn submit_directory_with_magic<R>(
+    client: &arti_client::TorClient<R>,
+    onion: &OnionAddress,
+    kind: u8,
+    body: &[u8],
+    magic: &[u8; 4],
+) -> Result<bool, Error>
+where
+    R: Runtime + Send + Sync,
+{
     if body.len() > MAX_QUERY_LEN {
         return Err(Error::Malformed);
     }
@@ -339,7 +392,7 @@ where
         .await
         .map_err(|err| Error::Arti(err.to_string()))?;
     let len = u32::try_from(body.len()).map_err(|_| Error::Malformed)?;
-    stream.write_all(SUBMIT_MAGIC).await?;
+    stream.write_all(magic).await?;
     stream.write_all(&[FRAME_VERSION, kind]).await?;
     stream.write_all(&len.to_le_bytes()).await?;
     stream.write_all(body).await?;
@@ -510,6 +563,25 @@ mod tests {
         assert!(is_discovery_query(QUERY_PEX));
         assert!(!is_discovery_query(QUERY_SEED));
         assert_eq!(SUBMIT_POW_LEASE, 7);
+    }
+
+    #[test]
+    fn mainnet_and_testnet4_directory_magics_differ_and_are_four_bytes() {
+        use super::{
+            query_magic, submit_magic, QUERY_MAGIC, QUERY_MAGIC_MAINNET, SUBMIT_MAGIC,
+            SUBMIT_MAGIC_MAINNET,
+        };
+        assert_eq!(QUERY_MAGIC.len(), 4);
+        assert_eq!(QUERY_MAGIC_MAINNET.len(), 4);
+        assert_eq!(SUBMIT_MAGIC.len(), 4);
+        assert_eq!(SUBMIT_MAGIC_MAINNET.len(), 4);
+        assert_ne!(QUERY_MAGIC, QUERY_MAGIC_MAINNET);
+        assert_ne!(SUBMIT_MAGIC, SUBMIT_MAGIC_MAINNET);
+        assert_ne!(QUERY_MAGIC_MAINNET, SUBMIT_MAGIC_MAINNET);
+        assert_eq!(query_magic(false), QUERY_MAGIC);
+        assert_eq!(query_magic(true), QUERY_MAGIC_MAINNET);
+        assert_eq!(submit_magic(false), SUBMIT_MAGIC);
+        assert_eq!(submit_magic(true), SUBMIT_MAGIC_MAINNET);
     }
 }
 

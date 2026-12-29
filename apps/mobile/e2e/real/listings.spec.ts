@@ -111,6 +111,8 @@ test('publishing a saved draft leaves one listing and no draft', async ({ page, 
   await page.getByRole('button', { name: 'Save draft', exact: true }).click()
   await expect(page.locator('.ob-own-listing.is-draft', { hasText: 'Glaze recipe card' })).toBeVisible()
   await page.getByRole('button', { name: 'Edit draft Glaze recipe card', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Publish listing' })).toBeDisabled()
+  await page.locator('input[type=file][aria-label="Add photos"]').setInputFiles(photos(1, 'recipe'))
   await page.getByRole('button', { name: 'Publish listing' }).click()
   await expect(page.locator('.ob-own-listing', { hasText: 'Glaze recipe card' })).toHaveCount(1)
   await expect(page.locator('.ob-own-listing.is-draft')).toHaveCount(0)

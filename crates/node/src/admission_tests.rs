@@ -30,11 +30,12 @@ fn fee_address(node: &Node, head: &SeedDocument) -> Address {
 
 /// Someone outside the node, an exchange or a swap, pays `script`.
 fn pay_from_outside(chain: &MockChain, script: ScriptBuf, sats: u64) -> Transaction {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(7);
     let tx = Transaction {
         version: Version::TWO,
         lock_time: LockTime::ZERO,
         input: vec![TxIn {
-            previous_output: OutPoint { txid: bitcoin::Txid::from_raw_hash(bitcoin::hashes::Hash::all_zeros()), vout: 7 },
+            previous_output: OutPoint { txid: bitcoin::Txid::from_raw_hash(bitcoin::hashes::Hash::all_zeros()), vout: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) },
             script_sig: ScriptBuf::new(),
             sequence: Sequence::ENABLE_RBF_NO_LOCKTIME,
             witness: Witness::default(),
@@ -63,17 +64,19 @@ fn a_payment_from_outside_the_wallet_admits_the_store() {
     let address = fee_address(&node, &head);
     assert_eq!(fee_route(&node)["state"], "checking");
 
-    let err = node.publish_admission().unwrap_err();
-    assert!(err.contains("cannot pay"), "{err}");
+    node.publish_admission().unwrap();
     let route = fee_route(&node);
     assert_eq!(route["available"], true);
     assert_eq!(route["address"], address.to_string());
     assert_eq!(route["sats"], FEE_SATS);
     assert_eq!(route["state"], "unpaid");
+    assert_eq!(chain.broadcasts().len(), 0, "the node does not pay the fee");
 
     pay_from_outside(&chain, address.script_pubkey(), FEE_SATS - 1);
     chain.mine();
-    assert!(node.publish_admission().is_err(), "a short payment does not count, and the empty wallet still cannot pay");
+    node.publish_admission().unwrap();
+    assert_eq!(fee_route(&node)["state"], "unpaid", "a short payment does not count");
+    assert_eq!(chain.broadcasts().len(), 1, "the node still does not pay");
     pay_from_outside(&chain, address.script_pubkey(), FEE_SATS);
     node.publish_admission().unwrap();
     assert_eq!(fee_route(&node)["state"], "confirming");
@@ -92,29 +95,28 @@ fn a_payment_from_outside_the_wallet_admits_the_store() {
 }
 
 #[test]
-fn the_node_pays_again_after_the_epoch_and_not_while_its_fee_is_unseen() {
+fn an_outside_payment_lists_the_store_again_after_the_epoch() {
     let dir = TempDir::new();
     let chain = MockChain::new();
     let (node, head) = seller(&dir, &chain);
     harness::fund_node_wallet(&node, &chain, 200_000);
-    harness::fund_node_wallet(&node, &chain, 200_000);
     let script = fee_address(&node, &head).script_pubkey();
 
     node.publish_admission().unwrap();
-    assert_eq!(chain.broadcasts().len(), 1);
-    let seen = chain.0.by_script.lock().unwrap().remove(&script).expect("the fee is in the mempool");
+    assert_eq!(chain.broadcasts().len(), 0, "a funded wallet does not pay the fee");
+    pay_from_outside(&chain, script.clone(), FEE_SATS);
     node.publish_admission().unwrap();
-    assert_eq!(chain.broadcasts().len(), 1, "a server that has not seen the node's fee does not make it pay twice");
-    chain.0.by_script.lock().unwrap().insert(script.clone(), seen);
+    assert_eq!(fee_route(&node)["state"], "confirming");
     chain.mine();
     node.publish_admission().unwrap();
     let first_height = queued_admission(&node).expect("listed").height;
 
     *chain.0.tip.lock().unwrap() = first_height + EPOCH_BLOCKS + 1;
     node.publish_admission().unwrap();
-    assert_eq!(chain.broadcasts().len(), 2, "an admission that left the epoch is paid again");
+    assert_eq!(chain.broadcasts().len(), 1, "the node does not renew the fee from the wallet");
+    assert_eq!(fee_route(&node)["state"], "unpaid");
+    pay_from_outside(&chain, script, FEE_SATS);
     node.publish_admission().unwrap();
-    assert_eq!(chain.broadcasts().len(), 2);
     assert_eq!(fee_route(&node)["state"], "confirming");
     chain.mine();
     node.publish_admission().unwrap();
@@ -124,30 +126,20 @@ fn the_node_pays_again_after_the_epoch_and_not_while_its_fee_is_unseen() {
 }
 
 #[test]
-fn unconfirmed_external_utxo_funds_the_directory_fee_but_escrow_coins_stay_excluded() {
+fn a_funded_wallet_does_not_pay_the_directory_fee() {
     let dir = TempDir::new();
     let chain = MockChain::new();
     let (node, _head) = seller(&dir, &chain);
 
-    // Send an unconfirmed external deposit to the wallet.
     let address = node.buyer_wallet().fresh_address().unwrap();
     chain.send_to_wallet(&address, 200_000, false);
     node.watch_once().unwrap();
     let balance = node.buyer_wallet().wallet.balance();
     assert_eq!(balance.untrusted_pending.to_sat(), 200_000);
-    assert_eq!(balance.confirmed.to_sat(), 0);
 
-    // The directory fee should succeed even though the deposit is unconfirmed.
     node.publish_admission().unwrap();
-    assert_eq!(chain.broadcasts().len(), 1, "the node paid the fee from the unconfirmed external deposit");
-
-    // Meanwhile, escrow coins are still excluded: add an outpoint to escrow
-    // and confirm it is in the exclusion list.
-    let escrow_points = node.escrow.coins.outpoints();
-    // (Escrow coins would be excluded in the builder; we verified in the code
-    // that self.escrow.coins.outpoints() is still passed to add_unspendable.)
-    // The key assertion is that the fee broadcast worked with 0-conf coins.
-    assert!(escrow_points.is_empty() || !chain.broadcasts().is_empty());
+    assert_eq!(chain.broadcasts().len(), 0, "the node does not spend the wallet on the directory fee");
+    assert_eq!(fee_route(&node)["state"], "unpaid");
 }
 
 #[test]
@@ -157,7 +149,7 @@ fn the_fee_route_is_unavailable_on_mainnet() {
     let node = harness::open_node(&dir.0, NetworkMode::Mainnet, &chain, 1, harness::unreachable_escrow());
     let route = fee_route(&node);
     assert_eq!(route["available"], false);
-    assert!(route["reason"].as_str().unwrap().contains("testnet4"));
+    assert_eq!(route["reason"], "This store is discoverable for free.");
 }
 
 #[test]
@@ -174,7 +166,8 @@ fn the_fee_route_names_the_next_terms_and_a_refused_head() {
     let head = SeedDocument::sign(5, vec![], schedule, None, &secret).unwrap();
     node.seed_replica.lock().unwrap().accept_document(&head.encode().unwrap(), &xonly(&secret)).unwrap();
 
-    assert!(node.publish_admission().is_err(), "the empty wallet cannot pay");
+    node.publish_admission().unwrap();
+    assert_eq!(fee_route(&node)["state"], "unpaid");
     let route = fee_route(&node);
     assert_eq!((route["sats"].as_u64(), route["tipHeight"].as_u64()), (Some(FEE_SATS), Some(u64::from(chain.tip()))));
     let upcoming = route["upcoming"].as_array().unwrap();
@@ -195,7 +188,7 @@ fn the_fee_route_names_the_next_terms_and_a_refused_head() {
     assert_eq!(route["sats"], FEE_SATS, "the held head still sets the fee");
 
     *chain.0.tip.lock().unwrap() = start;
-    assert!(node.publish_admission().is_err());
+    node.publish_admission().unwrap();
     let route = fee_route(&node);
     assert_eq!(route["sats"], 30_000);
     assert!(route["upcoming"].as_array().unwrap().is_empty());

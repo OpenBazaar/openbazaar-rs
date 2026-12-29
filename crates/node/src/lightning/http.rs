@@ -6,6 +6,7 @@
 //! | `GET /ln/stores` | any | | which stores take Lightning, and the LSP notice |
 //! | `PUT /ln/stores` | any (own store: unlocked) | `{seller, accept, acknowledgeLsp?}` | the same, after the record is signed again; 409 with `lspNotice` until acknowledged |
 //! | `POST /ln/address` | any | | a fresh address of LDK's on-chain wallet |
+//! | `POST /ln/invoice` | any | `{amountSats, description?}` | a BOLT11 receive invoice for wallet funding |
 //! | `POST /ln/channels` | unlocked | `{peer, sats, passphrase}` | `{channelId}` |
 //! | `POST /ln/channels/{id}/close` | unlocked | `{passphrase, force?}` | `{closing: true}` |
 //! | `POST /ln/sweep` | unlocked | `{passphrase}` | `{txid, address}` (to the node wallet) |
@@ -85,6 +86,14 @@ pub(crate) fn response(node: &Node, client: &Client, head: &str, method: &str, p
             Some(Err(err)) => json_error("502 Bad Gateway", &err.to_string(), origin),
             None => json_error("503 Service Unavailable", "The Lightning node is not running.", origin),
         },
+        // Wallet funding invoice (on-ramp / Receive). Not tied to an order.
+        ("POST", "/invoice") => match read_body(body, &["amountSats", "description"], origin) {
+            Ok(map) => match receive_invoice(node, &map, origin) {
+                Ok(value) => json_body("200 OK", &value, origin),
+                Err(response) => response,
+            },
+            Err(response) => response,
+        },
         ("POST", "/channels") => match read_body(body, &["peer", "sats", "passphrase"], origin) {
             Ok(map) => {
                 let sats = map.get("sats").and_then(Value::as_u64).unwrap_or(0);
@@ -153,6 +162,44 @@ pub(crate) fn response(node: &Node, client: &Client, head: &str, method: &str, p
         },
         _ => json_error("404 Not Found", "not found", origin),
     }
+}
+
+/// A BOLT11 invoice for funding this node's Lightning balance (wallet on-ramp).
+fn receive_invoice(node: &Node, map: &Map<String, Value>, origin: Option<&str>) -> Result<Value, Vec<u8>> {
+    let Some(amount_sats) = map.get("amountSats").and_then(Value::as_u64).filter(|&sats| sats > 0) else {
+        return Err(json_error("400 Bad Request", "Send a positive amountSats.", origin));
+    };
+    let amount_msat = amount_sats
+        .checked_mul(1_000)
+        .ok_or_else(|| json_error("400 Bad Request", "That amount is too large.", origin))?;
+    let description = {
+        let text = text(map, "description").trim();
+        if text.is_empty() {
+            "OpenBazaar wallet receive"
+        } else if text.len() > 120 {
+            return Err(json_error("400 Bad Request", "That description is too long.", origin));
+        } else {
+            text
+        }
+    };
+    let rail = node
+        .ln
+        .rail()
+        .ok_or_else(|| json_error("503 Service Unavailable", "The Lightning node is not running.", origin))?;
+    let invoice = rail
+        .receive(amount_msat, description, super::checkout::INVOICE_SECS)
+        .map_err(|err| json_error("502 Bad Gateway", &err.to_string(), origin))?;
+    Ok(json!({
+        "invoice": invoice.bolt11,
+        "uri": format!("lightning:{}", invoice.bolt11.to_uppercase()),
+        "paymentHash": invoice.payment_hash,
+        "amountMsat": invoice.amount_msat,
+        "amountSats": amount_sats,
+        "expiresAt": invoice.expires_at,
+        "jit": invoice.jit,
+        "lspFeeCapMsat": invoice.lsp_fee_cap_msat,
+        "network": node.ln_network_name(),
+    }))
 }
 
 fn put_store(node: &Node, map: &Map<String, Value>, origin: Option<&str>) -> Vec<u8> {

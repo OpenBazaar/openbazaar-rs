@@ -25,16 +25,16 @@ use std::time::Duration;
 
 use bitcoin::secp256k1::{Secp256k1, SecretKey};
 use openbazaar_protocol::{
-    Admission, AdmissionIndex, Catalog, CatalogIndex, Listing, PublishingLease, SeedDocument, Store,
-    StoreId, ADMISSION_LEN,
+    Admission, AdmissionIndex, Catalog, CatalogIndex, Listing, PublishingLease, SeedDocument,
+    Store, StoreId, ADMISSION_LEN,
 };
 use serde_json::{json, Value};
 
 use crate::directory_head::Heads;
 use crate::discovery_transport::DirectoryTransport;
 use crate::http::{json_body, json_error, local_guard, Client};
+use crate::network::NetworkMode;
 use crate::orders::OrderError;
-use crate::seeds::DOCUMENT_KEY;
 use crate::{listing_value, Error, Node};
 
 /// One compiled introduction. A checksum that Arti refuses is "down": the
@@ -128,6 +128,12 @@ fn submit_record(
     body: &[u8],
 ) -> Result<bool, String> {
     transport.submit(onion, kind, body)
+}
+
+/// A rejected record or a reply the introduction did answer is not a reason
+/// to skip the rest of that introduction's submissions.
+fn submission_transport_failed(err: &str) -> bool {
+    err != "malformed directory submission reply" && err != "directory submission too large"
 }
 
 fn ask(
@@ -232,6 +238,7 @@ fn page_cap() -> usize {
 
 pub(crate) struct Replica {
     dir: PathBuf,
+    network: NetworkMode,
     heads: Heads,
     followed: BTreeSet<[u8; 32]>,
     /// Store keys submitted before admissions existed. Not a way to join.
@@ -273,15 +280,20 @@ impl Held for RefCell<&mut Replica> {
 }
 
 impl Replica {
-    pub(crate) fn open(dir: &Path) -> Result<Self, Error> {
+    pub(crate) fn open(dir: &Path, network: NetworkMode) -> Result<Self, Error> {
         let dir = dir.join("directory");
         fs::create_dir_all(dir.join("stores")).map_err(|err| Error::Detail(err.to_string()))?;
         fs::create_dir_all(dir.join("listings")).map_err(|err| Error::Detail(err.to_string()))?;
         fs::create_dir_all(dir.join("admissions")).map_err(|err| Error::Detail(err.to_string()))?;
         fs::create_dir_all(dir.join("indexes")).map_err(|err| Error::Detail(err.to_string()))?;
+        let heads = match crate::seeds::document_key(network) {
+            Some(key) => Heads::load(&dir, key),
+            None => Heads::load_unkeyed(&dir),
+        };
         let mut replica = Self {
-            heads: Heads::load(&dir, &DOCUMENT_KEY),
+            heads,
             dir,
+            network,
             followed: BTreeSet::new(),
             inbox: BTreeSet::new(),
             admissions: BTreeMap::new(),
@@ -317,7 +329,7 @@ impl Replica {
                 .take(openbazaar_protocol::MAX_INTRODUCTIONS)
                 .cloned()
                 .collect(),
-            _ => crate::seeds::INTRODUCTIONS
+            _ => crate::seeds::introductions(self.network)
                 .iter()
                 .map(|onion| (*onion).to_string())
                 .collect(),
@@ -1566,7 +1578,10 @@ impl Node {
     pub fn set_admission_signer(&self, secret_bytes: [u8; 32]) -> Result<(), String> {
         let secret = SecretKey::from_slice(&secret_bytes)
             .map_err(|_| "the admission signing key is not a valid secret key".to_string())?;
-        if secret.x_only_public_key(&Secp256k1::new()).0.serialize() != DOCUMENT_KEY {
+        let Some(expected) = crate::seeds::document_key(self.network) else {
+            return Err("no shipped directory operator for this network".into());
+        };
+        if secret.x_only_public_key(&Secp256k1::new()).0.serialize() != *expected {
             return Err(
                 "the admission signing key does not match the directory key shipped in this binary"
                     .into(),
@@ -1604,6 +1619,7 @@ impl Node {
         let transport = DirectoryTransport::open(
             &self.data_dir.join("tor-client"),
             self.directory_proxy().as_deref(),
+            self.network == crate::NetworkMode::Mainnet,
         )?;
         eprintln!(
             "ob-node: directory transport {:?} arti_opens={}",
@@ -1618,6 +1634,21 @@ impl Node {
             .unwrap_or(transport))
     }
 
+    /// Wait until this node's sale onion is known, so the first discovery
+    /// pass does not dial the introduction this process is about to publish.
+    pub(crate) fn wait_for_own_onion(&self, stop: &AtomicBool) {
+        let saved = self.data_dir.join("onion.address");
+        if !saved.is_file() && !self.remote.onion_configured() {
+            return;
+        }
+        for _ in 0..40 {
+            if stop.load(Ordering::Relaxed) || self.remote.services.sale_onion().is_some() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
+    }
+
     pub(crate) fn own_onions(&self) -> Vec<String> {
         let mut onions = Vec::new();
         if let Some(onion) = self.advertised_onion() {
@@ -1626,6 +1657,14 @@ impl Node {
         if let Some(onion) = self.remote.services.sale_onion() {
             if !onions.iter().any(|existing| existing == &onion) {
                 onions.push(onion);
+            }
+        }
+        // The sale onion is registered after the first discovery pass. The
+        // address saved on the previous start is already this node's own.
+        if let Ok(saved) = std::fs::read_to_string(self.data_dir.join("onion.address")) {
+            let saved = saved.trim().to_string();
+            if !saved.is_empty() && !onions.iter().any(|existing| existing == &saved) {
+                onions.push(saved);
             }
         }
         onions
@@ -1657,7 +1696,10 @@ impl Node {
         let Some(secret) = secret else {
             return Ok(None);
         };
-        self.try_issue_admission_index_with(&secret, &DOCUMENT_KEY)
+        let Some(key) = crate::seeds::document_key(self.network) else {
+            return Err("no shipped directory operator for this network".into());
+        };
+        self.try_issue_admission_index_with(&secret, key)
     }
 
     pub(crate) fn try_issue_admission_index_with(
@@ -1740,6 +1782,9 @@ impl Node {
 
     /// Keep a signed store, listing, admission, or a higher head.
     pub(crate) fn directory_submit(&self, kind: u8, body: &[u8]) -> bool {
+        if self.discovery_submit_blocked(kind, body) {
+            return false;
+        }
         let tip = if kind == tormail::SUBMIT_DOCUMENT {
             self.chain.tip_height().ok()
         } else {
@@ -1753,14 +1798,16 @@ impl Node {
             match kind {
                 tormail::SUBMIT_STORE => replica.accept_store(body).map(|_| ()),
                 tormail::SUBMIT_LISTING => replica.accept_listing(body),
-                tormail::SUBMIT_DOCUMENT => replica
-                    .accept_document_at(body, &DOCUMENT_KEY, tip)
-                    .map(|_| ()),
+                tormail::SUBMIT_DOCUMENT => match crate::seeds::document_key(self.network) {
+                    Some(key) => replica.accept_document_at(body, key, tip).map(|_| ()),
+                    None => Err("no shipped directory operator for this network".into()),
+                },
                 tormail::SUBMIT_ADMISSION => replica.accept_admission(body).map(|_| ()),
                 tormail::SUBMIT_CATALOG_INDEX => replica.accept_catalog_index(body),
-                tormail::SUBMIT_ADMISSION_INDEX => {
-                    replica.accept_admission_index(body, &DOCUMENT_KEY)
-                }
+                tormail::SUBMIT_ADMISSION_INDEX => match crate::seeds::document_key(self.network) {
+                    Some(key) => replica.accept_admission_index(body, key),
+                    None => Err("no shipped directory operator for this network".into()),
+                },
                 tormail::SUBMIT_POW_LEASE => Ok(()),
                 _ => Err("unknown directory submission".into()),
             }
@@ -1792,6 +1839,29 @@ impl Node {
             self.refresh_market();
         }
         accepted.is_ok()
+    }
+
+    fn discovery_submit_blocked(&self, kind: u8, body: &[u8]) -> bool {
+        let id = match kind {
+            tormail::SUBMIT_STORE => Store::decode(body).ok().map(|store| *store.id.as_bytes()),
+            tormail::SUBMIT_LISTING => Listing::decode(body)
+                .ok()
+                .map(|listing| *listing.store_id.as_bytes()),
+            tormail::SUBMIT_CATALOG_INDEX => {
+                CatalogIndex::decode(body).ok().map(|index| index.store_id)
+            }
+            tormail::SUBMIT_POW_LEASE => PublishingLease::decode(body)
+                .ok()
+                .map(|lease| lease.store_id),
+            _ => None,
+        };
+        let Some(id) = id else {
+            return false;
+        };
+        self.discovery
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .is_blocked(&id)
     }
 
     /// Mirror free catalog submissions into the discovery collection.
@@ -1838,7 +1908,9 @@ impl Node {
             tormail::SUBMIT_POW_LEASE => {
                 let lease = PublishingLease::decode(body).map_err(|err| err.to_string())?;
                 let id = lease.store_id;
-                let before = discovery.live_lease(&id).and_then(|have| have.encode().ok());
+                let before = discovery
+                    .live_lease(&id)
+                    .and_then(|have| have.encode().ok());
                 discovery.keep_lease(lease)?;
                 Ok(before.as_deref() != Some(body))
             }
@@ -1889,7 +1961,8 @@ impl Node {
                 .lock()
                 .unwrap_or_else(|err| err.into_inner());
             for onion in peers {
-                if let Err(err) = push.enqueue(&onion, store.clone(), index.clone(), listings.clone())
+                if let Err(err) =
+                    push.enqueue(&onion, store.clone(), index.clone(), listings.clone())
                 {
                     eprintln!("ob-node: discovery relay enqueue {onion}: {err}");
                 }
@@ -1904,7 +1977,8 @@ impl Node {
             tormail::SUBMIT_STORE => {
                 let store = Store::decode(body).map_err(|err| err.to_string())?;
                 let id = *store.id.as_bytes();
-                let (sequence, hash) = match discovery.get(&id).and_then(|have| have.index.as_ref()) {
+                let (sequence, hash) = match discovery.get(&id).and_then(|have| have.index.as_ref())
+                {
                     Some(index) => (index.sequence, crate::discovery::index_hash(index)?),
                     None => (0, [0u8; 32]),
                 };
@@ -1965,12 +2039,19 @@ impl Node {
                 .unwrap_or_else(|err| err.into_inner());
             (replica.head(), replica.admissions())
         };
-        let live = crate::admission::live_admissions(
-            self.chain.as_ref(),
-            self.network,
-            head.as_ref(),
-            &admissions,
-        );
+        let live = if self.bitcoin_on() {
+            crate::admission::live_admissions(
+                self.chain.as_ref(),
+                self.network,
+                head.as_ref(),
+                &admissions,
+            )
+        } else {
+            admissions
+                .into_iter()
+                .map(|admission| admission.store_id)
+                .collect()
+        };
         self.seed_replica
             .lock()
             .unwrap_or_else(|err| err.into_inner())
@@ -2030,12 +2111,10 @@ impl Node {
             .discovery_curation
             .lock()
             .unwrap_or_else(|err| err.into_inner());
-        if curation
-            .directories()
-            .iter()
-            .any(|dir| dir.key == DOCUMENT_KEY)
-        {
-            curation.set_listed(DOCUMENT_KEY, listed_for_curation);
+        if let Some(key) = crate::seeds::document_key(self.network) {
+            if curation.directories().iter().any(|dir| dir.key == *key) {
+                curation.set_listed(*key, listed_for_curation);
+            }
         }
     }
 
@@ -2190,6 +2269,7 @@ impl Node {
         // Fast ramp on startup (same shape as the mesh), then settle at 60s.
         const INTRO_BOOTSTRAP_SECS: &[u64] = &[2, 5, 10, 20];
         const INTRO_PASS_SECS: u64 = 60;
+        self.wait_for_own_onion(stop);
         while !stop.load(Ordering::Relaxed) {
             let sources = self.pass_introductions(origin);
             origin = origin.saturating_add(PASS_ATTEMPTS);
@@ -2232,8 +2312,11 @@ impl Node {
     fn flush_outbox(&self, sources: &[Introduction]) {
         // Free catalog publish is independent of the directory fee. Queue the
         // current store + OBCX even when admission is unpaid or there is no head.
-        if let Err(err) = self.queue_catalog_index() {
-            eprintln!("ob-node: free catalog: {err}");
+        // Buyers and stores with no listings stay unpublished.
+        if self.should_publish_own_store() {
+            if let Err(err) = self.queue_catalog_index() {
+                eprintln!("ob-node: free catalog: {err}");
+            }
         }
         if let Err(err) = self.ensure_own_publishing_lease_blocking() {
             eprintln!("ob-node: publishing lease: {err}");
@@ -2254,49 +2337,58 @@ impl Node {
                 replica.outbox_listings(),
             )
         };
+        let publish = self.should_publish_own_store();
+        let mut unreachable = std::collections::BTreeSet::new();
         for source in sources {
-            if let Some(bytes) = &pow_lease {
-                if let Err(err) = submit_record(
-                    &source.transport,
-                    &source.onion,
-                    tormail::SUBMIT_POW_LEASE,
-                    bytes,
-                ) {
-                    eprintln!("ob-node: submit publishing lease to {}: {err}", source.onion);
+            if unreachable.contains(&source.onion) {
+                continue;
+            }
+            let mut transport_failed = None;
+            for (kind, bytes) in [
+                (tormail::SUBMIT_POW_LEASE, pow_lease.as_ref()),
+                (tormail::SUBMIT_STORE, store.as_ref()),
+                (tormail::SUBMIT_ADMISSION, admission.as_ref()),
+                (tormail::SUBMIT_CATALOG_INDEX, catalog_index.as_ref()),
+            ] {
+                if !publish
+                    && matches!(
+                        kind,
+                        tormail::SUBMIT_POW_LEASE
+                            | tormail::SUBMIT_STORE
+                            | tormail::SUBMIT_CATALOG_INDEX
+                    )
+                {
+                    continue;
+                }
+                let Some(bytes) = bytes else { continue };
+                match submit_record(&source.transport, &source.onion, kind, bytes) {
+                    Ok(true) => {}
+                    Ok(false) => eprintln!(
+                        "ob-node: introduction {} rejected a directory record. Later records are still sent.",
+                        source.onion
+                    ),
+                    Err(err) if submission_transport_failed(&err) => {
+                        transport_failed = Some(err);
+                        break;
+                    }
+                    Err(err) => eprintln!(
+                        "ob-node: introduction {} did not keep a directory record: {err}. Later records are still sent.",
+                        source.onion
+                    ),
                 }
             }
-            if let Some(bytes) = &store {
-                if let Err(err) = submit_record(
-                    &source.transport,
-                    &source.onion,
-                    tormail::SUBMIT_STORE,
-                    bytes,
-                ) {
-                    eprintln!("ob-node: submit store to {}: {err}", source.onion);
-                }
-            }
-            if let Some(bytes) = &admission {
-                if let Err(err) = submit_record(
-                    &source.transport,
-                    &source.onion,
-                    tormail::SUBMIT_ADMISSION,
-                    bytes,
-                ) {
-                    eprintln!("ob-node: submit admission to {}: {err}", source.onion);
-                }
-            }
-            if let Some(bytes) = &catalog_index {
-                if let Err(err) = submit_record(
-                    &source.transport,
-                    &source.onion,
-                    tormail::SUBMIT_CATALOG_INDEX,
-                    bytes,
-                ) {
-                    eprintln!("ob-node: submit catalog index to {}: {err}", source.onion);
-                }
+            if let Some(err) = transport_failed {
+                eprintln!(
+                    "ob-node: introduction {} did not answer: {err}. The node keeps serving, and discovery continues with any replica that answers.",
+                    source.onion
+                );
+                unreachable.insert(source.onion.clone());
             }
         }
         for (name, bytes) in &listings {
+            if !publish {
+                break;
+            }
             let already = self
                 .seed_replica
                 .lock()
@@ -2307,17 +2399,24 @@ impl Node {
             }
             let mut kept = false;
             for source in sources {
-                if submit_record(
+                if unreachable.contains(&source.onion) {
+                    continue;
+                }
+                match submit_record(
                     &source.transport,
                     &source.onion,
                     tormail::SUBMIT_LISTING,
                     bytes,
-                )
-                .ok()
-                    == Some(true)
-                {
-                    kept = true;
-                    break;
+                ) {
+                    Ok(true) => {
+                        kept = true;
+                        break;
+                    }
+                    Ok(false) => {}
+                    Err(err) if submission_transport_failed(&err) => {
+                        unreachable.insert(source.onion.clone());
+                    }
+                    Err(_) => {}
                 }
             }
             if kept {
@@ -2426,7 +2525,13 @@ impl Node {
     pub(crate) fn pull_directory(&self, sources: &[&dyn Source]) -> Result<(), String> {
         let own = *self.own_store.as_bytes();
         let tip = self.chain.tip_height().ok();
-        pull_into(&self.seed_replica, sources, &DOCUMENT_KEY, own, tip)?;
+        let Some(key) = crate::seeds::document_key(self.network) else {
+            self.recheck_admissions();
+            let pull = self.pull_discovery(sources);
+            self.refresh_market();
+            return pull;
+        };
+        pull_into(&self.seed_replica, sources, key, own, tip)?;
         self.recheck_admissions();
         let pull = self.pull_discovery(sources);
         self.refresh_market();
@@ -2496,6 +2601,14 @@ impl Node {
         entry: &crate::discovery::InvEntry,
     ) -> Result<(), String> {
         if entry.store_id == *self.own_store.as_bytes() {
+            return Ok(());
+        }
+        if self
+            .discovery
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .is_blocked(&entry.store_id)
+        {
             return Ok(());
         }
         let needed = self
@@ -2755,6 +2868,17 @@ impl Node {
             .unwrap_or_else(|err| err.into_inner())
             .list_due();
         if due.is_empty() {
+            // A held store is hidden when its lease lapses. Catalog sequence
+            // does not change on renewal, so resubmit the live lease even when
+            // no catalog push is queued. Peers that already hold the store
+            // accept the lease and show the store again.
+            if self.should_publish_own_store() {
+                if let Some(bytes) = pow_lease.as_ref() {
+                    for onion in self.discovery_push_peers() {
+                        let _ = submit_record(&transport, &onion, tormail::SUBMIT_POW_LEASE, bytes);
+                    }
+                }
+            }
             return;
         }
         // Fan out Tor submits to distinct peers in parallel (bounded by job count,
@@ -2782,14 +2906,10 @@ impl Node {
                             == Some(true);
                     }
                     if let Some(bytes) = &index {
-                        ok &= submit_record(
-                            &transport,
-                            &onion,
-                            tormail::SUBMIT_CATALOG_INDEX,
-                            bytes,
-                        )
-                        .ok()
-                            == Some(true);
+                        ok &=
+                            submit_record(&transport, &onion, tormail::SUBMIT_CATALOG_INDEX, bytes)
+                                .ok()
+                                == Some(true);
                     }
                     for bytes in &listings {
                         ok &= submit_record(&transport, &onion, tormail::SUBMIT_LISTING, bytes)
@@ -2940,15 +3060,16 @@ impl Node {
         let mut rows: Vec<([u8; 32], Option<CatalogIndex>)> = discovery
             .stores()
             .iter()
+            .filter(|(id, _)| discovery.visible(id))
             .map(|(id, have)| (*id, have.index.clone()))
             .collect();
         if let Some(store) = self.own_record() {
             let id = *store.id.as_bytes();
-            if !rows.iter().any(|(have, _)| have == &id) {
+            if self.should_publish_own_store() && !rows.iter().any(|(have, _)| have == &id) {
                 let lease_ok = !require_pow
-                    || discovery.live_lease(&id).is_some_and(|lease| {
-                        lease.verify_for(&id, min_difficulty, now).is_ok()
-                    });
+                    || discovery
+                        .live_lease(&id)
+                        .is_some_and(|lease| lease.verify_for(&id, min_difficulty, now).is_ok());
                 if lease_ok {
                     let index = self
                         .seed_replica
@@ -3075,6 +3196,9 @@ impl Node {
         if !policy.require_pow {
             return Ok(());
         }
+        if !self.should_publish_own_store() {
+            return Ok(());
+        }
         let Some(secret) = self.own_signing_key() else {
             return Ok(());
         };
@@ -3084,19 +3208,25 @@ impl Node {
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .live_lease(&own_id);
-        if let Some(lease) = existing {
-            // keep_lease writes the lease file even when the own store is not in
-            // the discovery map. Reuse that lease instead of reminting on every
-            // catalog publish (20-bit PoW stalls the single-threaded HTTP server).
-            let bytes = lease.encode().map_err(|err| err.to_string())?;
-            let replica = self
-                .seed_replica
-                .lock()
-                .unwrap_or_else(|err| err.into_inner());
-            if replica.read_outbox("pow-lease").as_deref() != Some(bytes.as_slice()) {
-                replica.write_outbox("pow-lease", &bytes)?;
+        let renew_before = policy.epoch_secs.saturating_div(4).clamp(60, 24 * 3600);
+        let now = crate::discovery_quota::unix_now();
+        if let Some(ref lease) = existing {
+            if lease.expires_at.saturating_sub(now) > renew_before {
+                // keep_lease writes the lease file even when the own store is not in
+                // the discovery map. Reuse that lease instead of reminting on every
+                // catalog publish (20-bit PoW stalls the single-threaded HTTP server).
+                let bytes = lease.encode().map_err(|err| err.to_string())?;
+                let replica = self
+                    .seed_replica
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner());
+                if replica.read_outbox("pow-lease").as_deref() != Some(bytes.as_slice()) {
+                    replica.write_outbox("pow-lease", &bytes)?;
+                }
+                return Ok(());
             }
-            return Ok(());
+            // Still live, but close to expiry. Mint the next epoch in the
+            // background so the store stays advertised across the boundary.
         }
         if self.pow_mint_inflight.swap(true, Ordering::AcqRel) {
             // Another thread is already grinding; HTTP returns immediately.
@@ -3106,9 +3236,16 @@ impl Node {
         let difficulty = policy.min_difficulty;
         let epoch_secs = policy.epoch_secs;
         let inflight = Arc::clone(&self.pow_mint_inflight);
+        let current = existing;
         thread::spawn(move || {
             let now = crate::discovery_quota::unix_now();
-            match PublishingLease::mint(&secret, difficulty, epoch_secs, now) {
+            let minted = match current {
+                Some(lease) if lease.expires_at > now => {
+                    PublishingLease::renew(&secret, difficulty, epoch_secs, &lease)
+                }
+                _ => PublishingLease::mint(&secret, difficulty, epoch_secs, now),
+            };
+            match minted {
                 Ok(lease) => {
                     *slot.lock().unwrap_or_else(|err| err.into_inner()) = Some(lease);
                 }
@@ -3130,7 +3267,7 @@ impl Node {
             .unwrap_or_else(|err| err.into_inner())
             .policy()
             .clone();
-        if !policy.require_pow {
+        if !policy.require_pow || !self.should_publish_own_store() {
             return Ok(());
         }
         let own_id = *self.own_store.as_bytes();
@@ -3159,16 +3296,16 @@ impl Node {
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .live_lease(&own_id);
+        let now = crate::discovery_quota::unix_now();
         if existing.is_some() {
             return self.ensure_own_publishing_lease();
         }
-        let now = crate::discovery_quota::unix_now();
-        let lease = PublishingLease::mint(
-            &secret,
-            policy.min_difficulty,
-            policy.epoch_secs,
-            now,
-        )
+        let lease = match existing {
+            Some(lease) if lease.expires_at > now => {
+                PublishingLease::renew(&secret, policy.min_difficulty, policy.epoch_secs, &lease)
+            }
+            _ => PublishingLease::mint(&secret, policy.min_difficulty, policy.epoch_secs, now),
+        }
         .map_err(|err| err.to_string())?;
         let bytes = lease.encode().map_err(|err| err.to_string())?;
         self.discovery
@@ -3373,6 +3510,9 @@ impl Node {
     /// The record is whatever this node has signed, including its onion.
     /// Writing again refreshes those files. Flush leaves them and retries.
     pub(crate) fn queue_outbox(&self, listing: &Listing) -> Result<(), String> {
+        if !self.should_publish_own_store() {
+            return Ok(());
+        }
         let store = self
             .own_record()
             .ok_or_else(|| "the own store has no signed record yet".to_string())?;
@@ -3387,6 +3527,9 @@ impl Node {
     /// The catalog lock is not held across the replica lock. An unchanged
     /// catalog keeps its sequence.
     pub(crate) fn queue_catalog_index(&self) -> Result<(), String> {
+        if !self.should_publish_own_store() {
+            return Ok(());
+        }
         let Some(secret) = self.own_signing_key() else {
             return Ok(());
         };
@@ -3528,11 +3671,17 @@ impl Node {
             replica
                 .save_listing(*hash.as_bytes(), &listing)
                 .map_err(OrderError::Failed)?;
+        }
+        self.catalog_mut().listings.push(listing.clone());
+        if self.should_publish_own_store() {
+            let replica = self
+                .seed_replica
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
             replica
                 .queue_outbox(&store, &listing)
                 .map_err(OrderError::Failed)?;
         }
-        self.catalog_mut().listings.push(listing.clone());
         self.queue_catalog_index().map_err(OrderError::Failed)?;
         listing_value(&self.catalog(), &listing).map_err(|err| OrderError::Failed(err.to_string()))
     }
@@ -3542,9 +3691,21 @@ impl Node {
 /// verifies under the shipped key and extends the held terms. `dir` is one
 /// network's data directory (`…/testnet4`). No chain is asked, so a head that
 /// drops terms is not taken here.
-pub(crate) fn pull_onions(dir: &Path, onions: &[String]) -> Result<(u64, Vec<String>), String> {
-    let mut replica = Replica::open(dir).map_err(|err| err.to_string())?;
-    let transport = DirectoryTransport::open(&dir.join("tor-client"), None)?;
+pub(crate) fn pull_onions(
+    dir: &Path,
+    onions: &[String],
+    network: NetworkMode,
+) -> Result<(u64, Vec<String>), String> {
+    let key = crate::seeds::document_key(network).ok_or_else(|| {
+        "this network has no shipped directory operator; fetch-seed cannot verify a head"
+            .to_string()
+    })?;
+    let mut replica = Replica::open(dir, network).map_err(|err| err.to_string())?;
+    let transport = DirectoryTransport::open(
+        &dir.join("tor-client"),
+        None,
+        network == NetworkMode::Mainnet,
+    )?;
     let sources: Vec<Introduction> = onions
         .iter()
         .map(|onion| Introduction {
@@ -3560,7 +3721,7 @@ pub(crate) fn pull_onions(dir: &Path, onions: &[String]) -> Result<(u64, Vec<Str
         .iter()
         .map(|source| source as &dyn Source)
         .collect();
-    replica.pull(&refs, &DOCUMENT_KEY, [0u8; 32])?;
+    replica.pull(&refs, key, [0u8; 32])?;
     let document = replica
         .head()
         .ok_or_else(|| "no introduction returned a document".to_string())?;
@@ -3572,9 +3733,12 @@ pub(crate) fn pull_onions(dir: &Path, onions: &[String]) -> Result<(u64, Vec<Str
 }
 
 /// Read `(head_sequence, next_snapshot_sequence, admitted_store_ids)` from the
-/// directory replica stored in `dir` (`…/testnet4`).
-pub(crate) fn replica_admission_state(dir: &Path) -> Result<(u64, u64, Vec<[u8; 32]>), String> {
-    Replica::open(dir)
+/// directory replica stored in `dir` (`…/testnet4` or `…/mainnet`).
+pub(crate) fn replica_admission_state(
+    dir: &Path,
+    network: NetworkMode,
+) -> Result<(u64, u64, Vec<[u8; 32]>), String> {
+    Replica::open(dir, network)
         .map_err(|err| err.to_string())?
         .admission_state()
 }
@@ -3584,12 +3748,19 @@ pub(crate) fn submit_admission_index(
     dir: &Path,
     onions: &[String],
     bytes: &[u8],
+    network: NetworkMode,
 ) -> Result<Vec<(String, bool)>, String> {
+    let key = crate::seeds::document_key(network).ok_or_else(|| {
+        "this network has no shipped directory operator; an admission snapshot cannot be verified"
+            .to_string()
+    })?;
     let index = AdmissionIndex::decode(bytes).map_err(|err| err.to_string())?;
-    index
-        .verify_signer(&DOCUMENT_KEY)
-        .map_err(|err| err.to_string())?;
-    let transport = DirectoryTransport::open(&dir.join("tor-client"), None)?;
+    index.verify_signer(key).map_err(|err| err.to_string())?;
+    let transport = DirectoryTransport::open(
+        &dir.join("tor-client"),
+        None,
+        network == NetworkMode::Mainnet,
+    )?;
     let mut results = Vec::with_capacity(onions.len());
     for onion in onions {
         let kept = submit_record(&transport, onion, tormail::SUBMIT_ADMISSION_INDEX, bytes)?;
@@ -3824,6 +3995,7 @@ pub(crate) fn listing_publish_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chain::ChainSource;
     use crate::harness::TempDir;
     use openbazaar_protocol::{
         fixture_catalog, secret_from_label, xonly, Admission, ContentLabel, DirectoryTerms,
@@ -3904,7 +4076,7 @@ mod tests {
         };
 
         let dir = TempDir::new();
-        let mut peer = Replica::open(&dir.0).unwrap();
+        let mut peer = Replica::open(&dir.0, crate::NetworkMode::Testnet4).unwrap();
         peer.follow(*store.id.as_bytes()).unwrap();
         peer.pull(&[&stopped, &high], &key, [0u8; 32]).unwrap();
         assert_eq!(peer.head().unwrap().sequence, 5);
@@ -3927,9 +4099,9 @@ mod tests {
         drop(peer);
         // The document file is signed by the test key, not DOCUMENT_KEY, so a
         // reload ignores it. Following the store is what keeps it in the index.
-        let mut kept = Replica::open(&dir.0).unwrap();
+        let mut kept = Replica::open(&dir.0, crate::NetworkMode::Testnet4).unwrap();
         kept.follow(*store.id.as_bytes()).unwrap();
-        let reloaded = Replica::open(&dir.0).unwrap();
+        let reloaded = Replica::open(&dir.0, crate::NetworkMode::Testnet4).unwrap();
         let mut fresh = Catalog {
             stores: vec![],
             moderator: catalog.moderator.clone(),
@@ -4285,6 +4457,7 @@ mod tests {
                 accepts_xmr: false,
                 accepts_lightning: false,
                 accepts_zec: false,
+                accepts_bitcoin: true,
             },
             &secret,
         )
@@ -4313,7 +4486,7 @@ mod tests {
         let named =
             SeedDocument::sign(2, vec![onion('a'), onion('b')], terms, None, &secret).unwrap();
         let intro_dir = TempDir::new();
-        let mut intro = Replica::open(&intro_dir.0).unwrap();
+        let mut intro = Replica::open(&intro_dir.0, crate::NetworkMode::Testnet4).unwrap();
         intro
             .accept_document(&empty.encode().unwrap(), &key)
             .unwrap();
@@ -4333,7 +4506,7 @@ mod tests {
         assert!(intro.accept_listing(&tampered).is_err());
 
         let peer_dir = TempDir::new();
-        let mut peer = Replica::open(&peer_dir.0).unwrap();
+        let mut peer = Replica::open(&peer_dir.0, crate::NetworkMode::Testnet4).unwrap();
         peer.pull(&[&intro], &key, [0u8; 32]).unwrap();
         assert!(
             peer.stores.is_empty(),
@@ -4342,7 +4515,7 @@ mod tests {
         assert_eq!(peer.head().unwrap().sequence, 1);
 
         let other_dir = TempDir::new();
-        let mut other = Replica::open(&other_dir.0).unwrap();
+        let mut other = Replica::open(&other_dir.0, crate::NetworkMode::Testnet4).unwrap();
         other
             .accept_document(&empty.encode().unwrap(), &key)
             .unwrap();
@@ -4430,6 +4603,7 @@ mod tests {
                 accepts_xmr: false,
                 accepts_lightning: false,
                 accepts_zec: false,
+                accepts_bitcoin: true,
             },
             &secret,
         )
@@ -4517,9 +4691,33 @@ mod tests {
 
     #[test]
     fn the_shipped_introductions_are_v3_onions() {
-        for onion in crate::seeds::INTRODUCTIONS {
+        for onion in crate::seeds::INTRODUCTIONS
+            .iter()
+            .chain(crate::seeds::MAINNET_INTRODUCTIONS.iter())
+        {
             tormail::OnionAddress::parse(onion).unwrap();
         }
+    }
+
+    #[test]
+    fn mainnet_replica_bootstraps_mainnet_introductions_not_testnet4() {
+        let dir = TempDir::new();
+        let replica = Replica::open(&dir.0, crate::NetworkMode::Mainnet).unwrap();
+        let hosts = replica.introduction_hosts();
+        assert_eq!(
+            hosts,
+            crate::seeds::MAINNET_INTRODUCTIONS
+                .iter()
+                .map(|onion| (*onion).to_string())
+                .collect::<Vec<_>>()
+        );
+        for host in &hosts {
+            assert!(
+                !crate::seeds::INTRODUCTIONS.contains(&host.as_str()),
+                "mainnet must not dial testnet4 introductions: {host}"
+            );
+        }
+        assert!(replica.head().is_none());
     }
 
     fn terms_for(secret: &bitcoin::secp256k1::SecretKey) -> DirectoryTerms {
@@ -4548,7 +4746,7 @@ mod tests {
         )
         .unwrap();
         let dir = TempDir::new();
-        let mut intro = Replica::open(&dir.0).unwrap();
+        let mut intro = Replica::open(&dir.0, crate::NetworkMode::Testnet4).unwrap();
         assert_eq!(
             intro.introduction_hosts(),
             crate::seeds::INTRODUCTIONS
@@ -4571,7 +4769,7 @@ mod tests {
             .iter()
             .any(|onion| *onion == third));
         let peer_dir = TempDir::new();
-        let mut peer = Replica::open(&peer_dir.0).unwrap();
+        let mut peer = Replica::open(&peer_dir.0, crate::NetworkMode::Testnet4).unwrap();
         peer.accept_document(&next.encode().unwrap(), &key).unwrap();
         assert_eq!(peer.introduction_hosts(), next.introductions);
         assert!(peer
@@ -4591,7 +4789,7 @@ mod tests {
             up: true,
         };
         let fresh_dir = TempDir::new();
-        let mut fresh = Replica::open(&fresh_dir.0).unwrap();
+        let mut fresh = Replica::open(&fresh_dir.0, crate::NetworkMode::Testnet4).unwrap();
         fresh.pull(&[&down, &up, &up], &key, [0u8; 32]).unwrap();
         assert_eq!(
             fresh.head().unwrap().sequence,
@@ -4631,6 +4829,7 @@ mod tests {
                 accepts_xmr: false,
                 accepts_lightning: false,
                 accepts_zec: false,
+                accepts_bitcoin: true,
             },
             &secret,
         )
@@ -4689,7 +4888,7 @@ mod tests {
         let head =
             SeedDocument::sign(1, vec![onion('a')], terms_for(&secret), None, &secret).unwrap();
         let intro_dir = TempDir::new();
-        let mut intro = Replica::open(&intro_dir.0).unwrap();
+        let mut intro = Replica::open(&intro_dir.0, crate::NetworkMode::Testnet4).unwrap();
         intro
             .accept_document(&head.encode().unwrap(), &key)
             .unwrap();
@@ -4705,7 +4904,7 @@ mod tests {
                 .unwrap();
         }
         let peer_dir = TempDir::new();
-        let mut peer = Replica::open(&peer_dir.0).unwrap();
+        let mut peer = Replica::open(&peer_dir.0, crate::NetworkMode::Testnet4).unwrap();
         let own_secret = secret_from_label("phase3-own");
         let own = xonly(&own_secret);
         let own_store = openbazaar_protocol::Store::sign(
@@ -4869,6 +5068,7 @@ mod tests {
                 accepts_xmr: false,
                 accepts_lightning: false,
                 accepts_zec: false,
+                accepts_bitcoin: true,
             },
             &secret,
         )
@@ -4885,7 +5085,7 @@ mod tests {
             listings: std::cell::RefCell::new(Vec::new()),
         };
         let dir = TempDir::new();
-        let mut peer = Replica::open(&dir.0).unwrap();
+        let mut peer = Replica::open(&dir.0, crate::NetworkMode::Testnet4).unwrap();
         peer.pull(&[&source], &key, [0u8; 32]).unwrap();
         assert!(
             peer.admissions.contains_key(&id),
@@ -5089,7 +5289,7 @@ mod tests {
         );
 
         let dir = TempDir::new();
-        let mut intro = Replica::open(&dir.0).unwrap();
+        let mut intro = Replica::open(&dir.0, crate::NetworkMode::Testnet4).unwrap();
         intro
             .accept_document(&head.encode().unwrap(), &key)
             .unwrap();
@@ -5119,6 +5319,7 @@ mod tests {
                 accepts_xmr: false,
                 accepts_lightning: false,
                 accepts_zec: false,
+                accepts_bitcoin: true,
             },
             &secret,
         )
@@ -5187,7 +5388,7 @@ mod tests {
             "admitted stores' listings appear in the catalog"
         );
         let hidden = TempDir::new();
-        let mut bare = Replica::open(&hidden.0).unwrap();
+        let mut bare = Replica::open(&hidden.0, crate::NetworkMode::Testnet4).unwrap();
         bare.accept_document(&head.encode().unwrap(), &key).unwrap();
         bare.accept_admission(&admission.encode().unwrap()).unwrap();
         let mut empty = Catalog {
@@ -5215,7 +5416,7 @@ mod tests {
     }
 
     #[test]
-    fn phase1_the_seller_pays_the_fee_from_its_wallet_without_a_new_sequence() {
+    fn phase1_an_outside_fee_payment_lists_the_store_without_a_new_sequence() {
         use crate::harness::{self, TempDir};
         use crate::network::NetworkMode;
 
@@ -5257,6 +5458,35 @@ mod tests {
         node.set_role(crate::store_profile::Role::Seller).unwrap();
         node.publish_admission().unwrap();
         assert!(
+            chain.broadcasts().is_empty(),
+            "the seller node does not pay the directory fee"
+        );
+        let address = crate::admission::store_fee_address(
+            &xonly(&secret),
+            node.own_store.as_bytes(),
+            NetworkMode::Testnet4.bitcoin(),
+        )
+        .unwrap();
+        let tx = bitcoin::Transaction {
+            version: bitcoin::transaction::Version::TWO,
+            lock_time: bitcoin::absolute::LockTime::ZERO,
+            input: vec![bitcoin::TxIn {
+                previous_output: bitcoin::OutPoint {
+                    txid: bitcoin::Txid::from_raw_hash(bitcoin::hashes::Hash::all_zeros()),
+                    vout: 3,
+                },
+                script_sig: bitcoin::ScriptBuf::new(),
+                sequence: bitcoin::Sequence::ENABLE_RBF_NO_LOCKTIME,
+                witness: bitcoin::Witness::default(),
+            }],
+            output: vec![bitcoin::TxOut {
+                value: bitcoin::Amount::from_sat(FEE_SATS),
+                script_pubkey: address.script_pubkey(),
+            }],
+        };
+        chain.broadcast(&tx).unwrap();
+        node.publish_admission().unwrap();
+        assert!(
             node.seed_replica
                 .lock()
                 .unwrap()
@@ -5265,18 +5495,6 @@ mod tests {
             "the admission waits for fee_confs"
         );
         assert_eq!(chain.broadcasts().len(), 1);
-        let tx = chain.broadcasts()[0].clone();
-        let address = crate::admission::store_fee_address(
-            &xonly(&secret),
-            node.own_store.as_bytes(),
-            NetworkMode::Testnet4.bitcoin(),
-        )
-        .unwrap();
-        assert!(tx
-            .output
-            .iter()
-            .any(|output| output.script_pubkey == address.script_pubkey()
-                && output.value.to_sat() >= FEE_SATS));
         assert!(
             !tx.output
                 .iter()
@@ -5379,6 +5597,7 @@ mod tests {
                 accepts_xmr: false,
                 accepts_lightning: false,
                 accepts_zec: false,
+                accepts_bitcoin: true,
             },
             &secret,
         )
@@ -5430,7 +5649,7 @@ mod tests {
         let snapshot =
             AdmissionIndex::sign(1, 20261123, 4, vec![*store.id.as_bytes()], &dir_secret).unwrap();
         let intro_dir = TempDir::new();
-        let mut intro = Replica::open(&intro_dir.0).unwrap();
+        let mut intro = Replica::open(&intro_dir.0, crate::NetworkMode::Testnet4).unwrap();
         intro
             .accept_document(&head.encode().unwrap(), &dir_key)
             .unwrap();
@@ -5448,7 +5667,7 @@ mod tests {
         );
 
         let peer_dir = TempDir::new();
-        let mut peer = Replica::open(&peer_dir.0).unwrap();
+        let mut peer = Replica::open(&peer_dir.0, crate::NetworkMode::Testnet4).unwrap();
         peer.pull(&[&intro], &dir_key, [0u8; 32]).unwrap();
         assert!(
             peer.stores.contains_key(store.id.as_bytes()),
@@ -5490,7 +5709,7 @@ mod tests {
         let kept_hash = *kept.content_hash().unwrap().as_bytes();
         let digest = store.record_digest().unwrap();
         let intro_dir = TempDir::new();
-        let mut intro = Replica::open(&intro_dir.0).unwrap();
+        let mut intro = Replica::open(&intro_dir.0, crate::NetworkMode::Testnet4).unwrap();
         intro.accept_store(&store.encode().unwrap()).unwrap();
         intro.accept_listing(&kept.encode().unwrap()).unwrap();
         intro.accept_listing(&dropped.encode().unwrap()).unwrap();
@@ -5500,7 +5719,7 @@ mod tests {
             .accept_catalog_index(&mismatch.encode().unwrap())
             .unwrap();
         let loose_dir = TempDir::new();
-        let mut loose = Replica::open(&loose_dir.0).unwrap();
+        let mut loose = Replica::open(&loose_dir.0, crate::NetworkMode::Testnet4).unwrap();
         loose.follow(*store.id.as_bytes()).unwrap();
         loose.pull(&[&intro], &[0u8; 32], [0u8; 32]).unwrap();
         assert_eq!(
@@ -5538,7 +5757,7 @@ mod tests {
         );
 
         let peer_dir = TempDir::new();
-        let mut peer = Replica::open(&peer_dir.0).unwrap();
+        let mut peer = Replica::open(&peer_dir.0, crate::NetworkMode::Testnet4).unwrap();
         peer.follow(*store.id.as_bytes()).unwrap();
         peer.pull(&[&intro], &[0u8; 32], [0u8; 32]).unwrap();
         peer.keep_listings(
@@ -5667,6 +5886,7 @@ mod tests {
                 accepts_xmr: false,
                 accepts_lightning: false,
                 accepts_zec: false,
+                accepts_bitcoin: true,
             },
             &secret,
         )
@@ -5745,7 +5965,7 @@ mod tests {
     fn replica_admission_state_reads_head_next_sequence_and_admitted_stores() {
         let dir = TempDir::new();
         assert!(
-            replica_admission_state(&dir.0).is_err(),
+            replica_admission_state(&dir.0, NetworkMode::Testnet4).is_err(),
             "empty dir has no head"
         );
         let dir_secret = secret_from_label("state-directory");
@@ -5761,7 +5981,7 @@ mod tests {
         let store_secret = secret_from_label("state-store");
         let store_id = xonly(&store_secret);
         let admission = Admission::sign(store_id, [9u8; 32], 0, 100, &store_secret).unwrap();
-        let mut replica = Replica::open(&dir.0).unwrap();
+        let mut replica = Replica::open(&dir.0, crate::NetworkMode::Testnet4).unwrap();
         replica
             .accept_document(&head.encode().unwrap(), &dir_key)
             .unwrap();
@@ -5936,7 +6156,7 @@ mod tests {
         );
 
         // 5. Persisted atomically to disk and survives reload.
-        let reloaded = Replica::open(&dir.0).unwrap();
+        let reloaded = Replica::open(&dir.0, crate::NetworkMode::Testnet4).unwrap();
         assert_eq!(reloaded.admission_index_sequence(), 1);
         assert_eq!(reloaded.admission_index.as_ref().unwrap().stores, expected);
 
@@ -6034,7 +6254,7 @@ mod tests {
     #[test]
     fn older_admission_cannot_downgrade_newer_admission() {
         let dir = TempDir::new();
-        let mut replica = Replica::open(&dir.0).unwrap();
+        let mut replica = Replica::open(&dir.0, crate::NetworkMode::Testnet4).unwrap();
         let secret = secret_from_label("downgrade-seller");
         let id = xonly(&secret);
         let newer = Admission::sign(id, [2u8; 32], 0, 200, &secret).unwrap();
@@ -6134,7 +6354,9 @@ mod tests {
             .accept_document(&head.encode().unwrap(), &dir_key)
             .unwrap();
 
-        let intro_b_replica = Arc::new(Mutex::new(Replica::open(&intro_b_dir.0).unwrap()));
+        let intro_b_replica = Arc::new(Mutex::new(
+            Replica::open(&intro_b_dir.0, crate::NetworkMode::Testnet4).unwrap(),
+        ));
         intro_b_replica
             .lock()
             .unwrap()
@@ -6209,7 +6431,7 @@ mod tests {
                     continue;
                 }
                 let kind = vh[1];
-                if &magic == tormail::QUERY_MAGIC {
+                if &magic == tormail::query_magic(false) {
                     let mut id = [0u8; 32];
                     if stream.read_exact(&mut id).is_err() {
                         continue;
@@ -6245,7 +6467,7 @@ mod tests {
                             let _ = stream.write_all(&[1, 0, 0, 0, 0]);
                         }
                     }
-                } else if &magic == tormail::SUBMIT_MAGIC {
+                } else if &magic == tormail::submit_magic(false) {
                     let mut lb = [0u8; 4];
                     if stream.read_exact(&mut lb).is_err() {
                         continue;
@@ -6286,7 +6508,7 @@ mod tests {
 
         // Simulate vendor submitting store + admission through SOCKS5 proxy (no Arti tor-client created).
         let vendor_state = TempDir::new();
-        let vendor_transport = DirectoryTransport::open_socks5(&proxy_url).unwrap();
+        let vendor_transport = DirectoryTransport::open_socks5(&proxy_url, false).unwrap();
         assert_eq!(vendor_transport.arti_opens(), 0);
         assert!(submit_record(
             &vendor_transport,
@@ -6319,7 +6541,7 @@ mod tests {
             .unwrap()
             .expect("intro_a issues OBAX seq 1");
         assert_eq!(seq, 1);
-        let intro_transport = DirectoryTransport::open_socks5(&proxy_url).unwrap();
+        let intro_transport = DirectoryTransport::open_socks5(&proxy_url, false).unwrap();
         assert!(submit_record(
             &intro_transport,
             &onion_b,
@@ -6331,9 +6553,9 @@ mod tests {
         // Moderator pulls from intro_b via SOCKS5 and sees the seller admitted!
         let source_b = Introduction {
             onion: onion_b,
-            transport: DirectoryTransport::open_socks5(&proxy_url).unwrap(),
+            transport: DirectoryTransport::open_socks5(&proxy_url, false).unwrap(),
         };
-        let mut moderator = Replica::open(&mod_dir.0).unwrap();
+        let mut moderator = Replica::open(&mod_dir.0, crate::NetworkMode::Testnet4).unwrap();
         moderator.pull(&[&source_b], &dir_key, [0u8; 32]).unwrap();
         assert_eq!(moderator.admission_index_sequence(), 1);
         assert!(
@@ -6367,7 +6589,7 @@ mod tests {
             AdmissionIndex::sign(1, 20261128, 4, vec![*store.id.as_bytes()], &dir_secret).unwrap();
 
         let intro_dir = TempDir::new();
-        let mut intro = Replica::open(&intro_dir.0).unwrap();
+        let mut intro = Replica::open(&intro_dir.0, crate::NetworkMode::Testnet4).unwrap();
         intro
             .accept_document(&head.encode().unwrap(), &dir_key)
             .unwrap();
@@ -6378,7 +6600,7 @@ mod tests {
             .unwrap();
 
         let peer_dir = TempDir::new();
-        let mut peer = Replica::open(&peer_dir.0).unwrap();
+        let mut peer = Replica::open(&peer_dir.0, crate::NetworkMode::Testnet4).unwrap();
         peer.pull(&[&intro], &dir_key, [0u8; 32]).unwrap();
         assert!(
             peer.listing_wanted(store.id.as_bytes(), &[0u8; 32]),
@@ -6434,7 +6656,7 @@ mod tests {
         .unwrap();
 
         let intro_dir = TempDir::new();
-        let mut intro = Replica::open(&intro_dir.0).unwrap();
+        let mut intro = Replica::open(&intro_dir.0, crate::NetworkMode::Testnet4).unwrap();
         intro
             .accept_document(&head.encode().unwrap(), &dir_key)
             .unwrap();
@@ -6446,7 +6668,7 @@ mod tests {
         intro.accept_listing(&second.encode().unwrap()).unwrap();
 
         let peer_dir = TempDir::new();
-        let mut peer = Replica::open(&peer_dir.0).unwrap();
+        let mut peer = Replica::open(&peer_dir.0, crate::NetworkMode::Testnet4).unwrap();
         peer.follow(*store.id.as_bytes()).unwrap();
         peer.accept_store(&store.encode().unwrap()).unwrap();
         peer.accept_catalog_index(&index.encode().unwrap()).unwrap();
@@ -6492,7 +6714,7 @@ mod tests {
         .unwrap();
 
         let intro_dir = TempDir::new();
-        let mut intro = Replica::open(&intro_dir.0).unwrap();
+        let mut intro = Replica::open(&intro_dir.0, crate::NetworkMode::Testnet4).unwrap();
         intro.accept_store(&store.encode().unwrap()).unwrap();
         intro
             .accept_catalog_index(&index.encode().unwrap())

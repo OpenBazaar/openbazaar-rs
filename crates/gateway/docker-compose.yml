@@ -1,0 +1,93 @@
+# Clearnet marketplace gateway + mainnet seed/indexer node.
+#
+#   cd crates/gateway
+#   echo 'OB_VAULT_PASSPHRASE=choose a long passphrase' > .env && chmod 600 .env
+#   docker compose up -d --build
+#   open http://127.0.0.1:8080/
+#
+# `ob-gateway` shares the `ob-node` network namespace so it can reach the public
+# catalog on loopback (`http://127.0.0.1:8787`), matching a desktop sidecar.
+# Port 8080 (gateway) is published on the node service for that reason.
+#
+# Testnet: set OB_NETWORK=testnet4 in `.env`.
+
+services:
+  ob-node:
+    image: ghcr.io/openbazaar/ob-node:latest
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    init: true
+    user: "10001:10001"
+    environment:
+      OB_VAULT_PASSPHRASE: ${OB_VAULT_PASSPHRASE:?set OB_VAULT_PASSPHRASE in .env}
+      OB_NETWORK: ${OB_NETWORK:-mainnet}
+    volumes:
+      - ob-node-data:/data
+    ports:
+      - "8080:8080"
+      # Uncomment to reach the node HTTP API from the host:
+      # - "8787:8787"
+    command:
+      [
+        "serve",
+        "8787",
+        "--remote",
+        "--web-dir",
+        "/usr/share/openbazaar/web",
+        "--data-dir",
+        "/data",
+        "--vault",
+        "passphrase",
+        "--tor",
+        "--network",
+        "${OB_NETWORK:-mainnet}",
+      ]
+    # TCP readiness only (slim images ship neither curl nor python).
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8787'"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 45s
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  ob-gateway:
+    image: ob-gateway:local
+    build:
+      context: ../..
+      dockerfile: crates/gateway/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      ob-node:
+        condition: service_healthy
+    network_mode: service:ob-node
+    environment:
+      OB_NODE_URL: http://127.0.0.1:8787
+      OB_GATEWAY_ORIGIN: ${OB_GATEWAY_ORIGIN:-http://127.0.0.1:8080}
+      OB_GATEWAY_LISTEN: 0.0.0.0:8080
+      OB_GATEWAY_REFRESH_SECS: ${OB_GATEWAY_REFRESH_SECS:-60}
+      OB_GATEWAY_NETWORK: ${OB_NETWORK:-mainnet}
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080'"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 20s
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  ob-node-data:

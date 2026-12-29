@@ -28,6 +28,9 @@ async function startNode(port, uiPort, role) {
     uiPort,
     role,
     chainUrl: process.env.OB_E2E_CHAIN_URL,
+    // The directory fixture is built from this node's own /stores. Live
+    // introductions would add whatever the public network currently holds.
+    extraArgs: ['--no-introductions'],
     onExit(code, tail) {
       if (!stopping && code) {
         console.error(tail)

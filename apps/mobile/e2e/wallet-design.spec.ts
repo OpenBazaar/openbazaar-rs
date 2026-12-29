@@ -32,7 +32,7 @@ for (const [width, dark] of [[320, false], [768, true], [1366, false], [1920, tr
     let addressCalls = 0
     await page.route('**/wallet/address', route => { addressCalls++; return route.fulfill({ json: { network: 'testnet4', address: freshAddress } }) })
     await openWallet(page)
-    if (await page.getByRole('switch', { name: 'Dark mode', exact: true }).isChecked() !== dark) await page.getByRole('switch', { name: 'Dark mode', exact: true }).click()
+    await page.getByLabel('Appearance', { exact: true }).selectOption(dark ? 'dark' : 'light')
     const summary = page.getByRole('region', { name: 'Wallet balance', exact: true })
     await expect(summary).toContainText('391,054')
     await expect(summary).toContainText('20,000')

@@ -1,6 +1,6 @@
 //! A head that schedules new fee terms: a store that paid stays listed for
-//! its epoch, a payment is judged by the entry at its height, and the seller's
-//! node pays across a boundary without losing its listing.
+//! its epoch, a payment is judged by the entry at its height, and a renewal
+//! uses the fee in force. The node does not pay the fee from its wallet.
 
 use bitcoin::absolute::LockTime;
 use bitcoin::hashes::Hash;
@@ -112,12 +112,16 @@ fn a_raise_keeps_every_paid_store_listed_until_its_epoch_ends() {
     assert!(fee_confirmed(&chain, NetworkMode::Testnet4, &next, &admission), "the old payment keeps its own epoch");
     harness::fund_node_wallet(&node, &chain, 200_000);
     node.publish_admission().unwrap();
-    assert!(fee_outputs(&chain, &node).len() == 1, "the node does not pay again while its listing runs");
+    assert_eq!(fee_outputs(&chain, &node), vec![FEE_SATS], "the node does not pay again while its listing runs");
 
     *chain.0.tip.lock().unwrap() = paid_at + EPOCH_BLOCKS + 1;
     assert!(!fee_confirmed(&chain, NetworkMode::Testnet4, &next, &admission));
     node.publish_admission().unwrap();
-    assert_eq!(fee_outputs(&chain, &node), vec![FEE_SATS, RAISED], "the renewal pays the raised fee");
+    assert_eq!(fee_outputs(&chain, &node), vec![FEE_SATS], "the node does not renew the fee from the wallet");
+    pay_from_outside(&chain, fee_script(node.own_store.as_bytes()), RAISED);
+    chain.mine();
+    node.publish_admission().unwrap();
+    assert_eq!(fee_outputs(&chain, &node), vec![FEE_SATS, RAISED], "the renewal uses the raised fee");
 }
 
 #[test]
@@ -168,6 +172,9 @@ fn inside_the_guard_the_node_pays_the_higher_fee() {
     let node = seller(&dir, &chain, &document);
     harness::fund_node_wallet(&node, &chain, 200_000);
     node.publish_admission().unwrap();
+    assert!(fee_outputs(&chain, &node).is_empty(), "the node does not pay the fee");
+    pay_from_outside(&chain, fee_script(node.own_store.as_bytes()), RAISED);
+    node.publish_admission().unwrap();
     assert_eq!(fee_outputs(&chain, &node), vec![RAISED]);
     chain.mine();
     node.publish_admission().unwrap();
@@ -185,7 +192,7 @@ fn an_old_fee_that_confirms_after_a_raise_is_paid_again() {
     *chain.0.tip.lock().unwrap() = start - 20;
     let node = seller(&dir, &chain, &document);
     harness::fund_node_wallet(&node, &chain, 200_000);
-    harness::fund_node_wallet(&node, &chain, 200_000);
+    pay_from_outside(&chain, fee_script(node.own_store.as_bytes()), FEE_SATS);
     node.publish_admission().unwrap();
     assert_eq!(fee_outputs(&chain, &node), vec![FEE_SATS]);
     node.publish_admission().unwrap();
@@ -195,6 +202,10 @@ fn an_old_fee_that_confirms_after_a_raise_is_paid_again() {
     chain.mine();
     node.publish_admission().unwrap();
     assert!(queued_admission(&node).is_none(), "the old amount does not meet the raise in force at its height");
+    assert_eq!(fee_outputs(&chain, &node), vec![FEE_SATS], "the node does not pay the raised fee");
+    pay_from_outside(&chain, fee_script(node.own_store.as_bytes()), RAISED);
+    chain.mine();
+    node.publish_admission().unwrap();
     assert_eq!(fee_outputs(&chain, &node), vec![FEE_SATS, RAISED]);
 }
 
@@ -218,5 +229,9 @@ fn a_reorg_that_moves_the_fee_past_the_start_is_paid_again() {
     chain.mine();
     assert!(!fee_confirmed(&chain, NetworkMode::Testnet4, &document, &admission), "the height no longer matches");
     node.publish_admission().unwrap();
-    assert_eq!(fee_outputs(&chain, &node), vec![FEE_SATS, RAISED], "the moved payment is short under the raise");
+    assert_eq!(fee_outputs(&chain, &node), vec![FEE_SATS], "the node does not pay again after the reorg");
+    pay_from_outside(&chain, fee_script(node.own_store.as_bytes()), RAISED);
+    chain.mine();
+    node.publish_admission().unwrap();
+    assert_eq!(fee_outputs(&chain, &node), vec![FEE_SATS, RAISED], "a new payment meets the raise");
 }

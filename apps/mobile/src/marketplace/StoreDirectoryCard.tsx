@@ -7,7 +7,7 @@ import { MediaImage } from "./SellerKit";
 const MAX_CATEGORY_PILLS = 3;
 
 /** One store in the directory. The whole card opens the store; Follow sits above that and does not. */
-export function StoreDirectoryCard({ store, onOpen, onFollowChanged, directory }: { store: StoreSummary; onOpen: (storeId: string) => void; onFollowChanged: (message: string) => void; directory: SharedDirectory }) {
+export function StoreDirectoryCard({ store, onOpen, onFollowChanged, directory, coins }: { store: StoreSummary; onOpen: (storeId: string) => void; onFollowChanged: (message: string) => void; directory: SharedDirectory; coins?: { bitcoin?: boolean; lightning?: boolean; monero?: boolean; zcash?: boolean } | null }) {
   const meta = [store.region, listingCountLabel(store.listingCount)].filter(Boolean);
   const hasRating = store.reviewCount > 0 && store.reviewAverage !== null;
   return <article className="ob-directory-card">
@@ -28,7 +28,7 @@ export function StoreDirectoryCard({ store, onOpen, onFollowChanged, directory }
         {hasRating && <span className="ob-directory-rating" role="img" aria-label={`Rated ${formatRating(store.reviewAverage ?? 0)} out of 5 from ${store.reviewCount} review${store.reviewCount === 1 ? "" : "s"}`}>★ {formatRating(store.reviewAverage ?? 0)} <span>({store.reviewCount.toLocaleString("en-US")})</span></span>}
       </p>
       <ul className="ob-directory-pills" aria-label="Payment methods and categories">
-        {railLabels(store).map(rail => <li key={rail} className="ob-directory-pill is-rail">{rail}</li>)}
+        {railLabels(store, coins).map(rail => <li key={rail} className="ob-directory-pill is-rail">{rail}</li>)}
         {store.categories.slice(0, MAX_CATEGORY_PILLS).map(name => <li key={name} className="ob-directory-pill">{name}</li>)}
       </ul>
     </div>

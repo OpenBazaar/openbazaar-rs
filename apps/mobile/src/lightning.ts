@@ -270,3 +270,38 @@ export async function openLnChannel(peer: string, sats: number, passphrase: stri
 export async function closeLnChannel(id: string, passphrase: string, force = false): Promise<void> {
   await send(`/ln/channels/${encodeURIComponent(id)}/close`, force ? { passphrase, force } : { passphrase })
 }
+
+/** A wallet-funding BOLT11 invoice (not tied to an order). */
+export type LnReceiveInvoice = {
+  invoice: string
+  uri: string
+  paymentHash: string
+  amountSats: number
+  expiresAt: number
+  jit: boolean
+  network: LnNetwork
+  lspFeeSats: number | null
+}
+
+export function parseLnReceiveInvoice(value: unknown): LnReceiveInvoice {
+  const r = record(value)
+  const invoice = text(r.invoice)
+  if (!/^ln[a-z0-9]+$/.test(invoice)) throw new Error('The node returned an unreadable Lightning invoice.')
+  return {
+    invoice,
+    uri: text(r.uri),
+    paymentHash: text(r.paymentHash),
+    amountSats: typeof r.amountSats === 'number' ? count(r.amountSats) : msatToSats(r.amountMsat),
+    expiresAt: count(r.expiresAt),
+    jit: r.jit === true,
+    network: parseNetwork(r.network),
+    lspFeeSats: r.lspFeeCapMsat == null ? null : msatToSats(r.lspFeeCapMsat)
+  }
+}
+
+/** Issue a receive invoice for funding this node's Lightning balance. */
+export async function createLnReceiveInvoice(amountSats: number, description?: string): Promise<LnReceiveInvoice> {
+  const body: { amountSats: number; description?: string } = { amountSats }
+  if (description) body.description = description
+  return parseLnReceiveInvoice(await send('/ln/invoice', body))
+}

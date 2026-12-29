@@ -123,6 +123,8 @@ test('4-node mesh discovers an unpaid store and completes a real BTC purchase', 
   await page.goto(seller.ui)
   await protectWallet(page)
   await page.getByRole('button', { name: /^Sell/ }).click()
+  await expect(page.getByRole('heading', { name: 'This alpha uses practice coins' })).toBeVisible()
+  await page.getByRole('button', { name: 'Skip' }).click()
   await expect(page.getByRole('heading', { name: 'Set up your store' })).toBeVisible()
   await page.getByLabel('Display name').fill(STORE)
   await page.getByLabel('Based in').fill('Portland')

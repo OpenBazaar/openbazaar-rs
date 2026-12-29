@@ -161,8 +161,17 @@ pub(crate) fn read(stream: &mut TcpStream) -> std::io::Result<Vec<u8>> {
 
 /// [`read`] with a different body limit.
 pub(crate) fn read_up_to(stream: &mut TcpStream, max_body: usize) -> std::io::Result<Vec<u8>> {
+    read_up_to_from(stream, max_body, &[])
+}
+
+/// [`read_up_to`] when the first bytes were already taken off `stream`.
+pub(crate) fn read_after(stream: &mut TcpStream, prefix: &[u8]) -> std::io::Result<Vec<u8>> {
+    read_up_to_from(stream, MAX_BODY, prefix)
+}
+
+fn read_up_to_from(stream: &mut TcpStream, max_body: usize, prefix: &[u8]) -> std::io::Result<Vec<u8>> {
     let deadline = Instant::now() + READ_DEADLINE;
-    let mut buf = Vec::new();
+    let mut buf = prefix.to_vec();
     let mut chunk = [0u8; 4096];
     loop {
         match wanted(&buf, max_body) {

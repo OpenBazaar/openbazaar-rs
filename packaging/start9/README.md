@@ -7,7 +7,7 @@ as `packaging/systemd/ob-node.service`:
 
 ```
 ob-node serve 8787 --remote --lan --web-dir /usr/share/openbazaar/web \
-  --data-dir /data --vault passphrase --tor --xmr-daemon default --lightning
+  --data-dir /data --vault passphrase --tor --network mainnet
 ```
 
 [docs/home-node.md](../../docs/home-node.md) explains the home node, pairing,
@@ -95,8 +95,8 @@ make OB_NODE_IMAGE=registry.example/ob-node:dev
 
 ### New ob-node release
 
-1. Set `OB_NODE_TAG` in the `Dockerfile` to the release (`0.1.0-alpha.25`).
-2. Set `version` in `manifest.yaml` (`0.0.25`) and `release-notes`.
+1. Set `OB_NODE_TAG` in the `Dockerfile` to the release (`0.1.0-alpha.26`).
+2. Set `version` in `manifest.yaml` (`0.0.26`) and `release-notes`.
 3. Set the version at the end of `scripts/procedures/migrations.ts`, adding a
    migration if the config changed.
 4. `make validate && make`.

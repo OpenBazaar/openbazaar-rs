@@ -263,7 +263,7 @@ impl Node {
     pub(crate) fn set_accepts_xmr(&self, seller: &str, accept: bool) -> Result<(), AcceptError> {
         let store = self.seller_store(seller).map_err(AcceptError::Unknown)?;
         if store.id == self.own_store {
-            if accept && self.xmr.chain().is_none() {
+            if accept && (!self.monero_on() || self.xmr.chain().is_none()) {
                 return Err(AcceptError::Off);
             }
             let secret = self.store_secret(&store.id).ok_or(AcceptError::Locked)?;

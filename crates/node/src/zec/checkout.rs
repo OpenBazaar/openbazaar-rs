@@ -28,6 +28,7 @@ pub(crate) const ESCROW_IS_BITCOIN_ONLY: &str = "Escrow is Bitcoin-only. Pay in 
 const QUOTE_SECS: u64 = 60 * 60;
 pub(crate) const NOT_SYNCED: &str = "This node has not read the Zcash chain yet, so a Zcash payment could be missed. Try again in a few minutes, or pay in bitcoin.";
 /// For a store on another node, on a network where no store may take Zcash yet.
+/// Legacy message kept for older clients; mainnet remote Zcash is unlocked.
 pub(crate) const OTHER_NODE: &str = "Zcash orders to stores on other nodes work on testnet4 only for now. Pay in bitcoin.";
 
 /// `true` for the Zcash rail. Refuses Zcash with escrow.
@@ -41,12 +42,12 @@ pub(crate) fn rail_of(value: Option<&Value>, escrow: bool) -> Result<bool, Order
 
 /// `acceptsZec` on each listing of a catalog value, and the node's top-level `zec` state.
 pub(crate) fn add_zec_flags(node: &Node, value: &mut Value) {
-    let enabled = node.zec.chain().is_some();
+    let enabled = node.zcash_on() && node.zec.chain().is_some();
     if let Some(listings) = value["listings"].as_array_mut() {
         for listing in listings {
             let seller = listing["seller"].as_str().unwrap_or_default();
             // A store with its wallet here needs this node's indexer. A store on another node watches its own payments.
-            let can = if node.zec.stores.contains_key(seller) { enabled } else { super::own_store_allowed(node.network) };
+            let can = if node.zec.stores.contains_key(seller) { enabled } else { node.zcash_on() && super::own_store_allowed(node.network) };
             listing["acceptsZec"] = json!(can && node.accepts_zec(seller));
         }
     }

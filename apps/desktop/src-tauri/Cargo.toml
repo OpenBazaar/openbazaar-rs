@@ -2,7 +2,7 @@
 
 [package]
 name = "openbazaar-desktop"
-version = "0.1.0-alpha.25"
+version = "0.1.0-alpha.26"
 description = "Tauri shell for the shared OpenBazaar store screen"
 edition = "2021"
 license = "MIT"
@@ -18,8 +18,9 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-deep-link = "2"
 tauri-plugin-dialog = "2"
-tauri-plugin-single-instance = "2"
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 tauri-plugin-updater = "2"
 # The update status is sent to the page as JSON, and a download races a cancel signal.
 serde = { version = "1", features = ["derive"] }

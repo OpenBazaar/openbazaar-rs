@@ -64,13 +64,14 @@ pub use seal::{
     LETTER_BUCKETS, MAX_MESSAGE_LEN, MAX_REPLY_LEN, REPLY_BUCKETS,
 };
 pub use transport::{
-    ask_directory, ask_directory_with_body, is_discovery_query, query_kind_has_body,
-    submit_directory, ArtiOrderTransport, MemoryTransport, OrderTransport, MAX_QUERY_LEN,
-    QUERY_ADMISSIONS, QUERY_ADMISSION_INDEX, QUERY_CATALOG_INDEX, QUERY_DISCOVERY_INV,
-    QUERY_GET_INDEX, QUERY_GET_RECORDS, QUERY_HEAD, QUERY_INBOX, QUERY_JOURNAL_SINCE,
-    QUERY_LISTINGS, QUERY_MAGIC, QUERY_PEX, QUERY_SEED, QUERY_STORE, SUBMIT_ADMISSION,
+    ask_directory, ask_directory_with_body, ask_directory_with_magic, is_discovery_query,
+    query_kind_has_body, query_magic, submit_directory, submit_directory_with_magic, submit_magic,
+    ArtiOrderTransport, MemoryTransport, OrderTransport, MAX_QUERY_LEN, QUERY_ADMISSIONS,
+    QUERY_ADMISSION_INDEX, QUERY_CATALOG_INDEX, QUERY_DISCOVERY_INV, QUERY_GET_INDEX,
+    QUERY_GET_RECORDS, QUERY_HEAD, QUERY_INBOX, QUERY_JOURNAL_SINCE, QUERY_LISTINGS, QUERY_MAGIC,
+    QUERY_MAGIC_MAINNET, QUERY_PEX, QUERY_SEED, QUERY_STORE, SUBMIT_ADMISSION,
     SUBMIT_ADMISSION_INDEX, SUBMIT_CATALOG_INDEX, SUBMIT_DOCUMENT, SUBMIT_LISTING, SUBMIT_MAGIC,
-    SUBMIT_POW_LEASE, SUBMIT_STORE,
+    SUBMIT_MAGIC_MAINNET, SUBMIT_POW_LEASE, SUBMIT_STORE,
 };
 
 pub use tor_hscrypto::pk::HsId;

@@ -49,7 +49,8 @@ use crate::types::{
 };
 use crate::{total_anchor_channels_reserve_sats, Config, Error};
 
-const LIQUIDITY_REQUEST_TIMEOUT_SECS: u64 = 5;
+// LSP HTTP over Tor needs the same headroom as other Esplora/proxy calls.
+const LIQUIDITY_REQUEST_TIMEOUT_SECS: u64 = 30;
 
 const LSPS2_GETINFO_REQUEST_EXPIRY: Duration = Duration::from_secs(60 * 60 * 24);
 const LSPS2_CHANNEL_CLTV_EXPIRY_DELTA: u32 = 72;

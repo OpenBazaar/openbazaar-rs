@@ -163,18 +163,61 @@ function shellInvoke(): Invoke | null {
   return typeof internals?.invoke === "function" ? internals.invoke : null;
 }
 
+/** Tauri rejects with a plain string; turn that into an Error so callers see the real message. */
+async function invokeShell<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  const invoke = shellInvoke();
+  if (!invoke) throw new Error("Only the desktop app can run this action.");
+  try {
+    return (await invoke(command, args)) as T;
+  } catch (err) {
+    if (err instanceof Error) throw err;
+    throw new Error(typeof err === "string" && err ? err : "The desktop shell refused that action.");
+  }
+}
+
 export function canRunAsHomeNode(): boolean {
   return shellInvoke() !== null;
 }
 
 export async function homeNodeMode(): Promise<boolean> {
-  return (await shellInvoke()?.("home_node_mode")) === true;
+  if (!shellInvoke()) return false;
+  return (await invokeShell<unknown>("home_node_mode")) === true;
 }
 
 export async function setHomeNodeMode(on: boolean): Promise<boolean> {
-  const invoke = shellInvoke();
-  if (!invoke) throw new Error("Only the desktop app can run as a home node.");
-  return (await invoke("set_home_node_mode", { on })) === true;
+  return (await invokeShell<unknown>("set_home_node_mode", { on })) === true;
+}
+
+export type DesktopBitcoin = {
+  network: "mainnet" | "testnet4";
+  savedNetwork: "mainnet" | "testnet4";
+  envOverride: boolean;
+  esplora: string | null;
+};
+
+function parseDesktopBitcoin(value: unknown): DesktopBitcoin {
+  const row = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  const network = row.network === "testnet4" ? "testnet4" : "mainnet";
+  const savedNetwork = row.savedNetwork === "testnet4" ? "testnet4" : "mainnet";
+  return {
+    network,
+    savedNetwork,
+    envOverride: row.envOverride === true,
+    esplora: typeof row.esplora === "string" && row.esplora ? row.esplora : null,
+  };
+}
+
+export async function desktopBitcoin(): Promise<DesktopBitcoin | null> {
+  if (!shellInvoke()) return null;
+  return parseDesktopBitcoin(await invokeShell("desktop_bitcoin"));
+}
+
+export async function setDesktopNetwork(network: "mainnet" | "testnet4"): Promise<DesktopBitcoin> {
+  return parseDesktopBitcoin(await invokeShell("set_desktop_network", { network }));
+}
+
+export async function setDesktopEsplora(urls: string): Promise<DesktopBitcoin> {
+  return parseDesktopBitcoin(await invokeShell("set_desktop_esplora", { urls }));
 }
 
 /** "5gyx6c…ttfad.onion" */
