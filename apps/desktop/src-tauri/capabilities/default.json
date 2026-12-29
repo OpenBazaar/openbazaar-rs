@@ -1,14 +1,13 @@
 {
   "identifier": "default",
-  "description": "The shop window shows the shared catalog from the local node.",
+  "description": "The shop window may hear update status, drive updates, switch networks, open external links, set theme chrome, and toggle home-node mode.",
   "windows": ["main"],
   "remote": {
     "urls": ["http://127.0.0.1:*/*"]
   },
   "permissions": [
-    "core:default",
-    "core:event:default",
-    "deep-link:default",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
     "allow-home-node-mode",
     "allow-set-home-node-mode",
     "allow-set-theme",
