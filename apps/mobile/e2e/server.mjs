@@ -28,6 +28,7 @@ async function startNode(port, uiPort, role) {
     uiPort,
     role,
     chainUrl: process.env.OB_E2E_CHAIN_URL,
+    extraArgs: ['--no-introductions'],
     onExit(code, tail) {
       if (!stopping && code) {
         console.error(tail)
