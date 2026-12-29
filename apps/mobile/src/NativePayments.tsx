@@ -656,9 +656,15 @@ export function NativeOrderPayment({
     directWarning = directPayWarning(order, kind)
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
-    [step, setStep] = useState<'unlock' | Quote | null>(null),
+    [step, setStep] = useState<
+      | { kind: 'unlock'; link: boolean }
+      | { kind: 'confirm'; quote: Quote; link: boolean }
+      | null
+    >(null),
     [passphrase, setPassphrase] = useState('')
   const lock = useRef(false)
+  // Spending held-back change is the user's call. The choice lives on the
+  // step it produced, so a refused quote cannot leave linking armed.
   const view = paymentStatusView({
     network: orderNet ?? net ?? 'testnet4',
     status: order.status,
@@ -674,9 +680,9 @@ export function NativeOrderPayment({
     payTxid: order.payTxid,
     wallet: kind === 'btc' || kind === 'escrow' ? wallet.data?.balance : null
   })
-  const insufficient = !!view.balance
+  const balanceShort = !!view.balance
   const mismatch = (kind === 'btc' || kind === 'escrow') && !!net && (orderNet !== net || wallet.data?.network !== net)
-  const disabled =
+  const blocked =
     !offerBitcoinPay ||
     busy ||
     resource.loading ||
@@ -689,11 +695,11 @@ export function NativeOrderPayment({
     wallet.loading ||
     !!wallet.data.syncError ||
     mismatch ||
-    insufficient ||
     order.paying
-  const current = useRef({ disabled, net })
-  current.current = { disabled, net }
-  async function run(task: () => Promise<void>, fallback: string) {
+  const disabled = blocked || balanceShort
+  const current = useRef({ blocked, disabled, net, balanceShort, heldback: view.balance?.kind === 'heldback' })
+  current.current = { blocked, disabled, net, balanceShort, heldback: view.balance?.kind === 'heldback' }
+  async function run(task: () => Promise<void>, fallback: string, link = false) {
     if (lock.current) return
     lock.current = true
     setBusy(true)
@@ -703,7 +709,7 @@ export function NativeOrderPayment({
     } catch (e) {
       if (isLocked(e)) {
         void walletLock.refresh()
-        setStep('unlock')
+        setStep({ kind: 'unlock', link })
       }
       setError(passphraseError(e, fallback))
     } finally {
@@ -712,35 +718,67 @@ export function NativeOrderPayment({
     }
   }
   // Unlock if needed, then show the node's exact terms and ask again.
-  function start() {
-    if (current.current.disabled || !current.current.net) return
-    if (walletLock.data?.state !== 'unlocked') {
-      setStep('unlock')
+  // A plain Pay never links. The held-back choice only counts while that
+  // change is still what the payment is missing.
+  function start(useLink = false) {
+    if (current.current.blocked || !current.current.net) return
+    // A plain click never links. The note's choice only counts while the note
+    // still says the held-back change is what the payment is missing.
+    const link = useLink && current.current.heldback
+    if (!link && current.current.disabled) {
+      if (useLink)
+        setError('The wallet balance changed while this was open. Check the wallet, then choose again.')
       return
     }
-    void run(async () => setStep(await quotePayment(id)), 'Payment could not be quoted')
+    if (walletLock.data?.state !== 'unlocked') {
+      setStep({ kind: 'unlock', link })
+      return
+    }
+    void run(async () => setStep({ kind: 'confirm', quote: await quotePayment(id, link), link }), 'Payment could not be quoted', link)
   }
   function unlock() {
+    const useLink = step?.kind === 'unlock' ? step.link : false
     void run(async () => {
-      walletLock.update(await unlockWallet(passphrase))
+      const status = await unlockWallet(passphrase)
+      walletLock.update(status)
       setPassphrase('')
-      setStep(await quotePayment(id))
-    }, 'The wallet could not be unlocked')
+      if (status.state !== 'unlocked') {
+        setStep(null)
+        return
+      }
+      // Re-check the balance after unlock. Quoting with the stored flag would
+      // still send linkCoins if a deposit landed while this step was open.
+      // `disabled` is true here because this unlock is still in flight, so
+      // only the shortfall decides whether the stored choice still applies.
+      const link = useLink && current.current.heldback
+      if (current.current.balanceShort && !link) {
+        setStep(null)
+        if (useLink)
+          setError('The wallet balance changed while this was open. Check the wallet, then choose again.')
+        return
+      }
+      setStep({ kind: 'confirm', quote: await quotePayment(id, link), link })
+    }, 'The wallet could not be unlocked', useLink)
   }
-  function confirm(quote: Quote) {
+  function confirm(quote: Quote, link: boolean) {
     const active = current.current.net
     if (!active) return
+    if (link && !current.current.heldback) {
+      setError('The wallet balance changed while this was open, so nothing was sent. Review the payment and try again.')
+      setStep(null)
+      return
+    }
     void run(async () => {
       const ticket = await issueTicket(quote.quote, passphrase)
       setPassphrase('')
       setStep(null)
       try {
-        resource.update(await payOrder(id, active, ticket.ticket))
+        resource.update(await payOrder(id, active, ticket.ticket, link))
       } finally {
         await resource.refresh()
         await wallet.refresh()
       }
-    }, 'Payment failed')
+    }, 'Payment failed', link)
   }
   const txids = [
     ...new Set([...order.txids, ...(order.payTxid ? [order.payTxid] : [])])
@@ -859,7 +897,7 @@ export function NativeOrderPayment({
           {view.progress && <Text style={s.body}>{view.progress}</Text>}
           {offerBitcoinPay && (
             <>
-              {step === 'unlock' ? (
+              {step?.kind === 'unlock' ? (
                 <View style={s.copy}>
                   <Text style={s.section}>Unlock wallet</Text>
                   {walletLock.data?.state === 'setup' ? (
@@ -886,22 +924,27 @@ export function NativeOrderPayment({
                   )}
                   <Action label='Cancel' onPress={() => setStep(null)} />
                 </View>
-              ) : step ? (
+              ) : step?.kind === 'confirm' ? (
                 <View style={s.copy}>
                   <Text style={s.section}>
-                    {step.network === 'mainnet'
+                    {step.quote.network === 'mainnet'
                       ? 'Send real bitcoin?'
                       : 'Confirm payment'}
                   </Text>
                   <Text style={s.body}>
-                    Pay {step.amountSats.toLocaleString()} sats (
-                    {bitcoinAmount(step.amountSats)} BTC) to {order.seller}.
-                    Network fee at most {step.feeCapSats.toLocaleString()} sats.
+                    Pay {step.quote.amountSats.toLocaleString()} sats (
+                    {bitcoinAmount(step.quote.amountSats)} BTC) to {order.seller}.
+                    Network fee at most {step.quote.feeCapSats.toLocaleString()} sats.
                   </Text>
-                  <Copy label='Payment address' value={step.address} />
+                  <Copy label='Payment address' value={step.quote.address} />
+                  {step.link ? (
+                    <Text style={s.body}>
+                      This spends change from an earlier payment, so the two payments are linkable on chain.
+                    </Text>
+                  ) : null}
                   <Text style={s.body}>
                     Your node will refuse to send anything else. This expires in{' '}
-                    {step.expiresInSecs} seconds.
+                    {step.quote.expiresInSecs} seconds.
                   </Text>
                   <TextInput
                     accessibilityLabel='Wallet passphrase'
@@ -914,7 +957,7 @@ export function NativeOrderPayment({
                   <Action
                     label={busy ? 'Confirming…' : 'Confirm payment'}
                     disabled={busy || !passphrase}
-                    onPress={() => confirm(step)}
+                    onPress={() => confirm(step.quote, step.link)}
                   />
                   <Action label='Cancel' onPress={() => setStep(null)} />
                 </View>
@@ -922,16 +965,21 @@ export function NativeOrderPayment({
                 <Action
                   label='Pay from your node wallet'
                   disabled={disabled}
-                  onPress={start}
+                  onPress={() => start()}
                 />
               )}
               {view.balance && (
                 <Text style={s.body}>
-                  {view.balance.kind === 'heldback'
-                    ? `The coins in the wallet are change from earlier payments, and this screen cannot spend them without linking those payments on chain. Fund the wallet again${payAddress && !mismatch ? ', or pay from another wallet below' : ''}.`
-                    : view.balance.message}
+                  {view.balance.message}
                 </Text>
               )}
+              {view.balance?.kind === 'heldback' && !step ? (
+                <Action
+                  label='Use that change anyway'
+                  disabled={blocked}
+                  onPress={() => start(true)}
+                />
+              ) : null}
               <Action label='Open node wallet' onPress={onWallet} />
               {payAddress && !mismatch && (
                 <>

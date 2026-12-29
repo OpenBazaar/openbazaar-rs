@@ -143,6 +143,7 @@ jobs:
           path: apps/mobile/dist
       - run: chmod +x "$OB_NODE_BIN"
       - run: npm ci
+      - run: node e2e/native-pay/build.mjs
       - run: npx playwright install --with-deps chromium
       - run: npx playwright test -c playwright.real.config.ts --project=real
       - run: npx playwright test -c playwright.real.config.ts --project=crawl selftest
