@@ -697,8 +697,8 @@ export function NativeOrderPayment({
     mismatch ||
     order.paying
   const disabled = blocked || balanceShort
-  const current = useRef({ blocked, disabled, net, heldback: view.balance?.kind === 'heldback' })
-  current.current = { blocked, disabled, net, heldback: view.balance?.kind === 'heldback' }
+  const current = useRef({ blocked, disabled, net, balanceShort, heldback: view.balance?.kind === 'heldback' })
+  current.current = { blocked, disabled, net, balanceShort, heldback: view.balance?.kind === 'heldback' }
   async function run(task: () => Promise<void>, fallback: string, link = false) {
     if (lock.current) return
     lock.current = true
@@ -722,6 +722,8 @@ export function NativeOrderPayment({
   // change is still what the payment is missing.
   function start(useLink = false) {
     if (current.current.blocked || !current.current.net) return
+    // A plain click never links. The note's choice only counts while the note
+    // still says the held-back change is what the payment is missing.
     const link = useLink && current.current.heldback
     if (!link && current.current.disabled) {
       if (useLink)
@@ -735,20 +737,32 @@ export function NativeOrderPayment({
     void run(async () => setStep({ kind: 'confirm', quote: await quotePayment(id, link), link }), 'Payment could not be quoted', link)
   }
   function unlock() {
-    const link = step?.kind === 'unlock' ? step.link : false
+    const useLink = step?.kind === 'unlock' ? step.link : false
     void run(async () => {
-      walletLock.update(await unlockWallet(passphrase))
+      const status = await unlockWallet(passphrase)
+      walletLock.update(status)
       setPassphrase('')
+      if (status.state !== 'unlocked') {
+        setStep(null)
+        return
+      }
+      // Re-check the balance after unlock. Quoting with the stored flag would
+      // still send linkCoins if a deposit landed while this step was open.
+      // `disabled` is true here because this unlock is still in flight, so
+      // only the shortfall decides whether the stored choice still applies.
+      const link = useLink && current.current.heldback
+      if (current.current.balanceShort && !link) {
+        setStep(null)
+        if (useLink)
+          setError('The wallet balance changed while this was open. Check the wallet, then choose again.')
+        return
+      }
       setStep({ kind: 'confirm', quote: await quotePayment(id, link), link })
-    }, 'The wallet could not be unlocked', link)
+    }, 'The wallet could not be unlocked', useLink)
   }
   function confirm(quote: Quote, link: boolean) {
     const active = current.current.net
     if (!active) return
-    if (current.current.blocked) {
-      setError('The wallet is not ready to pay just now. Check the wallet and try again.')
-      return
-    }
     if (link && !current.current.heldback) {
       setError('The wallet balance changed while this was open, so nothing was sent. Review the payment and try again.')
       setStep(null)

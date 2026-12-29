@@ -23,3 +23,4 @@ if (!process.env.OB_NODE_BIN) run('cargo', ['build', '-p', 'ob-node', '--locked'
 const built = newest(join(app, 'dist', 'index.html'))
 const source = Math.max(...['src', 'App.tsx', 'index.ts', 'app.json', 'package-lock.json', 'public'].map(p => newest(join(app, p))))
 if (process.env.OB_E2E_SKIP_WEB_BUILD !== '1' && built < source) run('npm', ['run', 'build'], app)
+else run('node', ['e2e/native-pay/build.mjs'], app)

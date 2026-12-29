@@ -137,7 +137,7 @@ export function startUi({ uiPort, nodePort, data, preview = null, chain = null }
         return
       }
       let body = await readFile(file)
-      if (relative === 'index.html')
+      if (relative === 'index.html' || relative === 'native-pay.html')
         body = Buffer.from(
           body
             .toString()
