@@ -268,6 +268,7 @@ impl ServeOptions {
         let mut xmr_daemons: Vec<String> = Vec::new();
         let mut zec_indexers: Vec<String> = Vec::new();
         let mut lightning = crate::LnFlags::default();
+        let mut no_mainnet_rail_defaults = false;
         let mut follows: Vec<String> = Vec::new();
         let mut local_shop = None;
         let mut onion = false;
@@ -367,6 +368,7 @@ impl ServeOptions {
                 }
                 "--no-introductions" => introductions = false,
                 "--discovery-replica" => discovery_replica = true,
+                "--no-mainnet-rail-defaults" => no_mainnet_rail_defaults = true,
                 "--bootstrap-replica" => {
                     let onion = value("--bootstrap-replica")?;
                     tormail::OnionAddress::parse(&onion).map_err(|err| err.to_string())?;
@@ -472,7 +474,9 @@ impl ServeOptions {
         // naming a server. Without Tor those servers stay off, so they never
         // see this machine. An explicit `--xmr-daemon` or `--zec-indexer` wins.
         // Coin settings still skip a rail the user turned off.
-        if network == NetworkMode::Mainnet && reach.is_some() {
+        // `--no-mainnet-rail-defaults` skips that fill so a gateway can leave
+        // the coins on for guest checkout without running its own wallets.
+        if network == NetworkMode::Mainnet && reach.is_some() && !no_mainnet_rail_defaults {
             if coins.monero && xmr_daemons.is_empty() {
                 xmr_daemons = DEFAULT_MAINNET_XMR_DAEMONS
                     .iter()
@@ -1135,6 +1139,39 @@ mod tests {
             DEFAULT_MAINNET_ZEC_INDEXERS.map(String::from).to_vec()
         );
         assert!(auto.lightning.is_on());
+        let gateway = ServeOptions::parse(&args(&[
+            "--network",
+            "mainnet",
+            "--proxy",
+            "socks5h://127.0.0.1:9050",
+            "--no-mainnet-rail-defaults",
+        ]))
+        .unwrap();
+        assert!(gateway.xmr_daemons.is_empty());
+        assert!(gateway.zec_indexers.is_empty());
+        assert!(!gateway.lightning.is_on());
+        let gateway_explicit = ServeOptions::parse(&args(&[
+            "--network",
+            "mainnet",
+            "--proxy",
+            "socks5h://127.0.0.1:9050",
+            "--no-mainnet-rail-defaults",
+            "--xmr-daemon",
+            "default",
+            "--zec-indexer",
+            "default",
+            "--lightning",
+        ]))
+        .unwrap();
+        assert_eq!(
+            gateway_explicit.xmr_daemons,
+            DEFAULT_MAINNET_XMR_DAEMONS.map(String::from).to_vec()
+        );
+        assert_eq!(
+            gateway_explicit.zec_indexers,
+            DEFAULT_MAINNET_ZEC_INDEXERS.map(String::from).to_vec()
+        );
+        assert!(gateway_explicit.lightning.is_on());
         let bare = ServeOptions::parse(&args(&["--network", "mainnet"])).unwrap();
         assert!(bare.xmr_daemons.is_empty());
         assert!(bare.zec_indexers.is_empty());

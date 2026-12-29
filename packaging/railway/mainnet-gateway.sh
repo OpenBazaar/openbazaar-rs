@@ -107,11 +107,13 @@ if [ -n "${OB_BOOTSTRAP_REPLICA:-}" ]; then
 fi
 
 # This service is a discovery replica and a browse gateway, not a store.
-# A mainnet node with --proxy would otherwise start Monero, Zcash, and
-# Lightning. Keep those rails off unless coins.json is already on the volume.
-if [ ! -f /data/mainnet/coins.json ]; then
-  install -d -m 700 /data/mainnet
-  printf '%s\n' '{"bitcoin":true,"lightning":false,"monero":false,"zcash":false}' > /data/mainnet/coins.json
+# Skip the mainnet default Monero, Zcash, and Lightning servers. Coin settings
+# stay on, so guest checkout can still offer every rail a store accepts. The
+# seller mints the payment target. An earlier entrypoint wrote coins.json with
+# those rails off; remove only that file so a later start does not keep them off.
+coins_file=/data/mainnet/coins.json
+if [ -f "$coins_file" ] && [ "$(tr -d '[:space:]' < "$coins_file")" = '{"bitcoin":true,"lightning":false,"monero":false,"zcash":false}' ]; then
+  rm -f "$coins_file"
 fi
 
 # Optional payment rails (same env names as vendor / mainnet-merch).
@@ -147,6 +149,7 @@ ob-node serve "$NODE_PORT" \
   --vault passphrase \
   --discovery-replica \
   --proxy socks5h://127.0.0.1:9050 \
+  --no-mainnet-rail-defaults \
   --external-tor "$TOR_DATA" \
   $bootstrap_args \
   $rail_args \
@@ -189,7 +192,6 @@ log "ob-node is answering ${NODE_URL}/public/catalog"
 
 # Surface the live store onion. This hostname is MAINNET_INTRODUCTIONS.
 # --remote prints: "ob-node: store at http://….onion/ (C tor; …)"
-# The volume must already hold mainnet/directory/document.obsd, signed offline.
 # A redeploy keeps the store onion key in /data; it does not mint a new introduction.
 onion=""
 onion_file=/data/mainnet/onion.address
