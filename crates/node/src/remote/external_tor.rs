@@ -220,13 +220,11 @@ fn load_expanded_key(data_dir: &Path, nickname: &str) -> Option<[u8; 64]> {
 
 /// Resolve the expanded key for `nickname`.
 ///
-/// A seeded identity wins. Otherwise the Arti keystore is the identity that
-/// published this node's onion address, so it wins over a key C `tor` saved
-/// earlier. That saved key can be a fresh one from a start that failed to
-/// read the Arti keystore; keeping it would change the onion address. When
-/// the Arti key is used, it is written to `external-tor-keys` for the next
-/// start. With no Arti key, the saved C `tor` key is kept. `None` means
-/// C `tor` should generate a new key.
+/// A seeded identity wins. Otherwise a key already saved for C `tor` is kept,
+/// so a later start does not change the published onion address. An Arti
+/// keystore key is used only when no saved key exists, and it is then written
+/// to `external-tor-keys` for the next start. `None` means C `tor` should
+/// generate a new key.
 pub(crate) fn resolve_key(
     data_dir: &Path,
     nickname: &str,
@@ -235,13 +233,14 @@ pub(crate) fn resolve_key(
     if let Some(seed) = identity {
         return Some(expanded_key_from_seed(&seed));
     }
-    if let Some(key) = read_arti_hs_key(data_dir, nickname) {
-        if load_expanded_key(data_dir, nickname).as_ref() != Some(&key) {
-            let _ = save_expanded_key(data_dir, nickname, &key);
-        }
+    if let Some(key) = load_expanded_key(data_dir, nickname) {
         return Some(key);
     }
-    load_expanded_key(data_dir, nickname)
+    if let Some(key) = read_arti_hs_key(data_dir, nickname) {
+        let _ = save_expanded_key(data_dir, nickname, &key);
+        return Some(key);
+    }
+    None
 }
 
 // ── control-port client ─────────────────────────────────────────────
@@ -819,7 +818,7 @@ QKLfj+jxu+hpJXUPGrn2aVMFrVKIZQbosNQsh85me+kFO4s83OwNQr9XJySe7X+e4EN/au\n\
     }
 
     #[test]
-    fn arti_identity_replaces_a_saved_key_from_a_failed_migration() {
+    fn a_saved_external_tor_key_is_kept_when_an_arti_key_also_exists() {
         let openssh = "-----BEGIN OPENSSH PRIVATE KEY-----\n\
 b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAATAAAACRlZDI1NT\n\
 E5LWV4cGFuZGVkQHNwZWMudG9ycHJvamVjdC5vcmcAAAAgv7GJG/2FhCoxYFyaA8Is20SI\n\
@@ -840,10 +839,11 @@ QKLfj+jxu+hpJXUPGrn2aVMFrVKIZQbosNQsh85me+kFO4s83OwNQr9XJySe7X+e4EN/au\n\
 
         let resolved = resolve_key(&dir, "ob-sale", None).unwrap();
         assert_eq!(
-            resolved, arti,
-            "the Arti identity must survive the move to C tor"
+            resolved, stale,
+            "an existing external-tor key keeps the published onion"
         );
-        assert_eq!(load_expanded_key(&dir, "ob-sale"), Some(arti));
+        assert_eq!(load_expanded_key(&dir, "ob-sale"), Some(stale));
+        assert_ne!(arti, stale);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -50,7 +50,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use bitcoin::secp256k1::SecretKey;
-use openbazaar_lightning::{LdkRail, LightningRail, LnConfig};
+use openbazaar_lightning::{ChainSource, LdkRail, LightningRail, LnConfig};
 use openbazaar_protocol::{Catalog, Store};
 use serde_json::{json, Value};
 
@@ -117,6 +117,8 @@ pub(crate) struct LnNode {
     /// The loopback socket the inbound onion forwards to, chosen once: the
     /// onion keeps its first target, so a retry must bind the same one.
     loopback: OnceLock<std::net::SocketAddr>,
+    /// Set after Blockstream rate-limits the default chain view.
+    chain_fallback: AtomicBool,
 }
 
 fn guard<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -145,6 +147,7 @@ impl LnNode {
             error: Mutex::new(None),
             next_try: Mutex::new(None),
             loopback: OnceLock::new(),
+            chain_fallback: AtomicBool::new(false),
         })
     }
 
@@ -502,6 +505,37 @@ impl Node {
         Ok(())
     }
 
+    /// If the default Blockstream Esplora is rate-limited, use mempool.space.
+    fn ln_fallback_chain(&self, config: &mut LnConfig) {
+        let ChainSource::Esplora(url) = &config.chain else { return };
+        if url.trim_end_matches('/') != "https://blockstream.info/api" {
+            return;
+        }
+        if !self.ln.chain_fallback.load(std::sync::atomic::Ordering::Relaxed) {
+            let Ok(agent) = self
+                .local
+                .egress
+                .ureq_agent_isolated(Duration::from_secs(8), Duration::from_secs(8))
+            else {
+                return;
+            };
+            let limited = matches!(
+                agent.get("https://blockstream.info/api/fee-estimates").call(),
+                Err(ureq::Error::Status(429, _))
+            );
+            if !limited {
+                return;
+            }
+            self.ln.chain_fallback.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        let fallback = crate::network::esplora_base(
+            options::MAINNET_ESPLORA_FALLBACK,
+            config.proxy.is_some(),
+        );
+        eprintln!("ob-node: Blockstream rate-limited Lightning. Using {fallback}");
+        config.chain = ChainSource::Esplora(fallback);
+    }
+
     /// Start the LDK node once its keys exist. Called from the Lightning thread.
     fn ln_start(&self) {
         let Some(mut config) = self.ln.config().cloned() else { return };
@@ -517,6 +551,7 @@ impl Node {
             *guard(&self.ln.next_try) = Some(Instant::now() + RETRY);
             return;
         }
+        self.ln_fallback_chain(&mut config);
         let secret = match self.ln_fill_keys().and_then(|_| self.ln.secret()) {
             Ok(Some(secret)) => secret,
             Ok(None) => return,
@@ -536,8 +571,12 @@ impl Node {
                 let _ = self.ln.rail.set(Arc::new(rail));
             }
             Err(err) => {
-                eprintln!("ob-node: Lightning did not start: {err}");
-                *guard(&self.ln.error) = Some(err.to_string());
+                let message = err.to_string();
+                if message.contains("429") || message.contains("fee rate") {
+                    self.ln.chain_fallback.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                eprintln!("ob-node: Lightning did not start: {message}");
+                *guard(&self.ln.error) = Some(message);
                 *guard(&self.ln.next_try) = Some(Instant::now() + RETRY);
             }
         }

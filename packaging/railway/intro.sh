@@ -41,7 +41,6 @@ fi
 exec ob-node serve 8787 --remote --onion --network testnet4 \
   --discovery-replica \
   --web-dir /usr/share/openbazaar/web \
-  --data-dir /data --vault passphrase \
-  --xmr-daemon default --lightning \
+  --data-dir /data --vault file \
   --proxy socks5h://127.0.0.1:9050 \
   --external-tor "$TOR_DATA"

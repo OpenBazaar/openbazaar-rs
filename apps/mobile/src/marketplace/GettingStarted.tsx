@@ -187,7 +187,7 @@ function TestnetSteps({
       {step === "shop" && (
         <>
           <p>Selling is optional. If you want to try a shop, open Settings and choose Start selling. Give the store a name, add a photo, and publish a listing.</p>
-          <p>A public shop is discoverable without a listing fee. The node publishes the store with a renewable proof of work. A directory fee is optional curation, and it is not required to sell.</p>
+          <p>A public shop is discoverable without a listing fee. The node publishes the store with a renewable proof of work. A directory fee is optional curation. This node does not pay it. Pay the address under Directory listing if you want the curated listing.</p>
           <button type="button" className="ob-secondary" onClick={() => { finish(); onStartSelling(); }}>Start selling</button>
         </>
       )}

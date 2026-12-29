@@ -55,9 +55,9 @@ Single Railway service that is both:
 | `OB_GATEWAY_NETWORK` | no | Homepage badge (default `mainnet`) |
 | `OB_GUEST_CHECKOUT` | no | Node-side guest checkout (`0`/`false` to disable; default on) |
 | `OB_GUEST_STORE_ENDPOINTS` | no | Optional `storeIdHex=http://host:port` overrides so the seed can reach a vendor over private HTTP (e.g. Railway internal URL for `mainnet-merch`) when onion dial is undesired |
-| `OB_XMR_DAEMON` | no | Passed as `--xmr-daemon`. When unset, a mainnet node with the Tor proxy uses the public daemon list |
-| `OB_ZEC_INDEXER` | no | Passed as `--zec-indexer`. When unset, a mainnet node with the Tor proxy uses the public indexer list |
-| `OB_LIGHTNING` | no | Set `1`/`true`/`on` to pass `--lightning`. When unset, a mainnet node with the Tor proxy still starts Lightning with the default LSP |
+| `OB_XMR_DAEMON` | no | Passed as `--xmr-daemon`. The gateway writes `coins.json` with Monero, Zcash, and Lightning off when that file is missing, so these flags do not start a rail unless the coin is turned back on |
+| `OB_ZEC_INDEXER` | no | Passed as `--zec-indexer`. Same coin-settings gate as Monero |
+| `OB_LIGHTNING` | no | Set `1`/`true`/`on` to pass `--lightning`. Lightning stays off on the gateway unless `coins.json` turns it on |
 | `OB_LSP` | no | Passed as `--lsp` |
 | `OB_LSP_TOKEN` | no | Passed as `--lsp-token` |
 | `OB_NO_LSP` | no | Set `1`/`true`/`on` to pass `--no-lsp` |
@@ -111,10 +111,11 @@ Requires `OB_VAULT_PASSPHRASE`, volume at `/data`, and usually `OB_WEB_ACCESS_KE
 
 ```text
 ob-node serve 8787 --remote --onion --network testnet4 --discovery-replica \
-  --web-dir /usr/share/openbazaar/web --data-dir /data --vault passphrase \
-  --xmr-daemon default --lightning \
+  --web-dir /usr/share/openbazaar/web --data-dir /data --vault file \
   --proxy socks5h://127.0.0.1:9050 --external-tor /data/tor-c
 ```
+
+`--vault file` opens the existing `vault.key`. These introductions have no `OB_VAULT_PASSPHRASE`. Monero and Lightning stay off here.
 
 `--onion` republishes that saved key through C tor onto the sale gate. The gate answers directory and discovery traffic and does not open the wallet or pairing. A missing key is not replaced with a new address. `--network testnet4` is pinned in the entrypoint.
 

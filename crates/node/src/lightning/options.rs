@@ -43,6 +43,8 @@ pub(crate) const MAINNET_LSP: &str =
 const MUTINYNET_ESPLORA: &str = "https://mutinynet.com/api";
 const MUTINYNET_RGS: &str = "https://rgs.mutinynet.com/snapshot";
 const MAINNET_ESPLORA: &str = "https://blockstream.info/api";
+/// Used when the default Blockstream Esplora answers HTTP 429.
+pub(crate) const MAINNET_ESPLORA_FALLBACK: &str = "https://mempool.space/api";
 const MAINNET_RGS: &str = "https://rapidsync.lightningdevkit.org/snapshot";
 const TESTNET4_ESPLORA: &str = "https://mempool.space/testnet4/api";
 /// 5 % of the payment, but never a cap below `--lsp-max-fee-sats`.

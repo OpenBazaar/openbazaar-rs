@@ -39,7 +39,7 @@ Chain data comes from BIP 157/158 compact block filters by default.
 --onion listens for one sealed letter on a Tor onion (virtual port 80) and serves the public shop routes on that same onion: GET /public/store, public media, and reviews. It also answers a seed-document query and discovery frames. With --external-tor and --remote, C tor republishes the existing ob-orders identity on the sale gate, and a missing key is not replaced. The clearnet listener stays on 127.0.0.1. Wallet, escrow spend, pairing, and mail secrets stay closed. A clearnet sale URL is still refused.
 send-letter dials --to. An onion uses Arti and fails if the dial fails or times out. A loopback http:// URL posts the letter to /escrow/mail. Any other URL is refused.
 poll-mail lists id and sha256 for each letter in the sealed mailbox. With --expect, it exits 1 when that digest is absent.
-sign-seed --key FILE --sequence N [--introductions ONION,ONION] [--previous FILE] [--tip H] [--append-terms start=H[,sats=N][,confs=C][,epoch=E]] [--prune] [--v2-out FILE] --out FILE signs a version 3 directory head with the operator key. The key file is 64 hex characters and must match the public key in this binary. The head names the introduction list and a schedule of fee terms, first 20,000 sats, 1 confirmation, and a 2,016-block epoch. It does not name stores. A store joins by paying the fee. --previous is the head introductions serve now; the new head keeps its terms. --append-terms adds terms from block H, keeping any value it leaves out; it needs --tip, the chain tip now, and refuses a start sooner than 1,008 blocks after it (288 when the terms only ask less). The fee key does not change. --prune drops terms no listed store was paid under. --v2-out also writes a version 2 head for nodes that do not read version 3; it refuses terms below the first ones. Publish within 144 blocks of --tip. Copy the output file onto an introduction as testnet4/directory/document.obsd under its data dir (the version 2 file as document-v2.obsd beside it), or submit both to one that is already running; do not copy the key.
+sign-seed --key FILE --sequence N [--introductions ONION,ONION] [--previous FILE] [--tip H] [--append-terms start=H[,sats=N][,confs=C][,epoch=E]] [--prune] [--v2-out FILE] --out FILE signs a version 3 directory head with the operator key. The key file is 64 hex characters and must match the public key in this binary. The head names the introduction list and a schedule of fee terms, first 20,000 sats, 1 confirmation, and a 2,016-block epoch. It does not name stores. Paying the fee is optional curation on testnet4, and the node does not pay it. Discovery does not require that payment. --previous is the head introductions serve now; the new head keeps its terms. --append-terms adds terms from block H, keeping any value it leaves out; it needs --tip, the chain tip now, and refuses a start sooner than 1,008 blocks after it (288 when the terms only ask less). The fee key does not change. --prune drops terms no listed store was paid under. --v2-out also writes a version 2 head for nodes that do not read version 3; it refuses terms below the first ones. Publish within 144 blocks of --tip. Copy the output file onto an introduction as testnet4/directory/document.obsd under its data dir (the version 2 file as document-v2.obsd beside it), or submit both to one that is already running; do not copy the key.
 fetch-seed [--network testnet4|mainnet] --data-dir DIR --from ONION [--from ONION...] asks those introductions and prints the sequence that verified, then its fee terms. Without --network, OB_NETWORK or mainnet is used.
 sign-admission-index --key FILE [--data-dir DIR] [--network testnet4|mainnet] [--head-sequence N] [--sequence N] [--stores ID[,ID...]] [--out FILE] [--to ONION[,ONION...]] signs a directory admission snapshot (OBAX) with the operator key, writes it to --out, and/or submits it to each --to introduction onion. Without --head-sequence, --sequence, or --stores, defaults come from the pulled replica in --data-dir (run fetch-seed first). Without --network, OB_NETWORK or mainnet is used.";
 const PASSPHRASE_ENV: &str = "OB_VAULT_PASSPHRASE";
@@ -319,31 +319,25 @@ fn serve(args: &[String]) -> ExitCode {
         }
     }
     if let Some(config) = xmr.clone().filter(|_| coins.monero) {
-        let chain = match openbazaar_xmr::DaemonChain::new(config) {
-            Ok(chain) => chain,
-            Err(err) => {
-                eprintln!("ob-node: Monero client: {err}");
-                return ExitCode::from(1);
+        match openbazaar_xmr::DaemonChain::new(config) {
+            Ok(chain) => {
+                if let Err(err) = node.set_xmr_chain(std::sync::Arc::new(chain)) {
+                    eprintln!("ob-node: Monero is unavailable: {err}");
+                }
             }
-        };
-        if let Err(err) = node.set_xmr_chain(std::sync::Arc::new(chain)) {
-            eprintln!("ob-node: {err}");
-            return ExitCode::from(1);
+            Err(err) => eprintln!("ob-node: Monero is unavailable: {err}"),
         }
     } else if xmr.is_some() {
         eprintln!("ob-node: Monero is off in coin settings, so the daemon is not contacted");
     }
     if let Some(config) = zec.clone().filter(|_| coins.zcash) {
-        let chain = match openbazaar_zec::IndexerChain::new(config) {
-            Ok(chain) => chain,
-            Err(err) => {
-                eprintln!("ob-node: Zcash client: {err}");
-                return ExitCode::from(1);
+        match openbazaar_zec::IndexerChain::new(config) {
+            Ok(chain) => {
+                if let Err(err) = node.set_zec_chain(std::sync::Arc::new(chain)) {
+                    eprintln!("ob-node: Zcash is unavailable: {err}");
+                }
             }
-        };
-        if let Err(err) = node.set_zec_chain(std::sync::Arc::new(chain)) {
-            eprintln!("ob-node: {err}");
-            return ExitCode::from(1);
+            Err(err) => eprintln!("ob-node: Zcash is unavailable: {err}"),
         }
     } else if zec.is_some() {
         eprintln!("ob-node: Zcash is off in coin settings, so the indexer is not contacted");
@@ -364,8 +358,7 @@ fn serve(args: &[String]) -> ExitCode {
         .filter(|_| coins.bitcoin && coins.lightning)
     {
         if let Err(err) = node.enable_lightning(config) {
-            eprintln!("ob-node: {err}");
-            return ExitCode::from(1);
+            eprintln!("ob-node: Lightning is unavailable: {err}");
         }
     } else if lightning.is_some() {
         eprintln!("ob-node: Lightning is off in coin settings, so it is not started");
@@ -551,7 +544,7 @@ fn sign_seed(args: &[String]) -> ExitCode {
             },
             "--v2-out" => v2_out = value.map(str::to_string),
             "--stores" | "--inbox" => {
-                eprintln!("ob-node: sign-seed signs a head. A store joins by paying the fee, not by being named here.");
+                eprintln!("ob-node: sign-seed signs a head. Paying the fee is optional curation on testnet4, and the node does not pay it. Discovery does not require that payment, and the head does not name stores.");
                 return ExitCode::from(2);
             }
             "--out" => out = value.map(str::to_string),

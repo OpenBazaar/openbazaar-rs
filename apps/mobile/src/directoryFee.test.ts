@@ -15,14 +15,14 @@ test("the fee keeps the address, amount, and a known state", () => {
 });
 
 test("an unavailable or unreadable answer gives a reason, never an address", () => {
-  assert.deepEqual(directoryFeeOf({ available: false, reason: "The directory fee runs on testnet4 only." }), { available: false, reason: "The directory fee runs on testnet4 only." });
+  assert.deepEqual(directoryFeeOf({ available: false, reason: "This store is discoverable for free." }), { available: false, reason: "This store is discoverable for free." });
   for (const unreadable of [null, "fee", {}, { available: true, sats: 20000 }]) assert.equal(directoryFeeOf(unreadable).available, false);
 });
 
 const fee = { available: true as const, address, sats: 20000, confirmations: 1, epochBlocks: 2016, listedUntilHeight: 120016, upcoming: [], headRefused: null };
 
 test("the status says what the seller does next", () => {
-  assert.equal(directoryFeeStatus({ ...fee, state: "unpaid" }), "Not listed yet. Your node could not pay from its bitcoin wallet. Send 20,000 sats to this address from any wallet, exchange, or swap.");
+  assert.equal(directoryFeeStatus({ ...fee, state: "unpaid" }), "Not listed. This node does not pay the fee. Send 20,000 sats to this address from any wallet, exchange, or swap.");
   assert.equal(directoryFeeStatus({ ...fee, state: "confirming" }), "Payment seen. Your store is listed after 1 confirmation.");
   assert.equal(directoryFeeStatus({ ...fee, state: "confirming", confirmations: 3 }), "Payment seen. Your store is listed after 3 confirmations.");
   assert.match(directoryFeeStatus({ ...fee, state: "listed" }), /until block 120,016/);

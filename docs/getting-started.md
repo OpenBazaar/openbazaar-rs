@@ -78,7 +78,7 @@ Your orders lists the purchase after that.
 2. Set the store name, location, and a photo, then open the store.
 3. Add a listing with a photo and publish it.
 
-A public listing does not need a directory fee. The node publishes the store with a renewable proof of work. A signed directory head and its fee are optional curation.
+A public listing does not need a directory fee. The node publishes the store with a renewable proof of work. A signed directory head and its fee are optional curation. On testnet4 the node does not pay that fee. Pay the address under Directory listing if you want the curated listing.
 
 ## Report a problem
 

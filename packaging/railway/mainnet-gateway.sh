@@ -106,6 +106,14 @@ if [ -n "${OB_BOOTSTRAP_REPLICA:-}" ]; then
   done
 fi
 
+# This service is a discovery replica and a browse gateway, not a store.
+# A mainnet node with --proxy would otherwise start Monero, Zcash, and
+# Lightning. Keep those rails off unless coins.json is already on the volume.
+if [ ! -f /data/mainnet/coins.json ]; then
+  install -d -m 700 /data/mainnet
+  printf '%s\n' '{"bitcoin":true,"lightning":false,"monero":false,"zcash":false}' > /data/mainnet/coins.json
+fi
+
 # Optional payment rails (same env names as vendor / mainnet-merch).
 rail_args=""
 if [ -n "${OB_XMR_DAEMON:-}" ]; then

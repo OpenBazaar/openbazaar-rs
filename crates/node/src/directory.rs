@@ -130,6 +130,12 @@ fn submit_record(
     transport.submit(onion, kind, body)
 }
 
+/// A rejected record or a reply the introduction did answer is not a reason
+/// to skip the rest of that introduction's submissions.
+fn submission_transport_failed(err: &str) -> bool {
+    err != "malformed directory submission reply" && err != "directory submission too large"
+}
+
 fn ask(
     transport: &DirectoryTransport,
     onion: &str,
@@ -2283,54 +2289,31 @@ impl Node {
             if unreachable.contains(&source.onion) {
                 continue;
             }
-            let mut failed = None;
-            if let Some(bytes) = &pow_lease {
-                if let Err(err) = submit_record(
-                    &source.transport,
-                    &source.onion,
-                    tormail::SUBMIT_POW_LEASE,
-                    bytes,
-                ) {
-                    failed = Some(err);
-                }
-            }
-            if failed.is_none() {
-                if let Some(bytes) = &store {
-                    if let Err(err) = submit_record(
-                        &source.transport,
-                        &source.onion,
-                        tormail::SUBMIT_STORE,
-                        bytes,
-                    ) {
-                        failed = Some(err);
+            let mut transport_failed = None;
+            for (kind, bytes) in [
+                (tormail::SUBMIT_POW_LEASE, pow_lease.as_ref()),
+                (tormail::SUBMIT_STORE, store.as_ref()),
+                (tormail::SUBMIT_ADMISSION, admission.as_ref()),
+                (tormail::SUBMIT_CATALOG_INDEX, catalog_index.as_ref()),
+            ] {
+                let Some(bytes) = bytes else { continue };
+                match submit_record(&source.transport, &source.onion, kind, bytes) {
+                    Ok(true) => {}
+                    Ok(false) => eprintln!(
+                        "ob-node: introduction {} rejected a directory record. Later records are still sent.",
+                        source.onion
+                    ),
+                    Err(err) if submission_transport_failed(&err) => {
+                        transport_failed = Some(err);
+                        break;
                     }
+                    Err(err) => eprintln!(
+                        "ob-node: introduction {} did not keep a directory record: {err}. Later records are still sent.",
+                        source.onion
+                    ),
                 }
             }
-            if failed.is_none() {
-                if let Some(bytes) = &admission {
-                    if let Err(err) = submit_record(
-                        &source.transport,
-                        &source.onion,
-                        tormail::SUBMIT_ADMISSION,
-                        bytes,
-                    ) {
-                        failed = Some(err);
-                    }
-                }
-            }
-            if failed.is_none() {
-                if let Some(bytes) = &catalog_index {
-                    if let Err(err) = submit_record(
-                        &source.transport,
-                        &source.onion,
-                        tormail::SUBMIT_CATALOG_INDEX,
-                        bytes,
-                    ) {
-                        failed = Some(err);
-                    }
-                }
-            }
-            if let Some(err) = failed {
+            if let Some(err) = transport_failed {
                 eprintln!(
                     "ob-node: introduction {} did not answer: {err}. The node keeps serving, and discovery continues with any replica that answers.",
                     source.onion
@@ -2352,17 +2335,21 @@ impl Node {
                 if unreachable.contains(&source.onion) {
                     continue;
                 }
-                if submit_record(
+                match submit_record(
                     &source.transport,
                     &source.onion,
                     tormail::SUBMIT_LISTING,
                     bytes,
-                )
-                .ok()
-                    == Some(true)
-                {
-                    kept = true;
-                    break;
+                ) {
+                    Ok(true) => {
+                        kept = true;
+                        break;
+                    }
+                    Ok(false) => {}
+                    Err(err) if submission_transport_failed(&err) => {
+                        unreachable.insert(source.onion.clone());
+                    }
+                    Err(_) => {}
                 }
             }
             if kept {
@@ -3888,6 +3875,7 @@ pub(crate) fn listing_publish_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chain::ChainSource;
     use crate::harness::TempDir;
     use openbazaar_protocol::{
         fixture_catalog, secret_from_label, xonly, Admission, ContentLabel, DirectoryTerms,
@@ -5308,7 +5296,7 @@ mod tests {
     }
 
     #[test]
-    fn phase1_the_seller_pays_the_fee_from_its_wallet_without_a_new_sequence() {
+    fn phase1_an_outside_fee_payment_lists_the_store_without_a_new_sequence() {
         use crate::harness::{self, TempDir};
         use crate::network::NetworkMode;
 
@@ -5350,6 +5338,35 @@ mod tests {
         node.set_role(crate::store_profile::Role::Seller).unwrap();
         node.publish_admission().unwrap();
         assert!(
+            chain.broadcasts().is_empty(),
+            "the seller node does not pay the directory fee"
+        );
+        let address = crate::admission::store_fee_address(
+            &xonly(&secret),
+            node.own_store.as_bytes(),
+            NetworkMode::Testnet4.bitcoin(),
+        )
+        .unwrap();
+        let tx = bitcoin::Transaction {
+            version: bitcoin::transaction::Version::TWO,
+            lock_time: bitcoin::absolute::LockTime::ZERO,
+            input: vec![bitcoin::TxIn {
+                previous_output: bitcoin::OutPoint {
+                    txid: bitcoin::Txid::from_raw_hash(bitcoin::hashes::Hash::all_zeros()),
+                    vout: 3,
+                },
+                script_sig: bitcoin::ScriptBuf::new(),
+                sequence: bitcoin::Sequence::ENABLE_RBF_NO_LOCKTIME,
+                witness: bitcoin::Witness::default(),
+            }],
+            output: vec![bitcoin::TxOut {
+                value: bitcoin::Amount::from_sat(FEE_SATS),
+                script_pubkey: address.script_pubkey(),
+            }],
+        };
+        chain.broadcast(&tx).unwrap();
+        node.publish_admission().unwrap();
+        assert!(
             node.seed_replica
                 .lock()
                 .unwrap()
@@ -5358,18 +5375,6 @@ mod tests {
             "the admission waits for fee_confs"
         );
         assert_eq!(chain.broadcasts().len(), 1);
-        let tx = chain.broadcasts()[0].clone();
-        let address = crate::admission::store_fee_address(
-            &xonly(&secret),
-            node.own_store.as_bytes(),
-            NetworkMode::Testnet4.bitcoin(),
-        )
-        .unwrap();
-        assert!(tx
-            .output
-            .iter()
-            .any(|output| output.script_pubkey == address.script_pubkey()
-                && output.value.to_sat() >= FEE_SATS));
         assert!(
             !tx.output
                 .iter()

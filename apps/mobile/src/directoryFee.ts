@@ -104,7 +104,7 @@ export function directoryFeeStatus(fee: AvailableFee): string {
     case "confirming":
       return `Payment seen. Your store is listed after ${plural(fee.confirmations, "confirmation")}.`;
     case "unpaid":
-      return `Not listed yet. Your node could not pay from its bitcoin wallet. Send ${sats(fee.sats)} to this address from any wallet, exchange, or swap.`;
+      return `Not listed. This node does not pay the fee. Send ${sats(fee.sats)} to this address from any wallet, exchange, or swap.`;
     case "checking":
       return "Checking for a payment. This takes up to a minute.";
   }
