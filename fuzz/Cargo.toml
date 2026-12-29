@@ -1,0 +1,29 @@
+[package]
+name = "openbazaar-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+openbazaar-protocol = { path = "../crates/protocol" }
+openbazaar-escrow = { path = "../crates/escrow" }
+
+[[bin]]
+name = "protocol_decoders"
+path = "fuzz_targets/protocol_decoders.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "escrow_decoders"
+path = "fuzz_targets/escrow_decoders.rs"
+test = false
+doc = false
+bench = false

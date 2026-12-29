@@ -13,7 +13,7 @@ members = [
     "crates/mobile-tor",
     "vendor/bip157",
 ]
-exclude = ["vendor/ldk-node"]
+exclude = ["vendor/ldk-node", "fuzz"]
 
 [workspace.package]
 edition = "2021"
