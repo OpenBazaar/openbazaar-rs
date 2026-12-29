@@ -300,3 +300,24 @@ test('every Settings tab is spaced cleanly in dark mode', async ({ page }) => {
     }
   }
 })
+
+test('Settings breadcrumb toggles the settings menu open and closed', async ({ page }) => {
+  await page.goto('/')
+  await contentFilters(page)
+  const settings = page.getByRole('navigation', { name: 'Settings', exact: true })
+  const breadcrumb = page.locator('.ob-breadcrumb').getByRole('button', { name: 'Settings', exact: true })
+  await expect(settings).toBeHidden()
+  await breadcrumb.click()
+  await expect(settings).toBeVisible()
+  await breadcrumb.click()
+  await expect(settings).toBeHidden()
+})
+
+test('Address form names missing fields when submitted incomplete', async ({ page }) => {
+  await page.goto('/')
+  await settingsToggle(page).click()
+  await page.getByRole('button', { name: 'Addresses', exact: true }).click()
+  await page.getByRole('button', { name: 'Add an address' }).click()
+  await page.getByRole('button', { name: 'Save address', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('To save the address, fill in: Address label, Full name')
+})

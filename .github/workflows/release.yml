@@ -110,6 +110,7 @@ jobs:
           cache-dependency-path: apps/mobile/package-lock.json
       - run: npm ci
       - run: npm run build
+      - run: node e2e/native-pay/build.mjs
       - run: npx playwright install --with-deps chromium
       - run: npx playwright test -c playwright.real.config.ts --project=real --project=crawl
       - if: failure()

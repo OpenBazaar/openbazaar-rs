@@ -9,6 +9,7 @@ node_modules/
 .expo/
 dist/
 web-build/
+apps/mobile/e2e/native-pay/out/
 expo-env.d.ts
 
 # Tauri
