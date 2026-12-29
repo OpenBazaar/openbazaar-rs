@@ -1,0 +1,4 @@
+*
+!Dockerfile
+!docker_entrypoint.sh
+!check-api.sh
