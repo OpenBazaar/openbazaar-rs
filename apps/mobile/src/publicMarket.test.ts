@@ -114,7 +114,7 @@ test("a bad signature and an index miss are dropped", () => {
   assert.deepEqual(market.listings.map((item) => item.title), [kept]);
   assert.equal(market.rejected, 2, "the index miss and the bad signature");
   assert.equal(verifyCatalogIndex("00", market.stores[0].key, body.store), null);
-  assert.equal(verifyCatalogIndex(`${body.catalogIndex!.slice(0, -2)}00`, market.stores[0].key, body.store), null);
+  assert.equal(verifyCatalogIndex(flipLastByte(body.catalogIndex!), market.stores[0].key, body.store), null);
 });
 
 test("buying and selling stay on the node's download", () => {
@@ -150,6 +150,11 @@ test("aggregatePublicStores works with /public/catalog entries that each have st
   assert.ok(market.stores.some((s) => s.name === "Hale Paper"));
 });
 
+function flipLastByte(hex: string): string {
+  const flipped = (parseInt(hex.slice(-2), 16) ^ 0xff).toString(16).padStart(2, "0");
+  return `${hex.slice(0, -2)}${flipped}`;
+}
+
 test("an admission snapshot keeps only store ids the directory key signed", () => {
   const secret = sha256(new TextEncoder().encode("admission-test"));
   const key = schnorr.getPublicKey(secret);
@@ -166,7 +171,7 @@ test("an admission snapshot keeps only store ids the directory key signed", () =
   ]);
   const signed = bytesToHex(concat([body, schnorr.sign(tagged("ob/admission-index/v1", body), secret)]));
   assert.deepEqual(verifyAdmissionIndex(signed, bytesToHex(key)), ["ab".repeat(32)]);
-  assert.equal(verifyAdmissionIndex(`${signed.slice(0, -2)}00`, bytesToHex(key)), null);
+  assert.equal(verifyAdmissionIndex(flipLastByte(signed), bytesToHex(key)), null);
   assert.equal(verifyAdmissionIndex(signed, "cd".repeat(32)), null);
 });
 
