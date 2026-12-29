@@ -27,6 +27,8 @@ type Props = {
   hasProfile: boolean;
   seller: boolean;
   onStartSelling: () => void;
+  onGettingStarted: () => void;
+  onReportBug: () => void;
   currency: CurrencyCode;
   onCurrency: (next: CurrencyCode) => void;
   build: BuildInfoState;
@@ -56,6 +58,8 @@ export function SidebarUtilities({
   hasProfile,
   seller,
   onStartSelling,
+  onGettingStarted,
+  onReportBug,
   currency,
   onCurrency,
   build,
@@ -112,6 +116,8 @@ export function SidebarUtilities({
         : hasProfile && (seller
           ? <NavItem icon="home" active={section === "store"} onClick={() => onNavigate("store")}>Store settings</NavItem>
           : <NavItem icon="home" active={false} onClick={onStartSelling}>Start selling</NavItem>)}
+      {!guest && <NavItem icon="compass" active={false} onClick={onGettingStarted}>Getting started</NavItem>}
+      <NavItem icon="shield" active={false} onClick={onReportBug}>Report a bug</NavItem>
       {!guest && <div className="ob-settings-currency"><label className="ob-field">Display currency<select aria-label="Display currency" value={currency} onChange={e => onCurrency(e.target.value as CurrencyCode)}><option value="USD">USD · US dollar</option><option value="EUR">EUR · Euro</option><option value="GBP">GBP · British pound</option><option value="JPY">JPY · Japanese yen</option></select></label><p>Used for price estimates.</p></div>}
       {build.line ? <BuildLine build={build} onCopied={onCopied}/> : null}
     </nav>

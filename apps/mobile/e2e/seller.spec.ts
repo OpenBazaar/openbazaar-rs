@@ -50,6 +50,8 @@ test('a new seller protects the wallet, chooses to sell, and opens a store', asy
   await protectWallet(page)
   await expect(page.getByRole('heading', { name: 'How will you use OpenBazaar?' })).toBeVisible()
   await page.getByRole('button', { name: /^Sell/ }).click()
+  await expect(page.getByRole('heading', { name: 'This alpha uses practice coins' })).toBeVisible()
+  await page.getByRole('button', { name: 'Skip' }).click()
 
   await expect(page.getByRole('heading', { name: 'Set up your store' })).toBeVisible()
   await page.getByLabel('Display name').fill('Brook and Pine')

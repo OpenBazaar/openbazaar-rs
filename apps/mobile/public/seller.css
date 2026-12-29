@@ -43,6 +43,28 @@
 .ob-role-art.is-sell { background: rgba(255, 255, 255, .12); }
 .ob-role-art.is-sell::after { border-color: #8cc8f5; border-radius: 2px; inset: 13px 10px 11px; box-shadow: 0 -6px 0 -3px #8cc8f5; }
 
+/* Tester guide and bug report */
+.ob-guide-overlay { position: fixed; inset: 0; z-index: 40; display: flex; align-items: flex-start; justify-content: center; padding: 48px 20px; overflow: auto; background: rgba(9, 22, 38, .55); }
+.ob-guide { width: min(640px, 100%); background: var(--ob-surface); color: var(--ob-ink); border: 1px solid var(--ob-line); border-radius: 12px; padding: 28px; box-shadow: 0 18px 50px rgba(9, 22, 38, .18); }
+.ob-guide-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.ob-guide-head .ob-onboarding-step { color: var(--ob-secondary); margin: 0; }
+.ob-guide h1 { margin: 0 0 12px; font-size: 26px; font-weight: 600; letter-spacing: -.4px; }
+.ob-guide p { margin: 0 0 14px; color: var(--ob-secondary); line-height: 1.6; }
+.ob-guide-faucets { list-style: none; margin: 0 0 16px; padding: 0; display: grid; gap: 12px; }
+.ob-guide-faucets li { padding: 12px 14px; border: 1px solid var(--ob-line); border-radius: 8px; }
+.ob-guide-faucets small { display: block; margin-top: 4px; color: var(--ob-muted); font-size: 13px; }
+.ob-guide-actions { margin-top: 8px; }
+.ob-guide-later { margin: 16px 0 0; font-size: 13px; }
+.ob-bug-dialog { max-width: 560px; }
+.ob-bug-facts { display: grid; gap: 10px; margin: 16px 0; }
+.ob-bug-facts div { display: grid; gap: 2px; }
+.ob-bug-facts dt { color: var(--ob-muted); font-size: 12px; }
+.ob-bug-facts dd { margin: 0; }
+.ob-bug-optin { display: flex; align-items: center; gap: 8px; margin: 12px 0; }
+.ob-bug-preview-wrap { margin: 12px 0; }
+.ob-bug-preview { max-height: 180px; overflow: auto; padding: 12px; border: 1px solid var(--ob-line); border-radius: 8px; background: var(--ob-paper); font-size: 12px; white-space: pre-wrap; }
+
+
 /* Sidebar */
 .ob-sidebar .ob-nav-label.ob-store-nav-label { margin-top: 24px; }
 
@@ -181,6 +203,9 @@
 @media (max-width: 640px) {
   .ob-onboarding { padding: 32px 20px; }
   .ob-onboarding .ob-wallet-lock, .ob-role-choice { padding: 24px 20px; }
+  .ob-guide-overlay { padding: 20px 12px; }
+  .ob-guide { padding: 20px 16px; }
+  .ob-guide h1 { font-size: 22px; }
   .ob-store-section { padding: 20px 16px; }
   .ob-store-section .ob-field-grid { grid-template-columns: minmax(0, 1fr); gap: 20px; }
   .ob-store-avatar-edit { margin-left: 16px; flex-wrap: wrap; }
