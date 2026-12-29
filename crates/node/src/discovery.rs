@@ -7,7 +7,7 @@
 //! catalog without writing `replicas.obv`, without creating admissions, and
 //! without scheduling full HTTP image replication.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -46,6 +46,7 @@ pub(crate) struct Discovery {
     stores: BTreeMap<[u8; 32], DiscoveredStore>,
     policy: AbusePolicy,
     quotas: QuotaTable,
+    blocked: BTreeSet<[u8; 32]>,
 }
 
 impl Discovery {
@@ -64,8 +65,11 @@ impl Discovery {
             stores: BTreeMap::new(),
             policy,
             quotas: QuotaTable::default(),
+            blocked: BTreeSet::new(),
         };
+        discovery.load_blocked().map_err(Error::Detail)?;
         discovery.load().map_err(Error::Detail)?;
+        discovery.drop_blocked();
         Ok(discovery)
     }
 
@@ -89,23 +93,70 @@ impl Discovery {
         self.stores.get(id)
     }
 
+    pub(crate) fn is_blocked(&self, id: &[u8; 32]) -> bool {
+        self.blocked.contains(id)
+    }
+
+    /// Remove `ids` from the held set and refuse them from peers until the
+    /// operator clears the block file. Ids are 32-byte store keys.
+    pub(crate) fn block_stores(&mut self, ids: &[[u8; 32]]) -> Result<(), String> {
+        for id in ids {
+            self.blocked.insert(*id);
+            self.drop_store(id);
+        }
+        self.save_blocked()
+    }
+
+    /// A held store is advertised and shown only while it has a listing and,
+    /// when leases are required, a lease that has not expired.
+    pub(crate) fn visible(&self, id: &[u8; 32]) -> bool {
+        if self.blocked.contains(id) {
+            return false;
+        }
+        let Some(have) = self.stores.get(id) else {
+            return false;
+        };
+        if have.listings.is_empty() {
+            return false;
+        }
+        if !self.policy.require_pow {
+            return true;
+        }
+        let now = unix_now();
+        have.lease.as_ref().is_some_and(|lease| {
+            lease
+                .verify_for(id, self.policy.min_difficulty, now)
+                .is_ok()
+        })
+    }
+
     /// True when this node should fetch a newer (or first) copy for `entry`.
+    /// A store already held without a live lease is fetched again so a renewal
+    /// can restore it even when the catalog sequence did not change.
     pub(crate) fn needs(&self, entry: &InvEntry) -> bool {
         match self.stores.get(&entry.store_id) {
             None => true,
-            Some(have) => match &have.index {
-                None => entry.sequence > 0 || entry.index_hash != [0u8; 32],
-                Some(index) => {
-                    entry.sequence > index.sequence
-                        || (entry.sequence == index.sequence
-                            && index_hash(index).ok().as_ref() != Some(&entry.index_hash))
+            Some(have) => {
+                if self.policy.require_pow && self.live_lease(&entry.store_id).is_none() {
+                    return true;
                 }
-            },
+                match &have.index {
+                    None => entry.sequence > 0 || entry.index_hash != [0u8; 32],
+                    Some(index) => {
+                        entry.sequence > index.sequence
+                            || (entry.sequence == index.sequence
+                                && index_hash(index).ok().as_ref() != Some(&entry.index_hash))
+                    }
+                }
+            }
         }
     }
 
     pub(crate) fn keep_lease(&mut self, lease: PublishingLease) -> Result<(), String> {
         let id = lease.store_id;
+        if self.blocked.contains(&id) {
+            return Err("that store is blocked".into());
+        }
         let now = unix_now();
         lease
             .verify_for(&id, self.policy.min_difficulty, now)
@@ -132,6 +183,9 @@ impl Discovery {
     ) -> Result<(), String> {
         store.verify().map_err(|err| err.to_string())?;
         let id = *store.id.as_bytes();
+        if self.blocked.contains(&id) {
+            return Err("that store is blocked".into());
+        }
         let new_store = !self.stores.contains_key(&id);
         let effective_lease = self.resolve_lease(id, lease)?;
         if new_store && self.policy.require_pow && effective_lease.is_none() {
@@ -212,6 +266,9 @@ impl Discovery {
     pub(crate) fn keep_index(&mut self, index: CatalogIndex) -> Result<(), String> {
         index.verify().map_err(|err| err.to_string())?;
         let id = index.store_id;
+        if self.blocked.contains(&id) {
+            return Err("that store is blocked".into());
+        }
         if !self.stores.contains_key(&id) {
             return Err("that catalog index has no discovered store record".into());
         }
@@ -242,6 +299,9 @@ impl Discovery {
     pub(crate) fn keep_listing(&mut self, listing: Listing) -> Result<(), String> {
         listing.verify().map_err(|err| err.to_string())?;
         let id = *listing.store_id.as_bytes();
+        if self.blocked.contains(&id) {
+            return Err("that store is blocked".into());
+        }
         let hash = *listing
             .content_hash()
             .map_err(|err| err.to_string())?
@@ -314,7 +374,7 @@ impl Discovery {
     pub(crate) fn apply(&self, catalog: &mut Catalog, own: StoreId, keep: impl Fn(&Store) -> bool) {
         for discovered in self.stores.values() {
             let id = discovered.store.id;
-            if id == own || keep(&discovered.store) {
+            if id == own || keep(&discovered.store) || !self.visible(id.as_bytes()) {
                 continue;
             }
             if !catalog.stores.iter().any(|store| store.id == id) {
@@ -450,6 +510,38 @@ impl Discovery {
         Some(lease)
     }
 
+    fn blocked_path(&self) -> PathBuf {
+        self.dir.join("blocked-stores")
+    }
+
+    fn load_blocked(&mut self) -> Result<(), String> {
+        let Ok(text) = fs::read_to_string(self.blocked_path()) else {
+            return Ok(());
+        };
+        for line in text.lines() {
+            if let Some(id) = parse_store_id(line) {
+                self.blocked.insert(id);
+            }
+        }
+        Ok(())
+    }
+
+    fn save_blocked(&self) -> Result<(), String> {
+        let mut text = String::new();
+        for id in &self.blocked {
+            text.push_str(&hex(id));
+            text.push('\n');
+        }
+        atomic(&self.blocked_path(), text.as_bytes())
+    }
+
+    fn drop_blocked(&mut self) {
+        let ids: Vec<[u8; 32]> = self.blocked.iter().copied().collect();
+        for id in ids {
+            self.drop_store(&id);
+        }
+    }
+
     fn load(&mut self) -> Result<(), String> {
         if let Ok(entries) = fs::read_dir(self.dir.join("stores")) {
             for entry in entries.flatten() {
@@ -545,7 +637,12 @@ impl Discovery {
         }
         self.quotas = QuotaTable::default();
         for id in self.stores.keys().copied().collect::<Vec<_>>() {
-            if self.stores.get(&id).and_then(|have| have.lease.as_ref()).is_none() {
+            if self
+                .stores
+                .get(&id)
+                .and_then(|have| have.lease.as_ref())
+                .is_none()
+            {
                 if let Some(lease) = self.load_lease(&id) {
                     if let Some(have) = self.stores.get_mut(&id) {
                         have.lease = Some(lease.clone());
@@ -556,7 +653,9 @@ impl Discovery {
             if let Some(have) = self.stores.get(&id) {
                 if let Some(index) = &have.index {
                     self.quotas.note_sequence(id, index.sequence);
-                    let _ = self.quotas.set_listing_count(id, have.listings.len(), &self.policy);
+                    let _ = self
+                        .quotas
+                        .set_listing_count(id, have.listings.len(), &self.policy);
                 }
             }
             self.recompute_store_bytes(&id)?;
@@ -713,6 +812,27 @@ pub(crate) fn parse_inv(bytes: &[u8]) -> Vec<InvEntry> {
 
 pub(crate) fn index_hash(index: &CatalogIndex) -> Result<[u8; 32], String> {
     Ok(sha256::Hash::hash(&index.encode().map_err(|err| err.to_string())?).to_byte_array())
+}
+
+/// Parse a 64-character store id. Whitespace and `0x` are ignored.
+pub(crate) fn parse_store_id(text: &str) -> Option<[u8; 32]> {
+    let text = text.trim().trim_start_matches("0x");
+    if text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut id = [0u8; 32];
+    for (i, chunk) in text.as_bytes().chunks(2).enumerate() {
+        let hex = std::str::from_utf8(chunk).ok()?;
+        id[i] = u8::from_str_radix(hex, 16).ok()?;
+    }
+    Some(id)
+}
+
+/// Store ids from `OB_BLOCK_STORES` (commas, spaces, or newlines).
+pub(crate) fn parse_block_list(text: &str) -> Vec<[u8; 32]> {
+    text.split(|c: char| c == ',' || c.is_whitespace())
+        .filter_map(parse_store_id)
+        .collect()
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -905,5 +1025,151 @@ mod tests {
         assert_eq!(catalog.stores.len(), 1);
         assert_eq!(catalog.listings.len(), 1);
         assert_eq!(catalog.listings[0].title, "Cedar spoon");
+    }
+
+    fn catalog_with(discovery: &Discovery) -> Catalog {
+        let mut catalog = Catalog {
+            stores: vec![],
+            moderator: openbazaar_protocol::fixture_catalog().moderator,
+            listings: vec![],
+        };
+        discovery.apply(&mut catalog, StoreId::from_bytes([1u8; 32]), |_| false);
+        catalog
+    }
+
+    #[test]
+    fn empty_store_is_held_but_not_shown() {
+        let (_dir, mut discovery) = temp();
+        let (_secret, store) = shop("disc-empty", "My store");
+        discovery.keep_store(store.clone()).unwrap();
+        assert!(discovery.get(store.id.as_bytes()).is_some());
+        assert!(!discovery.visible(store.id.as_bytes()));
+        assert!(catalog_with(&discovery).stores.is_empty());
+    }
+
+    #[test]
+    fn expired_lease_hides_store_until_renewed_and_after_reload() {
+        let dir = tempfile_dir::Temp::new();
+        let mut policy = crate::discovery_quota::AbusePolicy::test();
+        policy.require_pow = true;
+        let mut discovery = Discovery::open_with_policy(&dir.0, policy.clone()).unwrap();
+        let (secret, store) = shop("disc-expiry", "Cedar Expiry");
+        let listing = goods(&store, &secret, "Cedar spoon", 2_400);
+        let hash = *listing.content_hash().unwrap().as_bytes();
+        let index = CatalogIndex::sign(
+            1,
+            20261219,
+            store.record_digest().unwrap(),
+            vec![hash],
+            &secret,
+        )
+        .unwrap();
+        let now = crate::discovery_quota::unix_now();
+        let lease = PublishingLease::mint(
+            &secret,
+            crate::discovery_quota::AbusePolicy::test().min_difficulty,
+            openbazaar_protocol::TEST_EPOCH_SECS,
+            now,
+        )
+        .unwrap();
+        discovery.keep_lease(lease.clone()).unwrap();
+        discovery
+            .keep_store_with_lease(store.clone(), Some(lease.clone()))
+            .unwrap();
+        discovery.keep_index(index).unwrap();
+        discovery.keep_listing(listing.clone()).unwrap();
+        assert!(discovery.visible(store.id.as_bytes()));
+
+        // A lease minted two epochs ago is already expired. keep_lease refuses
+        // it, so the file is what a restart would reload.
+        let past = now.saturating_sub(openbazaar_protocol::TEST_EPOCH_SECS.saturating_mul(2));
+        let stale = PublishingLease::mint(
+            &secret,
+            policy.min_difficulty,
+            openbazaar_protocol::TEST_EPOCH_SECS,
+            past,
+        )
+        .unwrap();
+        assert!(stale.expires_at <= now);
+        let path = dir.0.join("discovery").join("leases").join({
+            let mut out = String::new();
+            for byte in store.id.as_bytes() {
+                out.push_str(&format!("{byte:02x}"));
+            }
+            out
+        });
+        std::fs::write(&path, stale.encode().unwrap()).unwrap();
+        drop(discovery);
+
+        let discovery = Discovery::open_with_policy(&dir.0, policy.clone()).unwrap();
+        assert!(discovery.get(store.id.as_bytes()).is_some());
+        assert!(!discovery.visible(store.id.as_bytes()));
+        assert!(catalog_with(&discovery).stores.is_empty());
+
+        let mut discovery = discovery;
+        let renewed = PublishingLease::mint(
+            &secret,
+            policy.min_difficulty,
+            openbazaar_protocol::TEST_EPOCH_SECS,
+            crate::discovery_quota::unix_now(),
+        )
+        .unwrap();
+        discovery.keep_lease(renewed).unwrap();
+        assert!(discovery.visible(store.id.as_bytes()));
+        assert_eq!(catalog_with(&discovery).stores.len(), 1);
+
+        // Same catalog sequence is still fetched while the lease is missing,
+        // so a peer that renews can put the store back.
+        let entry = InvEntry {
+            store_id: *store.id.as_bytes(),
+            sequence: 1,
+            index_hash: [0u8; 32],
+        };
+        let mut discovery = discovery;
+        discovery.stores.get_mut(store.id.as_bytes()).unwrap().lease = None;
+        let _ = std::fs::remove_file(path);
+        assert!(discovery.needs(&entry));
+        discovery
+            .keep_lease(
+                PublishingLease::mint(
+                    &secret,
+                    policy.min_difficulty,
+                    openbazaar_protocol::TEST_EPOCH_SECS,
+                    crate::discovery_quota::unix_now(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let held = discovery
+            .get(store.id.as_bytes())
+            .unwrap()
+            .index
+            .as_ref()
+            .unwrap();
+        assert!(!discovery.needs(&InvEntry {
+            store_id: *store.id.as_bytes(),
+            sequence: 1,
+            index_hash: index_hash(held).unwrap(),
+        }));
+    }
+
+    #[test]
+    fn blocked_store_is_removed_and_refused() {
+        let dir = tempfile_dir::Temp::new();
+        let mut discovery = Discovery::open(&dir.0).unwrap();
+        let (secret, store) = shop("disc-block", "Blocked Shop");
+        let listing = goods(&store, &secret, "Cedar spoon", 2_400);
+        discovery.keep_store(store.clone()).unwrap();
+        discovery.keep_listing(listing.clone()).unwrap();
+        assert!(discovery.visible(store.id.as_bytes()));
+
+        discovery.block_stores(&[*store.id.as_bytes()]).unwrap();
+        assert!(discovery.get(store.id.as_bytes()).is_none());
+        assert!(discovery.keep_store(store.clone()).is_err());
+        assert!(discovery.keep_listing(listing).is_err());
+
+        let discovery = Discovery::open(&dir.0).unwrap();
+        assert!(discovery.is_blocked(store.id.as_bytes()));
+        assert!(discovery.get(store.id.as_bytes()).is_none());
     }
 }

@@ -108,6 +108,11 @@ fn public_catalog(node: &Node) -> Vec<u8> {
             .filter(|listing| listing.store_id == s.id)
             .filter_map(|listing| listing.encode().ok().map(|bytes| hex(&bytes)))
             .collect();
+        // A store with no listings is not a shop. The gateway's own default
+        // record and a buyer's empty store stay off the public catalog.
+        if listings.is_empty() {
+            continue;
+        }
         stores.push(json!({ "store": store_hex, "listings": listings }));
     }
     public_json("200 OK", &json!({ "stores": stores, "coins": node.coins_value() }))

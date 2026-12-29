@@ -353,13 +353,8 @@ fn pull_discovery_skips_leaseless_inv_and_still_refreshes_catalog() {
         &good_secret,
     )
     .unwrap();
-    let good_lease = PublishingLease::mint(
-        &good_secret,
-        TEST_DIFFICULTY,
-        TEST_EPOCH_SECS,
-        unix_now(),
-    )
-    .unwrap();
+    let good_lease =
+        PublishingLease::mint(&good_secret, TEST_DIFFICULTY, TEST_EPOCH_SECS, unix_now()).unwrap();
 
     let (bad_secret, bad_store) = shop("phase4-bad-mesh", "Leaseless Peer");
     let bad_index = CatalogIndex::sign(
@@ -386,10 +381,7 @@ fn pull_discovery_skips_leaseless_inv_and_still_refreshes_catalog() {
             (*bad_store.id.as_bytes(), bad_index.encode().unwrap()),
         ]),
         listings: BTreeMap::from([(good_hash, good_listing.encode().unwrap())]),
-        leases: BTreeMap::from([(
-            *good_store.id.as_bytes(),
-            good_lease.encode().unwrap(),
-        )]),
+        leases: BTreeMap::from([(*good_store.id.as_bytes(), good_lease.encode().unwrap())]),
     };
 
     let data = TempDir::new();
@@ -482,13 +474,8 @@ fn discovery_inv_query_includes_mesh_stores_not_only_seed_replica() {
     );
 
     let (secret, store) = shop("phase4-inv-mesh", "Cedar Mesh Shop");
-    let lease = PublishingLease::mint(
-        &secret,
-        TEST_DIFFICULTY,
-        TEST_EPOCH_SECS,
-        unix_now(),
-    )
-    .unwrap();
+    let lease =
+        PublishingLease::mint(&secret, TEST_DIFFICULTY, TEST_EPOCH_SECS, unix_now()).unwrap();
     let listing = goods(&store, &secret, "Cedar spoon", 15_000);
     let hash = *listing.content_hash().unwrap().as_bytes();
     let index = CatalogIndex::sign(
@@ -538,6 +525,16 @@ fn own_publishing_lease_is_reused_and_served_without_a_discovery_row() {
     )
     .unwrap();
     harness::unlock(&node);
+    node.set_role(crate::store_profile::Role::Seller).unwrap();
+    node.publish_listing(&serde_json::json!({
+        "title": "Lease spoon",
+        "category": "Home",
+        "shipFrom": "Maine",
+        "description": "A small item.",
+        "priceSats": 2400,
+        "stock": 1
+    }))
+    .unwrap();
 
     // First mint may run on a background thread; wait until the outbox is written.
     node.ensure_own_publishing_lease_blocking().unwrap();
@@ -559,11 +556,7 @@ fn own_publishing_lease_is_reused_and_served_without_a_discovery_row() {
 
     let own_id = *node.own_store.as_bytes();
     assert!(
-        node.discovery
-            .lock()
-            .unwrap()
-            .get(&own_id)
-            .is_none(),
+        node.discovery.lock().unwrap().get(&own_id).is_none(),
         "precondition: own store is not a discovered-store row"
     );
     let reply = node
@@ -585,4 +578,120 @@ fn own_publishing_lease_is_reused_and_served_without_a_discovery_row() {
         entries.iter().any(|entry| entry.store_id == own_id),
         "own store with a live lease must appear in DISCOVERY_INV"
     );
+}
+
+fn open_test_node(data: &TempDir) -> Node {
+    let chain = harness::MockChain::new();
+    let mut local = LocalConfig::headless();
+    local.discovery_abuse = AbusePolicy::test();
+    let node = Node::open_local(
+        &data.0,
+        harness::test_catalog(NetworkMode::Testnet4),
+        NodeConfig {
+            network: NetworkMode::Testnet4,
+            confirmations: 1,
+            public_server: false,
+            chain: Box::new(chain),
+            escrow: harness::unreachable_escrow(),
+        },
+        local,
+    )
+    .unwrap();
+    harness::unlock(&node);
+    node
+}
+
+#[test]
+fn buyer_and_empty_store_are_not_queued_for_discovery() {
+    let data = TempDir::new();
+    let node = open_test_node(&data);
+    node.queue_catalog_index().unwrap();
+    assert!(
+        node.seed_replica
+            .lock()
+            .unwrap()
+            .read_outbox("store")
+            .is_none(),
+        "a fresh node with no listings must not queue its default store"
+    );
+
+    node.set_role(crate::store_profile::Role::Buyer).unwrap();
+    node.publish_listing(&serde_json::json!({
+        "title": "Buyer spoon",
+        "category": "Home",
+        "shipFrom": "Maine",
+        "description": "A small item.",
+        "priceSats": 2400,
+        "stock": 1
+    }))
+    .unwrap();
+    node.queue_catalog_index().unwrap();
+    assert!(
+        node.seed_replica
+            .lock()
+            .unwrap()
+            .read_outbox("store")
+            .is_none(),
+        "a buyer must not publish a store"
+    );
+}
+
+#[test]
+fn seller_without_onboarding_role_publishes_once_a_listing_exists() {
+    let data = TempDir::new();
+    let node = open_test_node(&data);
+    assert!(node.role().is_none());
+    node.publish_listing(&serde_json::json!({
+        "title": "Upgrade spoon",
+        "category": "Home",
+        "shipFrom": "Maine",
+        "description": "A small item.",
+        "priceSats": 2400,
+        "stock": 1
+    }))
+    .unwrap();
+    assert!(
+        node.seed_replica
+            .lock()
+            .unwrap()
+            .read_outbox("store")
+            .is_some(),
+        "an upgraded seller with a listing must still publish"
+    );
+}
+
+#[test]
+fn blocked_store_submit_is_refused() {
+    let data = TempDir::new();
+    let node = open_test_node(&data);
+    let (secret, store) = shop("phase4-block-submit", "Blocked Submit");
+    let lease =
+        PublishingLease::mint(&secret, TEST_DIFFICULTY, TEST_EPOCH_SECS, unix_now()).unwrap();
+    let listing = goods(&store, &secret, "Cedar spoon", 15_000);
+    let hash = *listing.content_hash().unwrap().as_bytes();
+    let index = CatalogIndex::sign(
+        1,
+        20261220,
+        store.record_digest().unwrap(),
+        vec![hash],
+        &secret,
+    )
+    .unwrap();
+    assert!(node.directory_submit(tormail::SUBMIT_POW_LEASE, &lease.encode().unwrap()));
+    assert!(node.directory_submit(tormail::SUBMIT_STORE, &store.encode().unwrap()));
+    assert!(node.directory_submit(tormail::SUBMIT_CATALOG_INDEX, &index.encode().unwrap()));
+    assert!(node.directory_submit(tormail::SUBMIT_LISTING, &listing.encode().unwrap()));
+    node.discovery
+        .lock()
+        .unwrap()
+        .block_stores(&[*store.id.as_bytes()])
+        .unwrap();
+    assert!(!node.directory_submit(tormail::SUBMIT_POW_LEASE, &lease.encode().unwrap()));
+    assert!(!node.directory_submit(tormail::SUBMIT_STORE, &store.encode().unwrap()));
+    assert!(node
+        .discovery
+        .lock()
+        .unwrap()
+        .get(store.id.as_bytes())
+        .is_none());
 }

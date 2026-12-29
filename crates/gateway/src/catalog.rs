@@ -255,7 +255,16 @@ impl CatalogCache {
         let index = body.get("catalogIndex").and_then(|v| v.as_str());
         self.remember_coins(&body);
         let verified = verify_store_payload(store_hex, &listings, index).ok_or("store failed verification")?;
+        if verified.listings.is_empty() {
+            return Ok(None);
+        }
         let id = verified.store_id_hex();
+        if std::env::var("OB_BLOCK_STORES").ok().is_some_and(|list| {
+            list.split(|c: char| c == ',' || c.is_whitespace())
+                .any(|item| item.trim().eq_ignore_ascii_case(&id))
+        }) {
+            return Ok(None);
+        }
         self.inner.stores.write().expect("store lock").insert(id, verified.clone());
         self.prewarm();
         Ok(Some(verified))

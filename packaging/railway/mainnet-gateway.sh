@@ -116,6 +116,12 @@ if [ -f "$coins_file" ] && [ "$(tr -d '[:space:]' < "$coins_file")" = '{"bitcoin
   rm -f "$coins_file"
 fi
 
+# OB_BLOCK_STORES is a comma-separated list of store ids. ob-node and
+# ob-gateway both read it: listed stores are removed and refused from peers.
+if [ -n "${OB_BLOCK_STORES:-}" ]; then
+  log "blocking discovery stores from OB_BLOCK_STORES"
+fi
+
 # Optional payment rails (same env names as vendor / mainnet-merch).
 rail_args=""
 if [ -n "${OB_XMR_DAEMON:-}" ]; then

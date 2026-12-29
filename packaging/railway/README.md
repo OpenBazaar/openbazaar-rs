@@ -62,6 +62,17 @@ Single Railway service that is both:
 | `OB_LSP_TOKEN` | no | Passed as `--lsp-token` |
 | `OB_NO_LSP` | no | Set `1`/`true`/`on` to pass `--no-lsp` |
 | `OB_WEB_ACCESS_KEY` | no | Not used by this image (no `--web-listen`); pairing stays Tor-only |
+| `OB_BLOCK_STORES` | no | Comma-separated store ids to remove from this discovery replica and from `ob-gateway`. Blocked ids are refused if a peer submits them again. Restart the service after changing the variable. |
+
+### Remove test stores
+
+Set `OB_BLOCK_STORES` on the `mainnet-gateway` service and redeploy. The node drops those ids from `/data/mainnet/discovery` and will not accept them from peers. `ob-gateway` hides the same ids. Example for the stores left by earlier test runs:
+
+```text
+OB_BLOCK_STORES=1f7db259353b7c74e1584357f2223752e52b6790720c249774b87fe1e47d857e,ac233b7593367c5692b2271cf817c23d0de29ae17ed6d2bef7b4e071e2931ae1,c770f46d4bbe2b59077b720f06b0f0b23212786fd34af7483ad7007699132290,ae13231e2c9f848d2d5099f1f8f430ddaba6503d042b46fff41918fb4994f79b,65f07355f0c86ee761e151349b604825d54c1bd27aeff9c82c95046ccc49ce4b,6337a10a39c4132e975a1da156f6696b84075c00170362f1006ecfae5c0d5a5d,3e15bc71bd76e599bb801ba9bbc556d37b80e29de45c398dfee43ef4c3d7b166,7e2679c68939eb24395c99472692612c39f2f964041e75fe0fc37d7299d4fd7e,8d01a8c37163ddd744fc04bc0e8c452c992eaf5b406ce02affbf5e803a85ab6b
+```
+
+Leave the variable set. Clearing it does not unblock a store that was already written to `discovery/blocked-stores`; delete that file only if you intend to accept those ids again.
 
 The same rail env vars are honored by `packaging/railway/vendor.sh` (root `/Dockerfile` / **mainnet-merch**).
 

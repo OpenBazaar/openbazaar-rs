@@ -87,6 +87,14 @@ pub fn verify_store_payload(store_hex: &str, listing_hexes: &[String], catalog_i
     Some(VerifiedStore { store, listings })
 }
 
+fn store_blocked(id: &str) -> bool {
+    let Ok(list) = std::env::var("OB_BLOCK_STORES") else {
+        return false;
+    };
+    list.split(|c: char| c == ',' || c.is_whitespace())
+        .any(|item| item.trim().eq_ignore_ascii_case(id))
+}
+
 /// Verify a `/public/catalog` JSON body into verified stores.
 pub fn verify_catalog_payload(body: &Value) -> Vec<VerifiedStore> {
     let Some(entries) = body.get("stores").and_then(|v| v.as_array()) else {
@@ -102,6 +110,9 @@ pub fn verify_catalog_payload(body: &Value) -> Vec<VerifiedStore> {
             .unwrap_or_default();
         let index = entry.get("catalogIndex").and_then(|v| v.as_str());
         if let Some(verified) = verify_store_payload(store_hex, &listing_hexes, index) {
+            if verified.listings.is_empty() || store_blocked(&verified.store_id_hex()) {
+                continue;
+            }
             out.push(verified);
         }
     }
@@ -159,5 +170,27 @@ mod tests {
         .unwrap();
         assert_eq!(verified.listings.len(), 1);
         assert_eq!(verified.listings[0].hash, *kept.content_hash().unwrap().as_bytes());
+    }
+
+    #[test]
+    fn catalog_hides_empty_stores() {
+        let catalog = fixture_catalog();
+        let store = &catalog.stores[0];
+        let store_hex = to_hex(&store.encode().unwrap());
+        let listings: Vec<String> = catalog
+            .listings
+            .iter()
+            .filter(|listing| listing.store_id == store.id)
+            .map(|listing| to_hex(&listing.encode().unwrap()))
+            .collect();
+        let body = serde_json::json!({
+            "stores": [
+                { "store": store_hex, "listings": listings },
+                { "store": store_hex, "listings": [] }
+            ]
+        });
+        let shown = verify_catalog_payload(&body);
+        assert_eq!(shown.len(), 1);
+        assert!(!shown[0].listings.is_empty());
     }
 }

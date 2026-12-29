@@ -554,8 +554,14 @@ impl Node {
         catalog.stores.retain(|store| store.id != own_store);
         catalog.stores.extend(own.record);
         let mut seed_replica = directory::Replica::open(&dir, network)?;
-        let discovery =
+        let mut discovery =
             discovery::Discovery::open_with_policy(&dir, local.discovery_abuse.clone())?;
+        if let Ok(list) = std::env::var("OB_BLOCK_STORES") {
+            let ids = discovery::parse_block_list(&list);
+            if !ids.is_empty() {
+                discovery.block_stores(&ids).map_err(Error::Detail)?;
+            }
+        }
         let discovery_root = dir.join("discovery");
         let discovery_curation = discovery_curation::CurationOverlay::open(&discovery_root)?;
         let discovery_journal = discovery_journal::ChangeJournal::open(&discovery_root)?;

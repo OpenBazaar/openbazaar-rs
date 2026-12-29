@@ -224,6 +224,20 @@ impl Node {
         read_profile(&self.data_dir).is_ok_and(|profile| profile["setUp"] == true)
     }
 
+    /// Publish this node's store to discovery only when it is a real shop.
+    /// A buyer, and a fresh node that still has the default empty store, stay
+    /// unpublished. A seller upgraded from alpha.25 has no onboarding role and
+    /// keeps publishing once the store has a listing.
+    pub(crate) fn should_publish_own_store(&self) -> bool {
+        if self.role() == Some(crate::store_profile::Role::Buyer) {
+            return false;
+        }
+        self.catalog()
+            .listings
+            .iter()
+            .any(|listing| listing.store_id == self.own_store)
+    }
+
     /// Sign the own store again if its inputs changed, after an unlock. Also
     /// upgrades a `watch.obv` from before the store mailbox key.
     pub(crate) fn refresh_own_store(&self) -> Result<(), Error> {

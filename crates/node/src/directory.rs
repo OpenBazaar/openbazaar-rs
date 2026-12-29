@@ -1634,6 +1634,21 @@ impl Node {
             .unwrap_or(transport))
     }
 
+    /// Wait until this node's sale onion is known, so the first discovery
+    /// pass does not dial the introduction this process is about to publish.
+    pub(crate) fn wait_for_own_onion(&self, stop: &AtomicBool) {
+        let saved = self.data_dir.join("onion.address");
+        if !saved.is_file() && !self.remote.onion_configured() {
+            return;
+        }
+        for _ in 0..40 {
+            if stop.load(Ordering::Relaxed) || self.remote.services.sale_onion().is_some() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
+    }
+
     pub(crate) fn own_onions(&self) -> Vec<String> {
         let mut onions = Vec::new();
         if let Some(onion) = self.advertised_onion() {
@@ -1642,6 +1657,14 @@ impl Node {
         if let Some(onion) = self.remote.services.sale_onion() {
             if !onions.iter().any(|existing| existing == &onion) {
                 onions.push(onion);
+            }
+        }
+        // The sale onion is registered after the first discovery pass. The
+        // address saved on the previous start is already this node's own.
+        if let Ok(saved) = std::fs::read_to_string(self.data_dir.join("onion.address")) {
+            let saved = saved.trim().to_string();
+            if !saved.is_empty() && !onions.iter().any(|existing| existing == &saved) {
+                onions.push(saved);
             }
         }
         onions
@@ -1759,6 +1782,9 @@ impl Node {
 
     /// Keep a signed store, listing, admission, or a higher head.
     pub(crate) fn directory_submit(&self, kind: u8, body: &[u8]) -> bool {
+        if self.discovery_submit_blocked(kind, body) {
+            return false;
+        }
         let tip = if kind == tormail::SUBMIT_DOCUMENT {
             self.chain.tip_height().ok()
         } else {
@@ -1813,6 +1839,29 @@ impl Node {
             self.refresh_market();
         }
         accepted.is_ok()
+    }
+
+    fn discovery_submit_blocked(&self, kind: u8, body: &[u8]) -> bool {
+        let id = match kind {
+            tormail::SUBMIT_STORE => Store::decode(body).ok().map(|store| *store.id.as_bytes()),
+            tormail::SUBMIT_LISTING => Listing::decode(body)
+                .ok()
+                .map(|listing| *listing.store_id.as_bytes()),
+            tormail::SUBMIT_CATALOG_INDEX => {
+                CatalogIndex::decode(body).ok().map(|index| index.store_id)
+            }
+            tormail::SUBMIT_POW_LEASE => PublishingLease::decode(body)
+                .ok()
+                .map(|lease| lease.store_id),
+            _ => None,
+        };
+        let Some(id) = id else {
+            return false;
+        };
+        self.discovery
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .is_blocked(&id)
     }
 
     /// Mirror free catalog submissions into the discovery collection.
@@ -2220,6 +2269,7 @@ impl Node {
         // Fast ramp on startup (same shape as the mesh), then settle at 60s.
         const INTRO_BOOTSTRAP_SECS: &[u64] = &[2, 5, 10, 20];
         const INTRO_PASS_SECS: u64 = 60;
+        self.wait_for_own_onion(stop);
         while !stop.load(Ordering::Relaxed) {
             let sources = self.pass_introductions(origin);
             origin = origin.saturating_add(PASS_ATTEMPTS);
@@ -2262,8 +2312,11 @@ impl Node {
     fn flush_outbox(&self, sources: &[Introduction]) {
         // Free catalog publish is independent of the directory fee. Queue the
         // current store + OBCX even when admission is unpaid or there is no head.
-        if let Err(err) = self.queue_catalog_index() {
-            eprintln!("ob-node: free catalog: {err}");
+        // Buyers and stores with no listings stay unpublished.
+        if self.should_publish_own_store() {
+            if let Err(err) = self.queue_catalog_index() {
+                eprintln!("ob-node: free catalog: {err}");
+            }
         }
         if let Err(err) = self.ensure_own_publishing_lease_blocking() {
             eprintln!("ob-node: publishing lease: {err}");
@@ -2284,6 +2337,7 @@ impl Node {
                 replica.outbox_listings(),
             )
         };
+        let publish = self.should_publish_own_store();
         let mut unreachable = std::collections::BTreeSet::new();
         for source in sources {
             if unreachable.contains(&source.onion) {
@@ -2296,6 +2350,16 @@ impl Node {
                 (tormail::SUBMIT_ADMISSION, admission.as_ref()),
                 (tormail::SUBMIT_CATALOG_INDEX, catalog_index.as_ref()),
             ] {
+                if !publish
+                    && matches!(
+                        kind,
+                        tormail::SUBMIT_POW_LEASE
+                            | tormail::SUBMIT_STORE
+                            | tormail::SUBMIT_CATALOG_INDEX
+                    )
+                {
+                    continue;
+                }
                 let Some(bytes) = bytes else { continue };
                 match submit_record(&source.transport, &source.onion, kind, bytes) {
                     Ok(true) => {}
@@ -2322,6 +2386,9 @@ impl Node {
             }
         }
         for (name, bytes) in &listings {
+            if !publish {
+                break;
+            }
             let already = self
                 .seed_replica
                 .lock()
@@ -2534,6 +2601,14 @@ impl Node {
         entry: &crate::discovery::InvEntry,
     ) -> Result<(), String> {
         if entry.store_id == *self.own_store.as_bytes() {
+            return Ok(());
+        }
+        if self
+            .discovery
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .is_blocked(&entry.store_id)
+        {
             return Ok(());
         }
         let needed = self
@@ -2793,6 +2868,17 @@ impl Node {
             .unwrap_or_else(|err| err.into_inner())
             .list_due();
         if due.is_empty() {
+            // A held store is hidden when its lease lapses. Catalog sequence
+            // does not change on renewal, so resubmit the live lease even when
+            // no catalog push is queued. Peers that already hold the store
+            // accept the lease and show the store again.
+            if self.should_publish_own_store() {
+                if let Some(bytes) = pow_lease.as_ref() {
+                    for onion in self.discovery_push_peers() {
+                        let _ = submit_record(&transport, &onion, tormail::SUBMIT_POW_LEASE, bytes);
+                    }
+                }
+            }
             return;
         }
         // Fan out Tor submits to distinct peers in parallel (bounded by job count,
@@ -2974,11 +3060,12 @@ impl Node {
         let mut rows: Vec<([u8; 32], Option<CatalogIndex>)> = discovery
             .stores()
             .iter()
+            .filter(|(id, _)| discovery.visible(id))
             .map(|(id, have)| (*id, have.index.clone()))
             .collect();
         if let Some(store) = self.own_record() {
             let id = *store.id.as_bytes();
-            if !rows.iter().any(|(have, _)| have == &id) {
+            if self.should_publish_own_store() && !rows.iter().any(|(have, _)| have == &id) {
                 let lease_ok = !require_pow
                     || discovery
                         .live_lease(&id)
@@ -3109,6 +3196,9 @@ impl Node {
         if !policy.require_pow {
             return Ok(());
         }
+        if !self.should_publish_own_store() {
+            return Ok(());
+        }
         let Some(secret) = self.own_signing_key() else {
             return Ok(());
         };
@@ -3118,19 +3208,25 @@ impl Node {
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .live_lease(&own_id);
-        if let Some(lease) = existing {
-            // keep_lease writes the lease file even when the own store is not in
-            // the discovery map. Reuse that lease instead of reminting on every
-            // catalog publish (20-bit PoW stalls the single-threaded HTTP server).
-            let bytes = lease.encode().map_err(|err| err.to_string())?;
-            let replica = self
-                .seed_replica
-                .lock()
-                .unwrap_or_else(|err| err.into_inner());
-            if replica.read_outbox("pow-lease").as_deref() != Some(bytes.as_slice()) {
-                replica.write_outbox("pow-lease", &bytes)?;
+        let renew_before = policy.epoch_secs.saturating_div(4).clamp(60, 24 * 3600);
+        let now = crate::discovery_quota::unix_now();
+        if let Some(ref lease) = existing {
+            if lease.expires_at.saturating_sub(now) > renew_before {
+                // keep_lease writes the lease file even when the own store is not in
+                // the discovery map. Reuse that lease instead of reminting on every
+                // catalog publish (20-bit PoW stalls the single-threaded HTTP server).
+                let bytes = lease.encode().map_err(|err| err.to_string())?;
+                let replica = self
+                    .seed_replica
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner());
+                if replica.read_outbox("pow-lease").as_deref() != Some(bytes.as_slice()) {
+                    replica.write_outbox("pow-lease", &bytes)?;
+                }
+                return Ok(());
             }
-            return Ok(());
+            // Still live, but close to expiry. Mint the next epoch in the
+            // background so the store stays advertised across the boundary.
         }
         if self.pow_mint_inflight.swap(true, Ordering::AcqRel) {
             // Another thread is already grinding; HTTP returns immediately.
@@ -3140,9 +3236,16 @@ impl Node {
         let difficulty = policy.min_difficulty;
         let epoch_secs = policy.epoch_secs;
         let inflight = Arc::clone(&self.pow_mint_inflight);
+        let current = existing;
         thread::spawn(move || {
             let now = crate::discovery_quota::unix_now();
-            match PublishingLease::mint(&secret, difficulty, epoch_secs, now) {
+            let minted = match current {
+                Some(lease) if lease.expires_at > now => {
+                    PublishingLease::renew(&secret, difficulty, epoch_secs, &lease)
+                }
+                _ => PublishingLease::mint(&secret, difficulty, epoch_secs, now),
+            };
+            match minted {
                 Ok(lease) => {
                     *slot.lock().unwrap_or_else(|err| err.into_inner()) = Some(lease);
                 }
@@ -3164,7 +3267,7 @@ impl Node {
             .unwrap_or_else(|err| err.into_inner())
             .policy()
             .clone();
-        if !policy.require_pow {
+        if !policy.require_pow || !self.should_publish_own_store() {
             return Ok(());
         }
         let own_id = *self.own_store.as_bytes();
@@ -3193,12 +3296,17 @@ impl Node {
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .live_lease(&own_id);
+        let now = crate::discovery_quota::unix_now();
         if existing.is_some() {
             return self.ensure_own_publishing_lease();
         }
-        let now = crate::discovery_quota::unix_now();
-        let lease = PublishingLease::mint(&secret, policy.min_difficulty, policy.epoch_secs, now)
-            .map_err(|err| err.to_string())?;
+        let lease = match existing {
+            Some(lease) if lease.expires_at > now => {
+                PublishingLease::renew(&secret, policy.min_difficulty, policy.epoch_secs, &lease)
+            }
+            _ => PublishingLease::mint(&secret, policy.min_difficulty, policy.epoch_secs, now),
+        }
+        .map_err(|err| err.to_string())?;
         let bytes = lease.encode().map_err(|err| err.to_string())?;
         self.discovery
             .lock()
@@ -3402,6 +3510,9 @@ impl Node {
     /// The record is whatever this node has signed, including its onion.
     /// Writing again refreshes those files. Flush leaves them and retries.
     pub(crate) fn queue_outbox(&self, listing: &Listing) -> Result<(), String> {
+        if !self.should_publish_own_store() {
+            return Ok(());
+        }
         let store = self
             .own_record()
             .ok_or_else(|| "the own store has no signed record yet".to_string())?;
@@ -3416,6 +3527,9 @@ impl Node {
     /// The catalog lock is not held across the replica lock. An unchanged
     /// catalog keeps its sequence.
     pub(crate) fn queue_catalog_index(&self) -> Result<(), String> {
+        if !self.should_publish_own_store() {
+            return Ok(());
+        }
         let Some(secret) = self.own_signing_key() else {
             return Ok(());
         };
@@ -3557,11 +3671,17 @@ impl Node {
             replica
                 .save_listing(*hash.as_bytes(), &listing)
                 .map_err(OrderError::Failed)?;
+        }
+        self.catalog_mut().listings.push(listing.clone());
+        if self.should_publish_own_store() {
+            let replica = self
+                .seed_replica
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
             replica
                 .queue_outbox(&store, &listing)
                 .map_err(OrderError::Failed)?;
         }
-        self.catalog_mut().listings.push(listing.clone());
         self.queue_catalog_index().map_err(OrderError::Failed)?;
         listing_value(&self.catalog(), &listing).map_err(|err| OrderError::Failed(err.to_string()))
     }
