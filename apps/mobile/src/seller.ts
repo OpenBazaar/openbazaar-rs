@@ -99,6 +99,9 @@ export type ListingDraft = {
   listingId?: string | null;
 };
 
+export type SaleRail = "btc" | "ln" | "xmr" | "zec";
+export type SaleQuote = { currency: string; items: number; couponOff: number; shipping: number; total: number };
+
 export type SaleLine = { listingHash: string; listingId: string | null; title: string; kind: ListingKind; quantity: number; priceSats: number };
 
 export type Sale = {
@@ -119,7 +122,15 @@ export type Sale = {
   sentTxid: string | null;
   network: string;
   /** A sale paid in Zcash: `address` is empty and the amounts are in ZEC. `expired`: the quote lapsed unpaid, so the sale stays unpaid whatever arrives. */
+  /** Payment rail for this sale. Defaults to on-chain Bitcoin when absent. */
+  rail?: SaleRail;
+  /** Fiat quote locked at order time (minor units of `currency`), when priced in fiat. */
+  quote?: SaleQuote | null;
   zcash: { address: string; amountZec: string; receivedZec: string; expired: boolean } | null;
+  /** A sale paid in Monero: amounts are decimal piconero strings. */
+  xmr?: { subaddress: string; amountPiconero: string; receivedPiconero: string } | null;
+  /** A sale paid over Lightning: amounts are in millisatoshis. */
+  lightning?: { paymentHash: string; amountMsat: number; receivedMsat: number; lspFeeMsat: number } | null;
   fulfillment: { carrier: string; tracking: string; note: string; content: string; at: number } | null;
   tracking: ShipmentTracking | null;
   messages: OrderMessage[];
@@ -185,6 +196,9 @@ export function parseSale(value: unknown): Sale {
   if (typeof s.id !== "string" || !/^[0-9a-f]+$/.test(s.id)) throw new Error("The node sent a sale the page could not read.");
   const f = s.fulfillment && typeof s.fulfillment === "object" ? (s.fulfillment as Record<string, unknown>) : null;
   const pay = s.payment && typeof s.payment === "object" ? (s.payment as Record<string, unknown>) : {};
+  const q = s.quote && typeof s.quote === "object" && !Array.isArray(s.quote) ? (s.quote as Record<string, unknown>) : null;
+  const rail: SaleRail = pay.rail === "zec" || pay.rail === "xmr" || pay.rail === "ln" ? pay.rail : "btc";
+  const decimal = (v: unknown) => (typeof v === "string" && /^\d{1,30}$/.test(v) ? v : "0");
   const zec = (value: unknown) => formatZec(BigInt(typeof value === "string" && /^\d{1,20}$/.test(value) ? value : "0"));
   return {
     id: s.id,
@@ -212,7 +226,11 @@ export function parseSale(value: unknown): Sale {
     txids: Array.isArray(s.txids) ? s.txids.filter((t): t is string => typeof t === "string" && /^[0-9a-f]{64}$/i.test(t)) : [],
     sentTxid: typeof s.sentTxid === "string" && /^[0-9a-f]{64}$/i.test(s.sentTxid) ? s.sentTxid : null,
     network: text(s.network),
+    rail,
+    quote: q && typeof q.currency === "string" && q.currency ? { currency: q.currency.toUpperCase(), items: count(q.items), couponOff: count(q.couponOff), shipping: count(q.shipping), total: count(q.total) } : null,
     zcash: pay.rail === "zec" ? { address: text(pay.zcashAddress), amountZec: zec(pay.amountZatoshi), receivedZec: zec(pay.receivedZatoshi), expired: pay.expired === true } : null,
+    xmr: pay.rail === "xmr" ? { subaddress: text(pay.subaddress), amountPiconero: decimal(pay.amountPiconero), receivedPiconero: decimal(pay.receivedPiconero) } : null,
+    lightning: pay.rail === "ln" ? { paymentHash: text(pay.paymentHash), amountMsat: count(pay.amountMsat), receivedMsat: count(pay.receivedMsat), lspFeeMsat: count(pay.lspFeeMsat) } : null,
     fulfillment: f ? { carrier: text(f.carrier), tracking: text(f.tracking), note: text(f.note), content: text(f.content), at: count(f.at) } : null,
     tracking: parseShipmentTracking(s.tracking),
     messages: parseMessages(s.messages),

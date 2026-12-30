@@ -845,7 +845,7 @@ export default function Marketplace() {
     const own = profile.data;
     if (!inStore) return null;
     if (!own) return <p role="status">{profile.error || "Loading your store…"}</p>;
-    if (section === "sales" || page.name === "sale") return <Sales sales={sales} {...money} selectedSaleId={page.name === "sale" ? page.saleId : null} unreadBySale={messageAlerts.unreadSalesById} onSelectSale={openSale} onBack={() => shopHistory.backToParent()} onSeen={rememberSales} onOpenChat={id => openChat({ kind: "sale", saleId: id })}/>;
+    if (section === "sales" || page.name === "sale") return <Sales sales={sales} {...money} storeName={own.name} selectedSaleId={page.name === "sale" ? page.saleId : null} unreadBySale={messageAlerts.unreadSalesById} onSelectSale={openSale} onBack={() => shopHistory.backToParent()} onSeen={rememberSales} onOpenChat={id => openChat({ kind: "sale", saleId: id })}/>;
     if (section === "listings") return <StoreListings key={newListing} profile={own} {...money} startNew={newListing > 0} onChanged={storeChanged} onOpenSettings={() => navigate("store")}/>;
     if (section === "coupons") return <Coupons onChanged={storeChanged}/>;
     if (section === "storefront" && own.setUp) return <OwnStore profile={own} listings={catalog?.listings ?? []} {...money} onOpen={open} onEdit={() => navigate("store")} onAddListing={() => { navigate("listings"); setNewListing(n => n + 1); }}/>;

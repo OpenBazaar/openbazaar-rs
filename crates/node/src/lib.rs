@@ -114,6 +114,7 @@ mod sale_gate;
 mod sale_terms;
 mod sales;
 mod sales_http;
+mod seller_notes;
 mod seed;
 mod seeds;
 mod spend_tickets;
@@ -410,6 +411,7 @@ pub struct Node {
     pub(crate) replicas: Mutex<replicas::Replicas>,
     /// Sales to buyers on other nodes.
     pub(crate) sales: Mutex<sales::Sales>,
+    pub(crate) seller_notes: Mutex<seller_notes::SellerNotes>,
     /// Live stock and the units held for unpaid quotes.
     pub(crate) stock: Mutex<stock::StockLedger>,
     /// Coupon uses and spent offers.
@@ -682,6 +684,7 @@ impl Node {
             listing_drafts: Mutex::new(listing_drafts::ListingDrafts::open(&dir, vault.clone())?),
             replicas: Mutex::new(replicas),
             sales: Mutex::new(sales::Sales::open(&dir, vault.clone())?),
+            seller_notes: Mutex::new(seller_notes::SellerNotes::open(&dir, vault.clone())?),
             stock: Mutex::new(stock::StockLedger::open(&dir, vault.clone())?),
             order_terms: Mutex::new(order_terms::TermsLedger::open(&dir, vault.clone())?),
             coupons: Mutex::new(coupons::CouponBook::open(&dir, vault.clone())?),
