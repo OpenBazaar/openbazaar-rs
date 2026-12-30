@@ -2,6 +2,7 @@ import { useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } fro
 import type { CurrencyCode, RateTable } from "../catalog";
 import { indexOrders, orderPage, orderTime, selectOrders, type OrderFilter, type OrderListRow, type OrderQuery, type OrderSort, type OrderRange } from "../orderList";
 import { Money } from "./Marketplace";
+import type { SellerNotesMap } from "../sellerReports";
 import { SalesLedger } from "./SalesLedger";
 
 export type OrderWorkspaceState = {
@@ -27,8 +28,8 @@ export function OrderMessageBadge({ count = 0, unread = 0 }: { count?: number; u
   );
 }
 
-type Props = { rows: OrderListRow[]; rates: RateTable; currency: CurrencyCode; onSelect: (id: string) => void; seller?: boolean; savedStateRef?: MutableRefObject<OrderWorkspaceState | null> };
-export function OrderWorkspace({ rows, rates, currency, onSelect, seller = false, savedStateRef }: Props) {
+type Props = { rows: OrderListRow[]; rates: RateTable; currency: CurrencyCode; onSelect: (id: string) => void; seller?: boolean; savedStateRef?: MutableRefObject<OrderWorkspaceState | null>; selectedIds?: Set<string>; onToggleSelect?: (id: string) => void; onToggleAll?: (ids: string[]) => void; notesBySale?: SellerNotesMap };
+export function OrderWorkspace({ rows, rates, currency, onSelect, seller = false, savedStateRef, selectedIds, onToggleSelect, onToggleAll, notesBySale }: Props) {
   const [query, setQuery] = useState<OrderQuery>(() => savedStateRef?.current?.query ?? ({ filter: seller && rows.some(row => row.attention) ? "attention" : "all", search: "", sort: "priority", range: "all", from: "", to: "" }));
   const [page, setPage] = useState(() => savedStateRef?.current?.page ?? 0);
   const [size, setSize] = useState(() => savedStateRef?.current?.size ?? 25);
@@ -109,7 +110,7 @@ export function OrderWorkspace({ rows, rates, currency, onSelect, seller = false
       {selected.rows.length > size && pagination()}
     </div>
     {!selected.rows.length && <div className="ob-order-no-results"><h2>{seller && query.filter === "attention" && !query.search && query.range === "all" ? "No orders to fulfill" : `No matching ${noun}`}</h2><p>{seller && query.filter === "attention" && !query.search && query.range === "all" ? "Paid orders appear here when they are ready for delivery." : "Try another search, date range or status filter."}</p><button className="ob-text-link" onClick={() => changeQuery({ filter: "all", search: "", range: "all", from: "", to: "" })}>Clear filters</button></div>}
-    {seller ? <SalesLedger rows={visible.rows} rates={rates} currency={currency} onSelect={selectRow}/> : selected.rows.length > 0 ? <>
+    {seller ? <SalesLedger rows={visible.rows} rates={rates} currency={currency} onSelect={selectRow} selectedIds={selectedIds} onToggleSelect={onToggleSelect} onToggleAll={onToggleAll} notesBySale={notesBySale}/> : selected.rows.length > 0 ? <>
       <div className="ob-order-ledger">{visible.rows.map(row => <article className={`ob-order-row ${row.attention ? "needs-action" : ""}${row.unreadMessages ? " has-unread" : ""}`} key={row.id}>
         <button type="button" className="ob-order-toggle" aria-label={`Order from ${row.subtitle}: ${row.title}`} onClick={() => selectRow(row.id)}>
           <span className="ob-order-name">
