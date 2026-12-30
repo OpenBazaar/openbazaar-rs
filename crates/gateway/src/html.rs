@@ -1655,6 +1655,18 @@ fn format_sats_label(sats: u64) -> String {
 /// `prefer_fiat` promotes the non-custodial Card / Apple Pay / Bank panel
 /// (from `?pay=fiat` after choosing that pill on the listing form).
 pub fn render_checkout(origin: &str, status: &serde_json::Value, qr_svg: &str, prefer_fiat: bool) -> String {
+    render_checkout_with_fiat(origin, status, qr_svg, prefer_fiat, None, None)
+}
+
+/// Payment & order status page with optional feature-flagged hosted Card / Apple Pay checkout.
+pub fn render_checkout_with_fiat(
+    origin: &str,
+    status: &serde_json::Value,
+    qr_svg: &str,
+    prefer_fiat: bool,
+    preview_quote: Option<&crate::fiat_checkout::FiatQuote>,
+    fiat_session: Option<&crate::fiat_checkout::FiatCheckoutSession>,
+) -> String {
     let token = status["token"].as_str().unwrap_or("");
     let url = format!("{}/checkout/{token}", origin.trim_end_matches('/'));
     let title = status["title"].as_str().unwrap_or("Order");
@@ -1740,7 +1752,13 @@ pub fn render_checkout(origin: &str, status: &serde_json::Value, qr_svg: &str, p
         .or_else(|| (rail == "ln").then_some(payment_target).filter(|s| !s.is_empty()))
         .unwrap_or("");
     let fiat_panel = fiat_onramp_html(rail, payment_target, invoice, fiat.as_ref(), prefer_fiat);
-    let (primary_actions, secondary_fiat) = if prefer_fiat {
+    let hosted_fiat_panel = hosted_fiat_checkout_html(token, status, preview_quote, fiat_session);
+    let promote_hosted = prefer_fiat || fiat_session.is_some();
+    let (primary_actions, secondary_fiat) = if !hosted_fiat_panel.is_empty() && promote_hosted {
+        (format!("{hosted_fiat_panel}{wallet_cta}"), fiat_panel)
+    } else if !hosted_fiat_panel.is_empty() {
+        (wallet_cta, format!("{hosted_fiat_panel}{fiat_panel}"))
+    } else if prefer_fiat {
         (format!("{fiat_panel}{wallet_cta}"), String::new())
     } else {
         (wallet_cta, fiat_panel)
@@ -1927,6 +1945,278 @@ fn price_currency(listing: &openbazaar_protocol::Listing) -> String {
         }
     }
     "BTC".into()
+}
+
+
+fn hosted_fiat_checkout_html(
+    token: &str,
+    status: &serde_json::Value,
+    preview_quote: Option<&crate::fiat_checkout::FiatQuote>,
+    fiat_session: Option<&crate::fiat_checkout::FiatCheckoutSession>,
+) -> String {
+    use crate::fiat_checkout::{format_fiat_minor, FiatPaymentState, FIAT_KYC_DISCLOSURE};
+
+    let quote = match (fiat_session, preview_quote) {
+        (Some(s), _) => &s.quote,
+        (None, Some(q)) => q,
+        (None, None) => return String::new(),
+    };
+
+    let mode_badge = if quote.is_mock {
+        r#"<span class="status-pill" style="background:rgba(245,158,11,.15);color:#b45309;border-color:rgba(245,158,11,.35);margin-bottom:8px;">Mock Test Mode — No Real Charge</span>"#
+    } else {
+        ""
+    };
+
+    let cta_label = if quote.is_mock {
+        format!("Pay {} with Card / Apple Pay (Mock Test Mode)", quote.total_display())
+    } else {
+        format!("Pay {} with Card / Apple Pay", quote.total_display())
+    };
+
+    let order_paid = status["status"]
+        .as_str()
+        .is_some_and(|s| s.eq_ignore_ascii_case("Paid"));
+
+    let state_block = if let Some(s) = fiat_session {
+        let mut details = String::new();
+        match s.state {
+            FiatPaymentState::Pending => {
+                details.push_str(&format!(
+                    r#"<p class="meta">Quote locked for exact delivery of <strong>{sats} sats</strong> to the seller's Bitcoin address.</p>
+<a class="cta cta-primary" id="ob-fiat-continue" href="{url}" style="width:100%;justify-content:center;margin-top:8px;">Continue to Card / Apple Pay Checkout</a>"#,
+                    sats = s.quote.exact_crypto_sats,
+                    url = esc(&s.hosted_url),
+                ));
+            }
+            FiatPaymentState::Sent | FiatPaymentState::Confirming => {
+                let tx_note = s
+                    .txid
+                    .as_deref()
+                    .map(|t| format!(r#"<p class="meta mono wrap-anywhere">Tx: {}</p>"#, esc(t)))
+                    .unwrap_or_default();
+                details.push_str(&format!(
+                    r#"<p class="meta">Your card was charged and <strong>{sats} sats</strong> was broadcast to the seller's order address. Waiting for on-chain confirmations.</p>{tx_note}"#,
+                    sats = s.received_sats.max(s.quote.exact_crypto_sats),
+                ));
+            }
+            FiatPaymentState::Paid => {
+                let tx_note = s
+                    .txid
+                    .as_deref()
+                    .map(|t| format!(r#"<p class="meta mono wrap-anywhere">Tx: {}</p>"#, esc(t)))
+                    .unwrap_or_default();
+                details.push_str(&format!(
+                    r#"<p class="meta"><strong>Exact crypto settled:</strong> {sats} sats confirmed to the seller's order address.</p>{tx_note}"#,
+                    sats = s.received_sats.max(s.quote.exact_crypto_sats),
+                ));
+            }
+            FiatPaymentState::Underpaid => {
+                details.push_str(&format!(
+                    r#"<p class="meta"><strong>Underpayment detected:</strong> received {recv} sats of {due} sats due (short by <strong>{short} sats</strong>). You can top up the remaining {short} sats directly to the Bitcoin address above, or request a fiat refund.</p>
+<form method="post" action="/api/fiat-checkout/session/{sid}/refund" style="margin-top:8px;">
+  <input type="hidden" name="reason" value="Underpayment refund"/>
+  <button type="submit" class="cta cta-secondary" style="width:100%;justify-content:center;">Request Refund</button>
+</form>"#,
+                    recv = s.received_sats,
+                    due = s.quote.exact_crypto_sats,
+                    short = s.shortfall_sats,
+                    sid = esc(&s.session_id),
+                ));
+            }
+            FiatPaymentState::Overpaid => {
+                details.push_str(&format!(
+                    r#"<p class="meta"><strong>Order paid (overpaid by {excess} sats):</strong> the seller's order is fully paid. You can request a refund for the excess amount.</p>
+<form method="post" action="/api/fiat-checkout/session/{sid}/refund" style="margin-top:8px;">
+  <input type="hidden" name="reason" value="Overpayment excess refund"/>
+  <button type="submit" class="cta cta-secondary" style="width:100%;justify-content:center;">Request Excess Refund</button>
+</form>"#,
+                    excess = s.excess_sats,
+                    sid = esc(&s.session_id),
+                ));
+            }
+            FiatPaymentState::Expired => {
+                details.push_str(&format!(
+                    r#"<p class="meta">Your locked fiat quote expired before payment completed. Lock a fresh quote below or pay directly with Bitcoin.</p>
+<form method="post" action="/api/fiat-checkout/session" style="margin-top:8px;">
+  <input type="hidden" name="orderToken" value="{tok}"/>
+  <input type="hidden" name="currency" value="{ccy}"/>
+  <button type="submit" class="cta cta-primary" style="width:100%;justify-content:center;">Lock Fresh Quote &amp; Retry</button>
+</form>"#,
+                    tok = esc(token),
+                    ccy = esc(&s.quote.fiat_currency),
+                ));
+            }
+            FiatPaymentState::LatePayment => {
+                details.push_str(&format!(
+                    r#"<p class="meta"><strong>Late payment:</strong> payment arrived after the locked quote expired. Request a fiat refund below.</p>
+<form method="post" action="/api/fiat-checkout/session/{sid}/refund" style="margin-top:8px;">
+  <input type="hidden" name="reason" value="Late payment refund"/>
+  <button type="submit" class="cta cta-secondary" style="width:100%;justify-content:center;">Request Refund</button>
+</form>"#,
+                    sid = esc(&s.session_id),
+                ));
+            }
+            FiatPaymentState::Cancelled | FiatPaymentState::Failed => {
+                let reason = s
+                    .failure_reason
+                    .as_deref()
+                    .unwrap_or("Payment did not complete.");
+                details.push_str(&format!(
+                    r#"<p class="meta">{reason}</p>
+<form method="post" action="/api/fiat-checkout/session" style="margin-top:8px;">
+  <input type="hidden" name="orderToken" value="{tok}"/>
+  <input type="hidden" name="currency" value="{ccy}"/>
+  <button type="submit" class="cta cta-primary" style="width:100%;justify-content:center;">Try Card / Apple Pay Again</button>
+</form>"#,
+                    reason = esc(reason),
+                    tok = esc(token),
+                    ccy = esc(&s.quote.fiat_currency),
+                ));
+            }
+            FiatPaymentState::RefundPending | FiatPaymentState::Refunded => {
+                let rid = s.refund_id.as_deref().unwrap_or("pending");
+                let amt = format_fiat_minor(s.refunded_fiat_minor, &s.quote.fiat_currency);
+                details.push_str(&format!(
+                    r#"<p class="meta"><strong>Refund {st}:</strong> {amt} (ref <span class="mono">{rid}</span>).</p>"#,
+                    st = if s.state == FiatPaymentState::Refunded { "completed" } else { "in progress" },
+                    amt = esc(&amt),
+                    rid = esc(rid),
+                ));
+            }
+        }
+        format!(
+            r#"<div id="ob-fiat-banner" style="margin:10px 0;">
+  <span class="status-pill" id="ob-fiat-state-label">{label}</span>
+  {details}
+</div>"#,
+            label = esc(s.state.label()),
+            details = details,
+        )
+    } else if !order_paid {
+        format!(
+            r#"<form method="post" action="/api/fiat-checkout/session" id="ob-fiat-start-form" style="margin-top:12px;">
+  <input type="hidden" name="orderToken" value="{tok}"/>
+  <input type="hidden" name="currency" value="{ccy}"/>
+  <button type="submit" class="cta cta-primary" id="ob-fiat-pay-btn" style="width:100%;justify-content:center;min-height:46px;">{cta}</button>
+</form>"#,
+            tok = esc(token),
+            ccy = esc(&quote.fiat_currency),
+            cta = esc(&cta_label),
+        )
+    } else {
+        String::new()
+    };
+
+    format!(
+        r#"<div class="panel" id="ob-hosted-fiat" style="margin:14px 0;border:1px solid var(--border);">
+  {mode_badge}
+  <h2 style="margin:0 0 6px;font-size:1.05rem;">Pay by Card / Apple Pay (Exact Crypto)</h2>
+  <p class="meta" style="margin:0 0 10px;">Locked all-in quote. Fees are added on top so the seller receives the exact Bitcoin amount.</p>
+  <div class="receipt" aria-label="Fiat checkout quote">
+    <div class="row"><span>Order subtotal</span><strong>{sub}</strong></div>
+    <div class="row"><span>Card / provider fee</span><strong>{pfee}</strong></div>
+    <div class="row"><span>Bitcoin network fee</span><strong>{nfee}</strong></div>
+    <div class="row total"><span>All-in total</span><strong id="ob-fiat-total">{tot}</strong></div>
+    <div class="row"><span>Exact crypto to seller</span><strong>{sats} sats</strong></div>
+  </div>
+  {state_block}
+  <p class="meta" style="margin:10px 0 0;font-size:0.82rem;">{disclosure}</p>
+</div>"#,
+        mode_badge = mode_badge,
+        sub = esc(&quote.subtotal_display()),
+        pfee = esc(&quote.provider_fee_display()),
+        nfee = esc(&quote.network_fee_display()),
+        tot = esc(&quote.total_display()),
+        sats = quote.exact_crypto_sats,
+        state_block = state_block,
+        disclosure = esc(FIAT_KYC_DISCLOSURE),
+    )
+}
+
+/// Hosted mock Card / Apple Pay checkout page (test mode only).
+pub fn render_mock_fiat_checkout(
+    origin: &str,
+    session: &crate::fiat_checkout::FiatCheckoutSession,
+) -> String {
+    use crate::fiat_checkout::FIAT_KYC_DISCLOSURE;
+
+    let url = format!(
+        "{}/fiat-checkout/mock/{}",
+        origin.trim_end_matches('/'),
+        session.session_id
+    );
+    let body = format!(
+        r##"<div class="pay" id="ob-mock-fiat-page" data-session="{sid}">
+  <div class="pay-hero">
+    <span class="status-pill" style="background:rgba(245,158,11,.15);color:#b45309;border-color:rgba(245,158,11,.35);">Mock Card / Apple Pay Checkout — Test Mode (No Real Charge)</span>
+    <h1>Complete Mock Card Payment</h1>
+    <p class="tagline">{store} · {title}</p>
+  </div>
+  <div class="pay-grid">
+    <div class="panel">
+      <div class="amount-block">
+        <div class="meta">All-in card total (mock)</div>
+        <div class="amount-primary">{tot}</div>
+        <div class="amount-secondary">Delivers exact {sats} sats to seller</div>
+      </div>
+      <div class="receipt" aria-label="Mock checkout summary">
+        <div class="row"><span>Order subtotal</span><strong>{sub}</strong></div>
+        <div class="row"><span>Card / provider fee</span><strong>{pfee}</strong></div>
+        <div class="row"><span>Bitcoin network fee</span><strong>{nfee}</strong></div>
+        <div class="row total"><span>Total charged (mock)</span><strong>{tot}</strong></div>
+        <div class="row"><span>Seller BTC address</span><strong class="mono wrap-anywhere">{addr}</strong></div>
+      </div>
+      <form method="post" action="/fiat-checkout/mock/{sid}" style="margin-top:14px;">
+        <input type="hidden" name="action" value="pay_exact"/>
+        <button type="submit" class="cta cta-primary" id="ob-mock-pay-exact" style="width:100%;justify-content:center;min-height:48px;">Pay {tot} with Apple Pay / Card (Mock)</button>
+      </form>
+      <p class="meta" style="margin-top:10px;font-size:0.82rem;">{disclosure}</p>
+    </div>
+    <div class="pay-side">
+      <div class="panel">
+        <strong>Test Edge-Case Scenarios</strong>
+        <p class="meta">Simulate provider outcomes to verify state transitions and buyer recovery UX:</p>
+        <form method="post" action="/fiat-checkout/mock/{sid}" style="margin-top:8px;">
+          <input type="hidden" name="action" value="underpay"/>
+          <button type="submit" class="cta cta-secondary" id="ob-mock-underpay" style="width:100%;justify-content:center;">Simulate Underpayment</button>
+        </form>
+        <form method="post" action="/fiat-checkout/mock/{sid}" style="margin-top:8px;">
+          <input type="hidden" name="action" value="overpay"/>
+          <button type="submit" class="cta cta-secondary" id="ob-mock-overpay" style="width:100%;justify-content:center;">Simulate Overpayment</button>
+        </form>
+        <form method="post" action="/fiat-checkout/mock/{sid}" style="margin-top:8px;">
+          <input type="hidden" name="action" value="fail"/>
+          <button type="submit" class="cta cta-secondary" id="ob-mock-fail" style="width:100%;justify-content:center;">Simulate Card Declined</button>
+        </form>
+        <form method="post" action="/fiat-checkout/mock/{sid}" style="margin-top:8px;">
+          <input type="hidden" name="action" value="cancel"/>
+          <button type="submit" class="cta cta-secondary" id="ob-mock-cancel" style="width:100%;justify-content:center;">Cancel &amp; Return to Order</button>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>"##,
+        sid = esc(&session.session_id),
+        store = esc(&session.store_name),
+        title = esc(&session.title),
+        tot = esc(&session.quote.total_display()),
+        sats = session.quote.exact_crypto_sats,
+        sub = esc(&session.quote.subtotal_display()),
+        pfee = esc(&session.quote.provider_fee_display()),
+        nfee = esc(&session.quote.network_fee_display()),
+        addr = esc(&session.quote.destination_address),
+        disclosure = esc(FIAT_KYC_DISCLOSURE),
+    );
+    layout(
+        "Mock Card Checkout (Test Mode) · OpenBazaar",
+        "Mock card to exact crypto checkout simulator (no real charge)",
+        &url,
+        None,
+        &simple_header(),
+        &body,
+        "",
+    )
 }
 
 /// Simple 404 page.

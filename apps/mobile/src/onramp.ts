@@ -416,3 +416,186 @@ export function isWalletSyncInProgress(
   if (!syncError) return false
   return /syncing/i.test(syncError)
 }
+
+
+// ---------------------------------------------------------------------------
+// Hosted Card / Apple Pay -> Exact Crypto Checkout (FEATURE-FLAGGED, OFF BY DEFAULT)
+// ---------------------------------------------------------------------------
+
+/** Master app-side feature flag. Remains false until a real provider is approved. */
+export const HOSTED_FIAT_CHECKOUT_ENABLED = false
+
+export type HostedFiatPaymentState =
+  | 'pending'
+  | 'sent'
+  | 'confirming'
+  | 'paid'
+  | 'underpaid'
+  | 'overpaid'
+  | 'expired'
+  | 'late_payment'
+  | 'cancelled'
+  | 'failed'
+  | 'refund_pending'
+  | 'refunded'
+
+export type HostedFiatCheckoutConfig = {
+  /** Must be explicitly true to show hosted Card / Apple Pay exact-crypto UI. */
+  enabled: boolean
+  /** Gateway origin serving /api/fiat-checkout/* (e.g. http://127.0.0.1:8080). */
+  gatewayOrigin: string
+  /** Provider identifier ('mock' in test mode; 'none' when disabled). */
+  provider: string
+  /** True when backed by MockFiatProvider (UI must show Test Mode badge). */
+  isMock: boolean
+}
+
+export type HostedFiatQuote = {
+  quoteId: string
+  provider: string
+  isMock: boolean
+  fiatCurrency: OnrampCurrency
+  currencyScale: number
+  fiatSubtotalMinor: number
+  providerFeeMinor: number
+  networkFeeMinor: number
+  fiatTotalMinor: number
+  exactCryptoSats: number
+  destinationAddress: string
+  rail: 'btc'
+  lockedRate: number
+  createdAt: number
+  expiresAt: number
+  feeBreakdownNote: string
+}
+
+export type HostedFiatSession = {
+  sessionId: string
+  providerSessionId: string
+  provider: string
+  isMock: boolean
+  orderToken: string
+  state: HostedFiatPaymentState
+  stateLabel: string
+  hostedUrl: string
+  returnUrl: string
+  cancelUrl: string
+  quote: HostedFiatQuote
+  receivedSats: number
+  shortfallSats: number
+  excessSats: number
+  txid: string | null
+  confirmations: number
+  failureReason: string | null
+  refundId: string | null
+  refundedFiatMinor: number
+  privacyDisclosure: string
+}
+
+export const DEFAULT_HOSTED_FIAT_CONFIG: HostedFiatCheckoutConfig = {
+  enabled: HOSTED_FIAT_CHECKOUT_ENABLED,
+  gatewayOrigin: '',
+  provider: 'none',
+  isMock: false
+}
+
+export function formatHostedFiatMinor(amountMinor: number, currency: OnrampCurrency): string {
+  const scale = currency === 'JPY' ? 1 : 100
+  const major = amountMinor / scale
+  return `${formatFiatAmount(major, currency)} ${currency}`
+}
+
+export function hostedFiatStatusCopy(
+  state: HostedFiatPaymentState,
+  details?: { shortfallSats?: number; excessSats?: number; failureReason?: string | null }
+): { tone: 'neutral' | 'positive' | 'warning' | 'danger'; summary: string } {
+  switch (state) {
+    case 'pending':
+      return { tone: 'neutral', summary: 'Quote locked. Complete card or Apple Pay checkout to settle exact BTC.' }
+    case 'sent':
+      return { tone: 'neutral', summary: 'Card charged and exact BTC broadcast to the seller address.' }
+    case 'confirming':
+      return { tone: 'neutral', summary: 'Bitcoin transaction seen on-chain; awaiting confirmations.' }
+    case 'paid':
+      return { tone: 'positive', summary: 'Paid — exact crypto amount confirmed to the seller.' }
+    case 'underpaid': {
+      const short = details?.shortfallSats ?? 0
+      return {
+        tone: 'warning',
+        summary:
+          short > 0
+            ? `Underpaid by ${short.toLocaleString()} sats. Top up the remainder or request a refund.`
+            : 'Underpaid. Top up the remainder or request a refund.'
+      }
+    }
+    case 'overpaid': {
+      const excess = details?.excessSats ?? 0
+      return {
+        tone: 'positive',
+        summary:
+          excess > 0
+            ? `Order paid (overpaid by ${excess.toLocaleString()} sats). Excess refund available.`
+            : 'Order paid (overpaid). Excess refund available.'
+      }
+    }
+    case 'expired':
+      return { tone: 'warning', summary: 'Fiat quote expired. Lock a fresh quote to try again.' }
+    case 'late_payment':
+      return { tone: 'warning', summary: 'Payment arrived after quote expiry. Request a fiat refund.' }
+    case 'cancelled':
+      return { tone: 'neutral', summary: 'Card checkout was cancelled. Retry or pay directly with crypto.' }
+    case 'failed':
+      return {
+        tone: 'danger',
+        summary: details?.failureReason || 'Card payment failed. Retry or pay directly with crypto.'
+      }
+    case 'refund_pending':
+      return { tone: 'neutral', summary: 'Fiat refund requested and pending with the provider.' }
+    case 'refunded':
+      return { tone: 'positive', summary: 'Fiat payment refunded.' }
+  }
+}
+
+export async function fetchHostedFiatQuote(
+  config: HostedFiatCheckoutConfig,
+  orderToken: string,
+  currency?: OnrampCurrency,
+  fetchImpl: typeof fetch = fetch
+): Promise<HostedFiatQuote> {
+  if (!config.enabled || !config.gatewayOrigin) {
+    throw new Error('Hosted fiat checkout is disabled.')
+  }
+  const base = config.gatewayOrigin.replace(/\/$/, '')
+  const res = await fetchImpl(`${base}/api/fiat-checkout/quote`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ orderToken, currency })
+  })
+  const data = (await res.json()) as HostedFiatQuote & { error?: string }
+  if (!res.ok) {
+    throw new Error(data.error || `Quote request failed (${res.status})`)
+  }
+  return data
+}
+
+export async function createHostedFiatSession(
+  config: HostedFiatCheckoutConfig,
+  orderToken: string,
+  currency?: OnrampCurrency,
+  fetchImpl: typeof fetch = fetch
+): Promise<HostedFiatSession> {
+  if (!config.enabled || !config.gatewayOrigin) {
+    throw new Error('Hosted fiat checkout is disabled.')
+  }
+  const base = config.gatewayOrigin.replace(/\/$/, '')
+  const res = await fetchImpl(`${base}/api/fiat-checkout/session`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ orderToken, currency })
+  })
+  const data = (await res.json()) as HostedFiatSession & { error?: string }
+  if (!res.ok) {
+    throw new Error(data.error || `Session request failed (${res.status})`)
+  }
+  return data
+}

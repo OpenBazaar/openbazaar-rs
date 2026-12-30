@@ -184,3 +184,42 @@ test('every enabled provider builds an http(s) URL', () => {
     assert.equal(isExternalHttpUrl(url!), true, provider.id)
   }
 })
+
+import {
+  DEFAULT_HOSTED_FIAT_CONFIG,
+  HOSTED_FIAT_CHECKOUT_ENABLED,
+  createHostedFiatSession,
+  fetchHostedFiatQuote,
+  formatHostedFiatMinor,
+  hostedFiatStatusCopy
+} from './onramp.ts'
+
+test('hosted fiat checkout is disabled by default', async () => {
+  assert.equal(HOSTED_FIAT_CHECKOUT_ENABLED, false)
+  assert.equal(DEFAULT_HOSTED_FIAT_CONFIG.enabled, false)
+  await assert.rejects(
+    () => fetchHostedFiatQuote(DEFAULT_HOSTED_FIAT_CONFIG, 'tok_1'),
+    /disabled/i
+  )
+  await assert.rejects(
+    () => createHostedFiatSession(DEFAULT_HOSTED_FIAT_CONFIG, 'tok_1'),
+    /disabled/i
+  )
+})
+
+test('formatHostedFiatMinor formats USD, EUR, GBP, and JPY accurately', () => {
+  assert.equal(formatHostedFiatMinor(5000, 'USD'), '$50.00 USD')
+  assert.equal(formatHostedFiatMinor(4650, 'EUR'), '€46.50 EUR')
+  assert.equal(formatHostedFiatMinor(3999, 'GBP'), '£39.99 GBP')
+  assert.equal(formatHostedFiatMinor(7500, 'JPY'), '¥7,500 JPY')
+})
+
+test('hostedFiatStatusCopy covers underpaid, overpaid, expiry, failure, and refund states', () => {
+  assert.equal(hostedFiatStatusCopy('paid').tone, 'positive')
+  assert.match(hostedFiatStatusCopy('underpaid', { shortfallSats: 12000 }).summary, /12,000 sats/)
+  assert.match(hostedFiatStatusCopy('overpaid', { excessSats: 3500 }).summary, /3,500 sats/)
+  assert.equal(hostedFiatStatusCopy('expired').tone, 'warning')
+  assert.equal(hostedFiatStatusCopy('late_payment').tone, 'warning')
+  assert.equal(hostedFiatStatusCopy('failed', { failureReason: 'Card declined' }).summary, 'Card declined')
+  assert.equal(hostedFiatStatusCopy('refunded').tone, 'positive')
+})

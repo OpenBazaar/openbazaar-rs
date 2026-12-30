@@ -199,6 +199,10 @@
       if (!data || data.error) return;
       if (label && data.statusLabel) label.textContent = data.statusLabel;
       root.setAttribute("data-state", data.status || "");
+      var fiatLabel = $("#ob-fiat-state-label");
+      if (fiatLabel && data.fiatCheckout && data.fiatCheckout.stateLabel) {
+        fiatLabel.textContent = data.fiatCheckout.stateLabel;
+      }
       if (track && data.fulfillment) {
         var carrier = data.fulfillment.carrier || "";
         var tracking = data.fulfillment.tracking || "";

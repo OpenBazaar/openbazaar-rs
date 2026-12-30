@@ -16,7 +16,8 @@ use crate::checkout::{
 };
 use crate::deep_link::{deep_link_listing, deep_link_store};
 use crate::html::{
-    render_checkout, render_home, render_listing_for, render_listing_with_coins, render_not_found, render_store,
+    render_checkout, render_checkout_with_fiat, render_home, render_listing_for, render_listing_with_coins,
+    render_mock_fiat_checkout, render_not_found, render_store,
 };
 use crate::slug::listing_slug;
 use crate::verify::to_hex;
@@ -118,7 +119,9 @@ fn handle_client(mut stream: TcpStream, cache: &CatalogCache, peer_ip: &str) -> 
         .map(|v| v.split(',').next().unwrap_or(v).trim())
         .filter(|v| !v.is_empty())
         .unwrap_or(peer_ip);
-    let response = route(method, path, query, &body, cache, client_ip);
+    let sig = header_value(&head, "X-OB-Fiat-Signature");
+    let accept = header_value(&head, "Accept").unwrap_or("");
+    let response = route_with_headers(method, path, query, &body, cache, client_ip, sig, accept);
     stream.write_all(&response)?;
     Ok(())
 }
@@ -141,13 +144,27 @@ fn split_target(target: &str) -> (&str, &str) {
     }
 }
 
+#[allow(dead_code)]
 fn route(method: &str, path: &str, query: &str, body: &[u8], cache: &CatalogCache, client_ip: &str) -> Vec<u8> {
+    route_with_headers(method, path, query, body, cache, client_ip, None, "")
+}
+
+fn route_with_headers(
+    method: &str,
+    path: &str,
+    query: &str,
+    body: &[u8],
+    cache: &CatalogCache,
+    client_ip: &str,
+    fiat_signature: Option<&str>,
+    accept: &str,
+) -> Vec<u8> {
     if method == "OPTIONS" {
         return response("204 No Content", "text/plain", b"", true);
     }
     let origin = cache.config().public_origin.clone();
     if method == "POST" {
-        return route_post(path, body, cache, &origin, client_ip);
+        return route_post_with_headers(path, body, cache, &origin, client_ip, fiat_signature, accept);
     }
     if method != "GET" && method != "HEAD" {
         return json_error("405 Method Not Allowed", "Method not supported.");
@@ -227,11 +244,57 @@ fn route(method: &str, path: &str, query: &str, body: &[u8], cache: &CatalogCach
                 None => json_error("404 Not Found", "Media not found."),
             }
         }
+        "/api/fiat-checkout/config" => {
+            let mgr = cache.fiat_checkout();
+            json_ok(&json!({
+                "enabled": mgr.is_enabled(),
+                "provider": mgr.config().provider,
+                "isMock": mgr.is_enabled() && mgr.config().provider.eq_ignore_ascii_case("mock"),
+            }))
+        }
+        path if path.starts_with("/api/fiat-checkout/session/") => {
+            let mgr = cache.fiat_checkout();
+            if !mgr.is_enabled() {
+                return json_error("404 Not Found", "Hosted fiat checkout is not enabled.");
+            }
+            let sid = &path["/api/fiat-checkout/session/".len()..];
+            match mgr.get_session(sid) {
+                Some(session) => {
+                    let (st, node_val) = guest_order_status(cache, &session.order_token, false);
+                    let synced = if st == 200 {
+                        mgr.sync_with_node_status(&session.order_token, &node_val)
+                            .unwrap_or(session)
+                    } else {
+                        session
+                    };
+                    json_ok(&synced.to_public_json())
+                }
+                None => json_error("404 Not Found", "Fiat checkout session not found."),
+            }
+        }
+        path if path.starts_with("/fiat-checkout/mock/") => {
+            let mgr = cache.fiat_checkout();
+            if !mgr.is_enabled() || !mgr.config().provider.eq_ignore_ascii_case("mock") {
+                return html_response(&render_not_found(&origin, "Hosted fiat checkout is not enabled."));
+            }
+            let sid = &path["/fiat-checkout/mock/".len()..];
+            match mgr.get_session(sid) {
+                Some(session) => html_response(&render_mock_fiat_checkout(&origin, &session)),
+                None => html_response(&render_not_found(&origin, "Mock checkout session not found.")),
+            }
+        }
         path if path.starts_with("/api/checkout/") => {
             let token = &path["/api/checkout/".len()..];
             // Polls may request a short seller refresh; HTML never blocks on Tor.
             let refresh = query.split('&').any(|p| matches!(p, "refresh=1" | "refresh=true"));
-            let (status, value) = guest_order_status(cache, token, refresh);
+            let (status, mut value) = guest_order_status(cache, token, refresh);
+            if status == 200 && cache.fiat_checkout().is_enabled() {
+                if let Some(session) = cache.fiat_checkout().sync_with_node_status(token, &value) {
+                    if let Some(obj) = value.as_object_mut() {
+                        obj.insert("fiatCheckout".into(), session.to_public_json());
+                    }
+                }
+            }
             json_status(status, &value)
         }
         path if path.starts_with("/checkout/") => {
@@ -246,7 +309,24 @@ fn route(method: &str, path: &str, query: &str, body: &[u8], cache: &CatalogCach
                     .unwrap_or("");
                 let qr = payment_qr_svg(uri);
                 let prefer_fiat = query.split('&').any(|p| matches!(p, "pay=fiat" | "pay=card"));
-                html_response(&render_checkout(&origin, &value, &qr, prefer_fiat))
+                if cache.fiat_checkout().is_enabled() {
+                    let session = cache.fiat_checkout().sync_with_node_status(token, &value);
+                    let preview = if session.is_none() {
+                        cache.fiat_checkout().preview_quote(&value, None).ok()
+                    } else {
+                        None
+                    };
+                    html_response(&render_checkout_with_fiat(
+                        &origin,
+                        &value,
+                        &qr,
+                        prefer_fiat,
+                        preview.as_ref(),
+                        session.as_ref(),
+                    ))
+                } else {
+                    html_response(&render_checkout(&origin, &value, &qr, prefer_fiat))
+                }
             } else {
                 let msg = value["error"].as_str().unwrap_or("Checkout not found.");
                 html_response(&render_not_found(&origin, msg))
@@ -256,6 +336,121 @@ fn route(method: &str, path: &str, query: &str, body: &[u8], cache: &CatalogCach
         path if path.starts_with("/store/") => html_store(path, cache, &origin),
         _ => html_response(&render_not_found(&origin, "That page is not on this gateway.")),
     }
+}
+
+fn route_post_with_headers(
+    path: &str,
+    body: &[u8],
+    cache: &CatalogCache,
+    origin: &str,
+    client_ip: &str,
+    fiat_signature: Option<&str>,
+    accept: &str,
+) -> Vec<u8> {
+    if path.starts_with("/api/fiat-checkout/") || path.starts_with("/fiat-checkout/mock/") {
+        return route_fiat_post(path, body, cache, origin, client_ip, fiat_signature, accept);
+    }
+    route_post(path, body, cache, origin, client_ip)
+}
+
+fn wants_json(body: &[u8], accept: &str) -> bool {
+    accept.contains("application/json")
+        || body
+            .iter()
+            .find(|b| !b.is_ascii_whitespace())
+            .is_some_and(|&b| b == b'{')
+}
+
+fn route_fiat_post(
+    path: &str,
+    body: &[u8],
+    cache: &CatalogCache,
+    origin: &str,
+    client_ip: &str,
+    fiat_signature: Option<&str>,
+    accept: &str,
+) -> Vec<u8> {
+    let mgr = cache.fiat_checkout();
+    if !mgr.is_enabled() {
+        return json_error("404 Not Found", "Hosted fiat checkout is not enabled.");
+    }
+    if path == "/api/fiat-checkout/webhook" {
+        return match mgr.handle_webhook(body, fiat_signature) {
+            Ok((session, duplicate)) => json_ok(&json!({
+                "ok": true,
+                "duplicate": duplicate,
+                "session": session.to_public_json(),
+            })),
+            Err(err) => json_status(err.http_status(), &json!({ "error": err.message() })),
+        };
+    }
+    if path == "/api/fiat-checkout/quote" {
+        let form = parse_form_or_json(body);
+        let Some(token) = form_str(&form, "orderToken") else {
+            return json_error("400 Bad Request", "orderToken is required.");
+        };
+        let (st, order) = guest_order_status(cache, token, false);
+        if st != 200 {
+            return json_status(st, &order);
+        }
+        return match mgr.preview_quote(&order, form_str(&form, "currency")) {
+            Ok(quote) => json_ok(&serde_json::to_value(&quote).unwrap_or_else(|_| json!({}))),
+            Err(err) => json_status(err.http_status(), &json!({ "error": err.message() })),
+        };
+    }
+    if path == "/api/fiat-checkout/session" {
+        let form = parse_form_or_json(body);
+        let Some(token) = form_str(&form, "orderToken") else {
+            return json_error("400 Bad Request", "orderToken is required.");
+        };
+        let (st, order) = guest_order_status(cache, token, false);
+        if st != 200 {
+            return json_status(st, &order);
+        }
+        return match mgr.create_session(&order, origin, client_ip, form_str(&form, "currency")) {
+            Ok(session) => {
+                if wants_json(body, accept) {
+                    json_ok(&session.to_public_json())
+                } else {
+                    redirect(&session.hosted_url)
+                }
+            }
+            Err(err) => json_status(err.http_status(), &json!({ "error": err.message() })),
+        };
+    }
+    if let Some(rest) = path.strip_prefix("/api/fiat-checkout/session/") {
+        if let Some(sid) = rest.strip_suffix("/refund") {
+            let form = parse_form_or_json(body);
+            let reason = form_str(&form, "reason").unwrap_or("Order refund");
+            return match mgr.request_refund(sid, reason) {
+                Ok(session) => {
+                    if wants_json(body, accept) {
+                        json_ok(&session.to_public_json())
+                    } else {
+                        redirect(&session.return_url)
+                    }
+                }
+                Err(err) => json_status(err.http_status(), &json!({ "error": err.message() })),
+            };
+        }
+    }
+    if let Some(sid) = path.strip_prefix("/fiat-checkout/mock/") {
+        let form = parse_form_or_json(body);
+        let action = form_str(&form, "action").unwrap_or("");
+        return match mgr.execute_mock_action(sid, action) {
+            Ok(session) => {
+                if wants_json(body, accept) {
+                    json_ok(&session.to_public_json())
+                } else if action == "cancel" {
+                    redirect(&session.cancel_url)
+                } else {
+                    redirect(&session.return_url)
+                }
+            }
+            Err(err) => json_status(err.http_status(), &json!({ "error": err.message() })),
+        };
+    }
+    json_error("404 Not Found", "Unknown fiat checkout endpoint.")
 }
 
 fn route_post(path: &str, body: &[u8], cache: &CatalogCache, origin: &str, client_ip: &str) -> Vec<u8> {
@@ -542,7 +737,9 @@ fn json_ok(value: &Value) -> Vec<u8> {
 fn json_status(status: u16, value: &Value) -> Vec<u8> {
     let line = match status {
         200 => "200 OK",
+        401 => "401 Unauthorized",
         404 => "404 Not Found",
+        410 => "410 Gone",
         429 => "429 Too Many Requests",
         503 => "503 Service Unavailable",
         _ if (400..500).contains(&status) => "400 Bad Request",
@@ -597,6 +794,7 @@ mod tests {
             listen: "127.0.0.1:0".into(),
             network: "mainnet".into(),
             media_dir: None,
+            fiat_checkout: crate::fiat_checkout::FiatCheckoutConfig::default(),
         });
         cache.replace(stores);
         cache
@@ -877,5 +1075,106 @@ mod tests {
             crate::checkout::fill_missing_fiat_quote(&cache, &mut existing);
             assert_eq!(existing["quote"], json!({"currency":"GBP","total":99}));
         }
+    }
+
+    #[test]
+    fn fiat_checkout_disabled_by_default_returns_404_and_config_false() {
+        let cache = CatalogCache::new(GatewayConfig::default());
+        let cfg = String::from_utf8(route("GET", "/api/fiat-checkout/config", "", b"", &cache, "127.0.0.1")).unwrap();
+        assert!(cfg.starts_with("HTTP/1.1 200 OK"));
+        let cfg_json: Value = serde_json::from_str(cfg.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(cfg_json["enabled"], json!(false));
+
+        let quote = String::from_utf8(route("POST", "/api/fiat-checkout/quote", "", b"{}", &cache, "127.0.0.1")).unwrap();
+        assert!(quote.starts_with("HTTP/1.1 404 Not Found"));
+
+        let webhook = String::from_utf8(route("POST", "/api/fiat-checkout/webhook", "", b"{}", &cache, "127.0.0.1")).unwrap();
+        assert!(webhook.starts_with("HTTP/1.1 404 Not Found"));
+
+        let mock_page = String::from_utf8(route("GET", "/fiat-checkout/mock/msess_123", "", b"", &cache, "127.0.0.1")).unwrap();
+        assert!(mock_page.contains("Not found"));
+    }
+
+    #[test]
+    fn fiat_checkout_mock_webhook_rejects_forged_and_accepts_signed() {
+        let mut config = GatewayConfig {
+            public_origin: "http://127.0.0.1:8080".into(),
+            ..GatewayConfig::default()
+        };
+        config.fiat_checkout = crate::fiat_checkout::FiatCheckoutConfig::mock_for_tests("whsec_srv_test");
+        let cache = CatalogCache::new(config);
+
+        let cfg = String::from_utf8(route("GET", "/api/fiat-checkout/config", "", b"", &cache, "127.0.0.1")).unwrap();
+        let cfg_json: Value = serde_json::from_str(cfg.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(cfg_json["enabled"], json!(true));
+        assert_eq!(cfg_json["isMock"], json!(true));
+
+        let order = json!({
+            "token": "tok_srv_1",
+            "orderId": "ord_srv_1",
+            "title": "Test Sneaker",
+            "storeName": "Drop Shop",
+            "rail": "btc",
+            "address": "tb1qexample00000000000000000000000000000000",
+            "paymentTarget": "tb1qexample00000000000000000000000000000000",
+            "amountSats": 50_000,
+            "status": "Awaiting payment",
+            "quote": { "currency": "USD", "total": 5000, "rate": 100_000.0 }
+        });
+        let session = cache
+            .fiat_checkout()
+            .create_session(&order, "http://127.0.0.1:8080", "127.0.0.1", None)
+            .unwrap();
+
+        let mock_html = String::from_utf8(route(
+            "GET",
+            &format!("/fiat-checkout/mock/{}", session.session_id),
+            "",
+            b"",
+            &cache,
+            "127.0.0.1",
+        ))
+        .unwrap();
+        assert!(mock_html.starts_with("HTTP/1.1 200 OK"));
+        assert!(mock_html.contains("Mock Card / Apple Pay Checkout — Test Mode"));
+        assert!(mock_html.contains("50000 sats"));
+
+        let body = serde_json::to_vec(&json!({
+            "eventId": "evt_srv_1",
+            "sessionId": session.session_id,
+            "kind": "paid",
+            "receivedSats": 50_000,
+            "txid": "tx_srv_paid"
+        }))
+        .unwrap();
+
+        let forged = String::from_utf8(route_with_headers(
+            "POST",
+            "/api/fiat-checkout/webhook",
+            "",
+            &body,
+            &cache,
+            "127.0.0.1",
+            Some("sha256=deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"),
+            "application/json",
+        ))
+        .unwrap();
+        assert!(forged.starts_with("HTTP/1.1 401 Unauthorized"));
+
+        let sig = crate::fiat_checkout::sign_webhook_body("whsec_srv_test", &body);
+        let ok = String::from_utf8(route_with_headers(
+            "POST",
+            "/api/fiat-checkout/webhook",
+            "",
+            &body,
+            &cache,
+            "127.0.0.1",
+            Some(&sig),
+            "application/json",
+        ))
+        .unwrap();
+        assert!(ok.starts_with("HTTP/1.1 200 OK"));
+        let ok_json: Value = serde_json::from_str(ok.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(ok_json["session"]["state"], json!("paid"));
     }
 }
