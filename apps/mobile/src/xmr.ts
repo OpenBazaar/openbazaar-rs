@@ -218,14 +218,27 @@ export function parseXmrRate(value: unknown): XmrRate | null {
   return { satsPerXmr: count(r.satsPerXmr), currencies }
 }
 
-/** The rail a package is sent with. Monero only for direct pay to a store that accepts it. */
+/** Whether /catalog reports Monero moderated escrow enabled (stagenet/testnet4 only). */
+export function xmrCatalogEscrow(raw: unknown): boolean {
+  return !!raw && typeof raw === 'object' && (raw as Record<string, unknown>).escrow === true
+}
+
+/** Disclosure shown whenever a buyer selects Monero moderated escrow. */
+export function xmrEscrowNote(network?: XmrNetwork | null): string {
+  const net = network === 'mainnet' ? 'mainnet' : 'stagenet'
+  return "2-of-3 FROSTLASS Monero escrow on " + net + ". No automatic timeout refund: if both the seller and the moderator disappear permanently, funds remain locked until 2 of 3 return."
+}
+
+/** The rail a package is sent with. Monero escrow requires explicit stagenet/testnet4 enablement. */
 export function railFor(
   settlement: 'direct' | 'escrow',
   wanted: Rail,
-  acceptsXmr: boolean
+  acceptsXmr: boolean,
+  xmrEscrowAllowed = false
 ): Rail {
   if (wanted === 'btc') return 'btc'
-  if (settlement === 'escrow') throw new Error('Escrow is Bitcoin-only. Pay in Monero with direct pay.')
+  if (settlement === 'escrow' && !xmrEscrowAllowed)
+    throw new Error('Escrow is Bitcoin-only. Pay in Monero with direct pay.')
   if (!acceptsXmr) throw new Error('This store does not accept Monero.')
   return 'xmr'
 }

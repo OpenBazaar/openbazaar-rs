@@ -80,6 +80,9 @@ export type Dispute = {
   tracking: DisputeTracking | null;
   /** `null` for an escrow from before filing fees. */
   fee: CaseFee | null;
+  rail?: "btc" | "xmr";
+  fundingXmr?: string;
+  winner?: Party | null;
 };
 
 /** What the operator can still do with `dispute`, given every letter on the desk. */
@@ -128,20 +131,32 @@ export function parseDisputes(value: unknown): Dispute[] {
   if (!Array.isArray(list)) throw new Error("The node returned an unreadable list of disputes.");
   return list.map(item => {
     const r = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
-    if (typeof r.id !== "string" || !r.id || (r.favors !== "buyer" && r.favors !== "vendor")) {
+    const rail = r.rail === "xmr" ? "xmr" : "btc";
+    const favors: Party | null =
+      r.favors === "buyer" || r.favors === "vendor"
+        ? r.favors
+        : r.filedBy === "buyer" || r.filedBy === "vendor"
+          ? r.filedBy
+          : rail === "xmr"
+            ? "buyer"
+            : null;
+    if (typeof r.id !== "string" || !r.id || !favors) {
       throw new Error("The node returned an unreadable dispute.");
     }
     return {
       id: r.id,
-      favors: r.favors,
-      memo: typeof r.memo === "string" ? r.memo : "",
-      outpoint: typeof r.outpoint === "string" ? r.outpoint : "",
+      favors,
+      memo: typeof r.memo === "string" && r.memo ? r.memo : (typeof r.reason === "string" ? r.reason : ""),
+      outpoint: typeof r.outpoint === "string" ? r.outpoint : (typeof r.fundingTxid === "string" ? r.fundingTxid : ""),
       receivedHeight: typeof r.receivedHeight === "number" ? r.receivedHeight : 0,
-      ruled: r.ruled === true,
+      ruled: r.ruled === true || r.winner === "buyer" || r.winner === "vendor",
       denied: r.denied === true,
       builtIn: r.builtIn === true,
       tracking: parseDisputeTracking(r.tracking),
       fee: parseCaseFee(r.fee),
+      ...(r.rail === "xmr" ? { rail: "xmr" as const } : {}),
+      ...(typeof r.fundingXmr === "string" ? { fundingXmr: r.fundingXmr } : {}),
+      ...(r.winner === "buyer" || r.winner === "vendor" ? { winner: r.winner } : {}),
     };
   });
 }

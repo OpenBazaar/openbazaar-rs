@@ -8,7 +8,7 @@ import {
 } from 'react'
 import QRCode from 'qrcode'
 import {
-  fetchOrder,
+  fetchOrder, releaseOrder,
   fetchOrders,
   type BuyerOrder,
   type CurrencyCode,
@@ -460,8 +460,11 @@ export function OrderPayment({
   const monero = moneroDue(order.payment)
   const zcash = zcashDue(order.payment)
   const escrow = kind === 'escrow'
+  const xmrEscrow = escrow && (order.escrow?.rail === 'xmr' || !!monero)
   const payAddress = escrow ? order.escrow?.address : order.payment?.address
-  const offerBitcoinPay = canOfferBitcoinPay(order, kind, due)
+  const offerBitcoinPay = xmrEscrow ? false : canOfferBitcoinPay(order, kind, due)
+  const [releasing, setReleasing] = useState(false)
+  const [releaseError, setReleaseError] = useState('')
   const directWarning = directPayWarning(order, kind)
   const net = network.data?.network
   const orderNetwork = order.network ?? order.payment?.network
@@ -640,6 +643,38 @@ export function OrderPayment({
               Moderator fee {order.escrow.moderatorFeeSats.toLocaleString()} sats, paid from the escrow to the moderator key in the terms.
             </p>
           ) : null}
+          {xmrEscrow && order.escrow?.warning ? (
+            <p role='note' className='ob-settings-footnote'>
+              {order.escrow.warning}
+            </p>
+          ) : null}
+          {xmrEscrow && order.status === ORDER_STATUS.funded && 'checkoutId' in order ? (
+            <div className='ob-payment-options'>
+              <button
+                type='button'
+                className='ob-primary'
+                disabled={releasing}
+                onClick={async () => {
+                  setReleasing(true)
+                  setReleaseError('')
+                  try {
+                    await releaseOrder(id)
+                    void resource.refresh()
+                  } catch (err) {
+                    setReleaseError(err instanceof Error ? err.message : 'Could not release escrow funds.')
+                  } finally {
+                    setReleasing(false)
+                  }
+                }}
+              >
+                {releasing ? 'Releasing funds…' : 'Release funds to seller'}
+              </button>
+              {releaseError && <p role='alert' className='ob-form-error'>{releaseError}</p>}
+            </div>
+          ) : null}
+          {xmrEscrow && order.escrow?.releaseTxid ? (
+            <CopyPaymentValue label='Settlement txid' value={order.escrow.releaseTxid} />
+          ) : null}
           {order.escrow && 'checkoutId' in order ? (
             <DisputePanel id={id} status={order.status} escrow={order.escrow} onChange={() => void resource.refresh()} />
           ) : null}
@@ -650,10 +685,10 @@ export function OrderPayment({
           )}
         </>
       ) : null}
-      {escrow && order.status === ORDER_STATUS.awaitingTerms ? null : kind === 'xmr' ? (
+      {escrow && order.status === ORDER_STATUS.awaitingTerms ? null : (kind === 'xmr' || xmrEscrow) ? (
         <>
           {view.progress && <p role='status'>{view.progress}</p>}
-          {monero && monero.awaiting && order.status === ORDER_STATUS.awaitingPayment && !order.payTxid ? (
+          {monero && monero.awaiting && (order.status === ORDER_STATUS.awaitingPayment || (xmrEscrow && order.status === ORDER_STATUS.awaitingFunding)) && !order.payTxid ? (
             <div className='ob-payment-options'>
               <PaymentQr value={monero.uri} label='Monero payment QR code' />
               <CopyPaymentValue label='Monero subaddress' value={monero.subaddress} />
