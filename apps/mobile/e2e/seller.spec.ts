@@ -95,6 +95,13 @@ test('the seller lists, edits, and removes goods', async ({ page }, info) => {
   await page.getByLabel('Price currency').selectOption('SAT')
   await page.getByLabel('Price (sats)').fill('25000')
   await page.getByLabel('Shipping (sats)').fill('3000')
+  const pricing = page.getByRole('group', { name: 'Price and stock', exact: true })
+  const shipsFrom = pricing.getByLabel('Ships from', { exact: true })
+  await expect(shipsFrom).toBeVisible()
+  await expect(page.getByRole('group', { name: 'Shipping', exact: true }).getByLabel('Ships from')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Save draft', exact: true }).click()
+  await expect(shipsFrom).toHaveAttribute('aria-invalid', 'true')
+  await expect(page.getByRole('navigation', { name: 'Listing sections' }).getByRole('link', { name: 'Price and stock' })).toHaveClass(/has-error/)
   await page.getByLabel('Ships from').selectOption({ label: 'United States' })
   await page.getByLabel('In stock').fill('5')
   await page.locator('input[type=file][aria-label="Add photos"]').setInputFiles(image('mug.png'))
@@ -126,6 +133,7 @@ test('the seller lists, edits, and removes goods', async ({ page }, info) => {
   }
 
   await page.getByRole('button', { name: 'Edit Ash glaze mug' }).click()
+  await expect(shipsFrom.locator('option:checked')).toHaveText('United States')
   await page.getByLabel('In stock').fill('4')
   await page.getByRole('button', { name: 'Save changes' }).click()
   await expect(row).toContainText('4 in stock')
@@ -147,6 +155,7 @@ test('the seller lists, edits, and removes goods', async ({ page }, info) => {
   // A draft of a published listing updates that listing when published, never adds a second one.
   const published = page.locator('.ob-own-listing:not(.is-draft)')
   const mugs = published.filter({ hasText: 'Ash glaze mug' })
+  await expect(mugs).toHaveCount(1)
   const listingCount = await published.count()
   await page.getByRole('button', { name: 'Edit Ash glaze mug' }).click()
   await page.getByLabel('In stock').fill('2')
@@ -163,6 +172,7 @@ test('the seller lists, edits, and removes goods', async ({ page }, info) => {
   await page.getByLabel('Title').fill('Glaze recipe card')
   await page.getByLabel('Category', { exact: true }).selectOption({ label: 'Tools and supplies' })
   await page.getByRole('radio', { name: 'Digital good', exact: true }).check()
+  await expect(page.getByLabel('Ships from')).toHaveCount(0)
   await page.getByLabel('Price currency').selectOption('SAT')
   await page.getByLabel('Price (sats)').fill('2000')
   await page.getByRole('button', { name: 'Save draft', exact: true }).click()
