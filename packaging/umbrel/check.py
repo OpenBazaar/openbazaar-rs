@@ -49,7 +49,6 @@ def check_manifest(manifest, problems):
         "repo": "https://github.com/OpenBazaar/openbazaar-rs",
         "support": "https://github.com/OpenBazaar/openbazaar-rs/issues",
         "path": "",
-        "releaseNotes": "",
         "gallery": [],
         "dependencies": [],
         "storage": {"dataRoot": "data"},
@@ -67,7 +66,7 @@ def check_manifest(manifest, problems):
         problems.append("umbrel-app.yml: omit icon; Umbrel hosts App Store icons")
     if not re.match(r"^https://github\.com/[^/]+/[^/]+/pull/\d+$", str(manifest.get("submission"))):
         problems.append("umbrel-app.yml: submission must be a pull request URL")
-    for field in ("description", "tagline", "name", "developer", "submitter"):
+    for field in ("description", "tagline", "name", "developer", "submitter", "releaseNotes"):
         if not str(manifest.get(field, "")).strip():
             problems.append(f"umbrel-app.yml: {field} is empty")
 

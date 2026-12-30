@@ -10,7 +10,7 @@ description: >-
   OpenBazaar is a peer-to-peer marketplace with no accounts and no central server. This app runs the OpenBazaar home node on your Umbrel: your store, listings, orders, and wallet stay on your Umbrel, and you manage them from the OpenBazaar app on your phone or desktop, at home or anywhere.
 
 
-  **This alpha uses real bitcoin.** The home node starts on Bitcoin mainnet. Confirm the recovery phrase backup before receiving funds. Monero, Lightning, and moderated escrow stay off until you add the matching flags. To practice with coins that have no value, start the node with `--network testnet4`.
+  **This alpha uses real bitcoin.** The home node starts on Bitcoin mainnet. Confirm the recovery phrase backup before receiving funds. This app starts the node with Tor, so Lightning, Monero, and Zcash also come up on their public mainnet rails. Turn a coin off in Settings if you do not want it. Moderated escrow stays off on mainnet. To practice with coins that have no value, start the node with `--network testnet4`.
 
 
   **Getting started**
@@ -30,7 +30,14 @@ description: >-
   - Every device has its own key and signs every request. Spending always needs the wallet passphrase, which is separate from anything Umbrel stores.
 
   - The node's vault (keys, orders, paired devices) is sealed with a passphrase that Umbrel generates for this install.
-releaseNotes: ""
+releaseNotes: >-
+  OpenBazaar 0.1.0-alpha.26 starts this home node on Bitcoin mainnet. Confirm the recovery phrase backup before receiving real bitcoin.
+
+
+  Lightning, Monero, and Zcash now start with the node over Tor, using the public mainnet rails. Turn a coin off in Settings if you do not want it. Moderated escrow stays unavailable on mainnet.
+
+
+  Data from a previous testnet4 install is kept separately. Start the node with `--network testnet4` to open it.
 developer: OpenBazaar
 website: https://openbazaar.org
 dependencies: []
