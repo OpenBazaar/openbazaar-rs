@@ -57,6 +57,7 @@ pub(crate) struct Identity {
     profile: Option<VerifiedProfile>,
     /// Every record this identity has published, oldest first.
     records: Vec<ModeratorRecord>,
+    xmr_record: Option<Vec<u8>>,
     signing_key: [u8; 33],
 }
 
@@ -94,6 +95,7 @@ impl Identity {
             fee_sats: value["feeSats"].as_u64().ok_or_else(bad)?,
             profile,
             records,
+            xmr_record: bytes_of("xmrRecord"),
             signing_key: bytes_of("signingKey").and_then(|bytes| bytes.try_into().ok()).ok_or_else(bad)?,
         }))
     }
@@ -110,6 +112,7 @@ impl Identity {
             "feeSats": self.fee_sats,
             "profile": self.profile.as_ref().map(|profile| hex(&profile.bytes)),
             "records": self.records.iter().map(|record| hex(&record.to_bytes())).collect::<Vec<_>>(),
+            "xmrRecord": self.xmr_record.as_ref().map(|bytes| hex(bytes)),
         });
         let body = serde_json::to_vec(&value).expect("identity json is finite");
         self.vault.write_sealed(&self.path, &body).map_err(|err| err.to_string())
@@ -195,6 +198,10 @@ impl Node {
     }
 
     /// Opens dispute letters sealed to this node's moderator profile.
+    pub(crate) fn own_moderator_xmr_record_bytes(&self) -> Option<Vec<u8>> {
+        self.identity().as_ref().and_then(|identity| identity.xmr_record.clone())
+    }
+
     pub(crate) fn own_moderator_mail_secret(&self) -> Option<StoreSecret> {
         let secret = self.identity().as_ref()?.mail_secret;
         StoreSecret::from_bytes(secret).ok()
@@ -248,6 +255,7 @@ impl Node {
                 fee_sats: MODERATOR_FEE_SATS,
                 profile: None,
                 records: Vec::new(),
+                    xmr_record: None,
                 signing_key: keys.signing_public(),
             },
         };
@@ -315,9 +323,11 @@ impl Node {
         let (rulings, stores) = count_rulings(&id, &self.public_rulings_value());
         let (buyer_wins, vendor_wins) = count_outcomes(&id, &self.dispute_outcomes_value());
         let cases = self.own_case_counts(&id);
+        let xmr_escrow = self.own_xmr_moderator_record().map(|rec| crate::xmr_escrow::xmr_escrow_record_value(&rec));
         let slot = self.identity();
         let identity = slot.as_ref().ok_or(StoreError::NotFound)?;
         Ok(json!({
+            "xmrEscrow": xmr_escrow,
             "id": hex(&id),
             "name": identity.name,
             "description": identity.description,
@@ -349,6 +359,7 @@ impl Node {
             "outcomes": self.dispute_outcomes_value(),
             "accepted": self.cases_accepted_value(),
             "decisions": self.dispute_decisions_value(),
+            "xmrEscrow": self.own_xmr_moderator_record().map(|rec| crate::xmr_escrow::xmr_escrow_record_value(&rec)),
         }))
     }
 }

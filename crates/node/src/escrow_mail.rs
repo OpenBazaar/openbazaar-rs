@@ -91,6 +91,20 @@ pub(crate) enum Kind {
     /// Moderator to every filer of a case: the signed recusal (`OBDD`) and,
     /// for the one that paid, the refund's txid.
     Recused = 14,
+    XmrRequest = 20,
+    XmrOffer = 21,
+    XmrOpen = 22,
+    XmrReply = 23,
+    XmrConfirm = 24,
+    XmrBuyerSpendPropose = 25,
+    XmrVendorSpendReply = 26,
+    XmrBuyerSpendShare = 27,
+    XmrDispute = 28,
+    XmrVendorDispute = 29,
+    XmrBuyerModSpend = 30,
+    XmrVendorModSpend = 31,
+    XmrRuling = 32,
+    XmrModSpendReply = 33,
 }
 
 impl Kind {
@@ -110,8 +124,26 @@ impl Kind {
             12 => Kind::FeeReceipt,
             13 => Kind::Denied,
             14 => Kind::Recused,
+            20 => Kind::XmrRequest,
+            21 => Kind::XmrOffer,
+            22 => Kind::XmrOpen,
+            23 => Kind::XmrReply,
+            24 => Kind::XmrConfirm,
+            25 => Kind::XmrBuyerSpendPropose,
+            26 => Kind::XmrVendorSpendReply,
+            27 => Kind::XmrBuyerSpendShare,
+            28 => Kind::XmrDispute,
+            29 => Kind::XmrVendorDispute,
+            30 => Kind::XmrBuyerModSpend,
+            31 => Kind::XmrVendorModSpend,
+            32 => Kind::XmrRuling,
+            33 => Kind::XmrModSpendReply,
             _ => return None,
         })
+    }
+
+    pub(crate) fn is_xmr(self) -> bool {
+        (self as u8) >= 20
     }
 }
 
@@ -265,6 +297,7 @@ pub(crate) struct Escrow {
     pub buyer: Mutex<BuyerDesk>,
     pub vendor: Mutex<VendorDesk>,
     pub moderator: Mutex<ModeratorDesk>,
+    pub xmr: Mutex<crate::xmr_escrow::XmrEscrowDesk>,
     pub filer_tick: Mutex<crate::escrow_dispute_fee::watch::FilerTick>,
     /// The moderator profiles this node knows and the ones its stores accept.
     pub book: Mutex<crate::moderators::Book>,
@@ -300,6 +333,7 @@ impl Escrow {
             buyer: Mutex::new(BuyerDesk::default()),
             vendor: Mutex::new(vendor),
             moderator: Mutex::new(moderator),
+            xmr: Mutex::new(crate::xmr_escrow::XmrEscrowDesk::default()),
             filer_tick: Mutex::default(),
             book: Mutex::new(crate::moderators::Book::open(dir)?),
             identity: Mutex::new(crate::moderator_identity::Identity::open(dir, vault)?),
@@ -439,7 +473,7 @@ impl Node {
             Desk::Buyer => buyer_step_signs(mail.kind),
             // Every vendor round uses the sale's per-order key; filing-fee
             // mail from the moderator signs nothing.
-            Desk::Vendor(_) => !filing_fee_mail(mail.kind),
+            Desk::Vendor(_) => !filing_fee_mail(mail.kind) && !mail.kind.is_xmr(),
             Desk::Moderator => false,
         };
         if signs && !unlocked {
@@ -450,8 +484,11 @@ impl Node {
         let _held = lock.lock().unwrap_or_else(|err| err.into_inner());
         self.letter_guard.check(&opened, &escrow, kind)?;
         let done = handled(match desk {
+            Desk::Buyer if mail.kind.is_xmr() => self.xmr_buyer_mail(mail),
             Desk::Buyer => self.buyer_mail(mail),
+            Desk::Vendor(seller) if mail.kind.is_xmr() => self.xmr_vendor_mail(&seller, mail),
             Desk::Vendor(seller) => self.vendor_mail(&seller, mail),
+            Desk::Moderator if mail.kind.is_xmr() => self.xmr_moderator_mail(mail),
             Desk::Moderator => self.moderator_mail(mail),
         })?;
         if done == Handled::Done {

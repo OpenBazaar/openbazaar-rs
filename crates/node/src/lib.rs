@@ -138,6 +138,7 @@ mod wallet_send;
 mod wallet_session;
 mod watch;
 mod xmr;
+mod xmr_escrow;
 mod zec;
 
 #[cfg(test)]

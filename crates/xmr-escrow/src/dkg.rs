@@ -80,6 +80,19 @@ impl PartySecret {
         &self.view_half
     }
 
+    pub(crate) fn write(&self, w: &mut Writer) {
+        w.bytes(&self.spend_const.to_bytes());
+        w.bytes(&self.spend_coeff.to_bytes());
+        w.bytes(&self.view_half.to_bytes());
+    }
+
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, Error> {
+        let spend_const = *crate::crypto::nonzero_scalar_from_bytes(&r.array()?)?;
+        let spend_coeff = *crate::crypto::nonzero_scalar_from_bytes(&r.array()?)?;
+        let view_half = *crate::crypto::nonzero_scalar_from_bytes(&r.array()?)?;
+        Self::from_scalars(spend_const, spend_coeff, view_half)
+    }
+
     pub fn commitment(&self) -> PartyCommitment {
         PartyCommitment {
             spend_const: point_to_bytes(&basepoint_mul(&self.spend_const)),

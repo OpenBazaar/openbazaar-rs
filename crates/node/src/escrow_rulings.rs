@@ -25,6 +25,7 @@ use crate::vault_key::{encode_hex, random_bytes};
 use crate::Error;
 
 const NAME_TAG: &[u8] = b"ob-node/ruling-name/v1";
+const XMR_NAME_TAG: &[u8] = b"ob-node/xmr-ruling-name/v1";
 
 pub(crate) struct FileRulingStore {
     dir: PathBuf,
@@ -99,6 +100,72 @@ impl RulingStore for &FileRulingStore {
         self.record(&key, favored).map_err(|err| {
             eprintln!("ob-node: ruling store: {err}");
             EscrowError::RulingStore("the ruling could not be recorded")
+        })
+    }
+}
+
+impl FileRulingStore {
+    fn xmr_path(&self, key: &openbazaar_xmr_escrow::RulingKey) -> PathBuf {
+        let mut engine = sha256::Hash::engine();
+        engine.input(XMR_NAME_TAG);
+        engine.input(&key.terms_digest);
+        self.dir.join(format!("{}.xmr-ruling", sha256::Hash::from_engine(engine)))
+    }
+
+    fn xmr_get(&self, key: &openbazaar_xmr_escrow::RulingKey) -> Result<Option<openbazaar_xmr_escrow::Party>, String> {
+        let bytes = match fs::read(self.xmr_path(key)) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err.to_string()),
+        };
+        let value: Value = serde_json::from_slice(&self.vault.open_bytes(&bytes).map_err(|err| err.to_string())?)
+            .map_err(|err| err.to_string())?;
+        match value.get("favored").and_then(Value::as_str) {
+            Some("buyer") => Ok(Some(openbazaar_xmr_escrow::Party::Buyer)),
+            Some("vendor") => Ok(Some(openbazaar_xmr_escrow::Party::Vendor)),
+            _ => Err("an XMR ruling record names no branch".into()),
+        }
+    }
+
+    fn xmr_record(&self, key: &openbazaar_xmr_escrow::RulingKey, favored: openbazaar_xmr_escrow::Party) -> Result<openbazaar_xmr_escrow::Party, String> {
+        if let Some(recorded) = self.xmr_get(key)? {
+            return Ok(recorded);
+        }
+        let final_path = self.xmr_path(key);
+        let tmp = self.dir.join(format!("{}.tmp", encode_hex(&random_bytes::<16>())));
+        let body = json!({
+            "favored": match favored { openbazaar_xmr_escrow::Party::Buyer => "buyer", openbazaar_xmr_escrow::Party::Vendor => "vendor" },
+            "termsDigest": encode_hex(&key.terms_digest),
+        });
+        let sealed = self.vault.seal(&serde_json::to_vec(&body).map_err(|err| err.to_string())?).map_err(|err| err.to_string())?;
+        crate::vault::write_secret(&tmp, &sealed).map_err(|err| err.to_string())?;
+        let linked = fs::hard_link(&tmp, &final_path);
+        let _ = fs::remove_file(&tmp);
+        match linked {
+            Ok(()) => {
+                sync_dir(&final_path)?;
+                Ok(favored)
+            }
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                self.xmr_get(key)?.ok_or_else(|| "an XMR ruling record vanished".to_string())
+            }
+            Err(err) => Err(err.to_string()),
+        }
+    }
+}
+
+impl openbazaar_xmr_escrow::RulingStore for FileRulingStore {
+    fn record(&self, key: openbazaar_xmr_escrow::RulingKey, winner: openbazaar_xmr_escrow::Party) -> Result<(), openbazaar_xmr_escrow::Error> {
+        let recorded = self.xmr_record(&key, winner).map_err(|err| {
+            eprintln!("ob-node: xmr ruling store: {err}");
+            openbazaar_xmr_escrow::Error::RulingStore("the XMR ruling could not be recorded")
+        })?;
+        if recorded == winner { Ok(()) } else { Err(openbazaar_xmr_escrow::Error::AlreadyRuled) }
+    }
+    fn get(&self, key: openbazaar_xmr_escrow::RulingKey) -> Result<Option<openbazaar_xmr_escrow::Party>, openbazaar_xmr_escrow::Error> {
+        self.xmr_get(&key).map_err(|err| {
+            eprintln!("ob-node: xmr ruling store: {err}");
+            openbazaar_xmr_escrow::Error::RulingStore("the XMR ruling could not be read")
         })
     }
 }

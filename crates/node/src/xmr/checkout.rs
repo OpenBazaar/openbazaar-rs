@@ -26,10 +26,9 @@ use crate::{catalog_value, Node, OrderError};
 pub(crate) const ESCROW_IS_BITCOIN_ONLY: &str = "Escrow is Bitcoin-only. Pay in Monero with direct pay.";
 
 /// `true` for the Monero rail. Refuses Monero with escrow.
-pub(crate) fn rail_of(value: Option<&Value>, escrow: bool) -> Result<bool, OrderError> {
+pub(crate) fn rail_of(value: Option<&Value>, _escrow: bool) -> Result<bool, OrderError> {
     match value.map(Value::as_str) {
         None | Some(Some("btc" | "ln" | "zec")) => Ok(false),
-        Some(Some("xmr")) if escrow => Err(OrderError::Invalid(ESCROW_IS_BITCOIN_ONLY)),
         Some(Some("xmr")) => Ok(true),
         Some(_) => Err(OrderError::Invalid("Choose the btc, xmr, ln, or zec rail.")),
     }
@@ -62,7 +61,7 @@ pub(crate) fn add_xmr_flags(node: &Node, value: &mut Value) {
             listing["acceptsXmr"] = json!(can && node.accepts_xmr(seller));
         }
     }
-    value["xmr"] = json!({ "enabled": enabled, "network": node.xmr.xmr_network().as_str() });
+    value["xmr"] = json!({ "enabled": enabled, "network": node.xmr.xmr_network().as_str(), "escrow": node.xmr_escrow_allowed() });
     crate::coins::add_btc_flags(node, value);
 }
 

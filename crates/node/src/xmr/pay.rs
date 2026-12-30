@@ -86,14 +86,18 @@ pub(super) fn send_error(err: openbazaar_xmr::SendError) -> PayError {
 }
 
 impl Node {
-    pub(super) fn xmr_chain_or_refuse(&self) -> Result<std::sync::Arc<dyn openbazaar_xmr::XmrChain>, PayError> {
+    pub(crate) fn xmr_chain_or_refuse(&self) -> Result<std::sync::Arc<dyn openbazaar_xmr::XmrChain>, PayError> {
         self.xmr.chain().cloned().ok_or_else(|| PayError::Invalid("Monero is off on this node.".into()))
     }
 
     /// Where a Monero order's payment goes and how much is still due.
     fn xmr_target(&self, order: &BuyerOrder) -> Result<(MoneroAddress, u64), PayError> {
-        if order.settlement != "direct" {
+        let is_escrow = order.settlement == "escrow";
+        if order.settlement != "direct" && !is_escrow {
             return Err(PayError::Invalid(super::checkout::ESCROW_IS_BITCOIN_ONLY.into()));
+        }
+        if is_escrow && !self.xmr_escrow_allowed() {
+            return Err(PayError::Invalid(crate::instructions::ESCROW_MAINNET_REFUSAL.into()));
         }
         let payment = order.payment.as_ref().filter(|payment| payment["rail"] == "xmr");
         let payment = payment.ok_or_else(|| PayError::Invalid("This order is not paid in Monero.".into()))?;
@@ -103,7 +107,8 @@ impl Node {
         if order.paying {
             return Err(PayError::Conflict("A payment for this order is already being sent.".into()));
         }
-        if order.status != AWAITING_PAYMENT {
+        let expected_status = if is_escrow { crate::watch::AWAITING_FUNDING } else { AWAITING_PAYMENT };
+        if order.status != expected_status {
             return Err(PayError::Conflict(format!("This order is {}.", order.status)));
         }
         let amount = |key: &str| payment[key].as_str().and_then(|text| text.parse::<u64>().ok()).unwrap_or(0);

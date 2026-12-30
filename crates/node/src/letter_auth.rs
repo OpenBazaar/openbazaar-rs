@@ -32,9 +32,34 @@ use crate::{Error, Node};
 /// Who wrote an escrow letter, by its kind.
 pub(crate) fn sender_role(kind: Kind) -> u8 {
     match kind {
-        Kind::Request | Kind::Open | Kind::Signatures | Kind::Release | Kind::Dispute => 1,
-        Kind::Offer | Kind::Reply | Kind::ReleaseNonce | Kind::VendorDispute => 2,
-        Kind::Ruling | Kind::FeeRequest | Kind::FeeReceipt | Kind::Denied | Kind::Recused => 3,
+        Kind::Request
+        | Kind::Open
+        | Kind::Signatures
+        | Kind::Release
+        | Kind::Dispute
+        | Kind::XmrRequest
+        | Kind::XmrOpen
+        | Kind::XmrConfirm
+        | Kind::XmrBuyerSpendPropose
+        | Kind::XmrBuyerSpendShare
+        | Kind::XmrDispute
+        | Kind::XmrBuyerModSpend => 1,
+        Kind::Offer
+        | Kind::Reply
+        | Kind::ReleaseNonce
+        | Kind::VendorDispute
+        | Kind::XmrOffer
+        | Kind::XmrReply
+        | Kind::XmrVendorSpendReply
+        | Kind::XmrVendorDispute
+        | Kind::XmrVendorModSpend => 2,
+        Kind::Ruling
+        | Kind::FeeRequest
+        | Kind::FeeReceipt
+        | Kind::Denied
+        | Kind::Recused
+        | Kind::XmrRuling
+        | Kind::XmrModSpendReply => 3,
     }
 }
 

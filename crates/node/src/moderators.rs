@@ -59,6 +59,7 @@ pub(crate) struct Known {
     pub cases: CaseCounts,
     /// Unix seconds of the last count from the moderator's address. 0: never.
     pub checked: u64,
+    pub xmr_record: Option<Vec<u8>>,
 }
 
 pub(crate) struct Book {
@@ -95,6 +96,7 @@ impl Book {
                     stores: count("stores"),
                     cases: CaseCounts::from_value(&entry["cases"]),
                     checked: entry["checked"].as_u64().unwrap_or(0),
+                    xmr_record: entry["xmrRecord"].as_str().and_then(|t| unhex(t).ok()),
                 },
             );
         }
@@ -112,6 +114,7 @@ impl Book {
                     "stores": known.stores,
                     "cases": known.cases.to_value(),
                     "checked": known.checked,
+                    "xmrRecord": known.xmr_record.as_ref().map(|b| hex(b)),
                 })
             })
             .collect();
@@ -275,12 +278,12 @@ impl Node {
     /// node's own identity, or a profile in the book.
     pub(crate) fn known_moderator(&self, id: &[u8; 32]) -> Option<Known> {
         if self.builtin_moderator() == Some(*id) {
-            return self.builtin_profile().map(|profile| Known { profile, rulings: 0, stores: 0, cases: CaseCounts::default(), checked: 0 });
+            return self.builtin_profile().map(|profile| Known { profile, rulings: 0, stores: 0, cases: CaseCounts::default(), checked: 0, xmr_record: None });
         }
         if let Some(profile) = self.own_moderator_profile().filter(|profile| profile.id() == *id) {
             let (rulings, stores) = count_rulings(id, &self.public_rulings_value());
             let cases = self.own_case_counts(id);
-            return Some(Known { profile, rulings, stores, cases, checked: now_secs() });
+            return Some(Known { profile, rulings, stores, cases, checked: now_secs(), xmr_record: self.own_moderator_xmr_record_bytes() });
         }
         self.book().known.get(id).cloned()
     }
@@ -323,7 +326,8 @@ impl Node {
         let (rulings, stores) = count_rulings(&profile.id(), list("rulings"));
         let tip = self.chain.tip_height().unwrap_or(0);
         let cases = count_cases(&profile.id(), list("accepted"), list("decisions"), tip);
-        Ok(Known { profile, rulings, stores, cases, checked: now_secs() })
+        let xmr_record = value["xmrEscrow"]["record"].as_str().and_then(|t| unhex(t).ok()).filter(|b| openbazaar_xmr_escrow::ModeratorRecord::decode(b).is_ok());
+        Ok(Known { profile, rulings, stores, cases, checked: now_secs(), xmr_record })
     }
 
     /// The filing-fee cases this node's own identity `id` signed records for.
@@ -345,7 +349,7 @@ impl Node {
             if Some(profile.id()) == own || Some(profile.id()) == self.builtin_moderator() {
                 continue;
             }
-            if book.learn(Known { profile, rulings: 0, stores: 0, cases: CaseCounts::default(), checked: 0 }) {
+            if book.learn(Known { profile, rulings: 0, stores: 0, cases: CaseCounts::default(), checked: 0, xmr_record: None }) {
                 learned += 1;
             }
         }
@@ -442,6 +446,7 @@ impl Node {
             "address": profile.address,
             "builtIn": builtin,
             "accepted": accepted,
+            "xmrEscrow": known.xmr_record.is_some(),
             // Counted from records the moderator's key signed. The built-in key is public, so nothing is counted for it.
             "trackRecord": (!builtin && known.checked > 0).then(|| {
                 json!({ "rulings": known.rulings, "stores": known.stores, "cases": known.cases.to_value(), "checkedAt": known.checked })
@@ -468,6 +473,7 @@ impl Node {
             "address": null,
             "builtIn": true,
             "accepted": accepted,
+            "xmrEscrow": self.xmr_escrow_allowed(),
             "trackRecord": null,
         }))
     }
