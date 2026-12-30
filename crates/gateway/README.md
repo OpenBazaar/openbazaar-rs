@@ -20,6 +20,9 @@ It pulls signed catalog records from a configured `ob-node` (`GET /public/catalo
 | `/media/<sha256>` | Proxied, hash-checked listing/store images |
 | `/assets/checkout.js` | Checkout UI helpers (totals, copy, status poll) |
 | `/api/stores` | JSON list of stores |
+| `/robots.txt` | Crawler rules and sitemap location |
+| `/sitemap.xml` | XML sitemap of public stores and listings |
+| `/assets/fonts/…` | Self-hosted Instrument Sans fonts |
 | `/api/store/<store-id>` | JSON store + listings |
 | `/api/store/<store-id>/listing/<id-or-slug>` | JSON listing (+ `commerce` variants/shipping) |
 | `/health` | Liveness |

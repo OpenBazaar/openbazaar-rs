@@ -95,17 +95,26 @@ fn provider_link(label: &str, href: &str, primary: bool) -> String {
     )
 }
 
-fn moonpay_url(currency: &str, address: &str, fiat_usd: Option<f64>) -> String {
+#[derive(Clone, Debug, PartialEq)]
+enum MoonPayAmount {
+    Fiat { currency: String, amount: String },
+    Crypto(String),
+}
+
+fn moonpay_url(currency: &str, address: &str, amount: Option<&MoonPayAmount>) -> String {
     let mut url = format!(
         "https://buy.moonpay.com/?currencyCode={}&walletAddress={}",
         currency,
         urlencoding_lite(address)
     );
-    if let Some(amount) = fiat_usd.filter(|a| *a > 0.0) {
-        url.push_str(&format!(
-            "&baseCurrencyCode=usd&baseCurrencyAmount={:.2}",
-            (amount * 100.0).ceil() / 100.0
-        ));
+    match amount {
+        Some(MoonPayAmount::Fiat { currency, amount }) => {
+            url.push_str(&format!("&baseCurrencyCode={}&baseCurrencyAmount={amount}", currency));
+        }
+        Some(MoonPayAmount::Crypto(amount)) => {
+            url.push_str(&format!("&quoteCurrencyAmount={amount}"));
+        }
+        None => {}
     }
     url
 }
@@ -121,18 +130,43 @@ fn urlencoding_lite(value: &str) -> String {
     out
 }
 
-fn quote_fiat_usd(status: &serde_json::Value) -> Option<f64> {
-    let q = status.get("quote")?.as_object()?;
-    let currency = q.get("currency")?.as_str()?;
-    let total = q.get("total")?.as_u64()?;
-    let scale = openbazaar_protocol::FiatPrice::scale(currency).max(1);
-    let major = total as f64 / scale as f64;
-    if currency.eq_ignore_ascii_case("USD") {
-        Some(major)
-    } else {
-        // Still useful as a rough amount for providers that accept a fiat prefill.
-        Some(major)
+/// The order total in the currency the buyer agreed to, as exact major units.
+fn moonpay_amount(status: &serde_json::Value, rail: &str) -> Option<MoonPayAmount> {
+    let quote = &status["quote"];
+    if !quote.is_null() {
+        let currency = quote.get("currency")?.as_str()?.to_ascii_uppercase();
+        let total = quote.get("total")?.as_u64()?;
+        if total == 0
+            || currency.len() != 3
+            || !currency.bytes().all(|b| b.is_ascii_uppercase())
+            || matches!(currency.as_str(), "BTC" | "SAT" | "XMR" | "ZEC")
+        {
+            return None;
+        }
+        let scale = openbazaar_protocol::FiatPrice::scale(&currency);
+        let amount = if scale == 1 {
+            total.to_string()
+        } else {
+            format!("{}.{:02}", total / scale, total % scale)
+        };
+        return Some(MoonPayAmount::Fiat {
+            currency: currency.to_ascii_lowercase(),
+            amount,
+        });
     }
+    // Orders priced only in crypto: buy the exact amount of that cryptocurrency.
+    if rail == "zec" {
+        let amount = status["payment"]["amountZec"].as_str()?.trim();
+        let valid = !amount.is_empty()
+            && amount.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+            && amount.parse::<f64>().is_ok_and(|n| n.is_finite() && n > 0.0);
+        return valid.then(|| MoonPayAmount::Crypto(amount.to_string()));
+    }
+    if matches!(rail, "btc" | "bitcoin" | "onchain" | "fiat" | "card") {
+        let sats = status["amountSats"].as_u64().filter(|n| *n > 0)?;
+        return Some(MoonPayAmount::Crypto(format_btc_amount_html(sats)));
+    }
+    None
 }
 
 /// Non-custodial card / Apple Pay / bank on-ramp buttons for the payment page.
@@ -140,7 +174,7 @@ fn fiat_onramp_html(
     rail: &str,
     address: &str,
     invoice: &str,
-    fiat_usd: Option<f64>,
+    fiat: Option<&MoonPayAmount>,
     prefer_fiat: bool,
 ) -> String {
     let mut links = String::new();
@@ -186,7 +220,7 @@ fn fiat_onramp_html(
             let moon = if address.is_empty() {
                 "https://buy.moonpay.com/?currencyCode=zec".to_string()
             } else {
-                moonpay_url("zec", address, fiat_usd)
+                moonpay_url("zec", address, fiat)
             };
             links.push_str(&provider_link("MoonPay", &moon, prefer_fiat));
             links.push_str(&provider_link(
@@ -200,7 +234,7 @@ fn fiat_onramp_html(
             let moon = if address.is_empty() {
                 "https://buy.moonpay.com/?currencyCode=btc".to_string()
             } else {
-                moonpay_url("btc", address, fiat_usd)
+                moonpay_url("btc", address, fiat)
             };
             links.push_str(&provider_link("MoonPay", &moon, prefer_fiat));
             links.push_str(&provider_link(
@@ -259,6 +293,16 @@ fn site_css() -> &'static str {
     // Tokens mirror apps/mobile/public/marketplace.css (product theme).
     // Dark-first defaults; OS light via prefers-color-scheme.
     r#"
+@font-face {
+  font-family: "Instrument Sans"; font-style: normal; font-weight: 400 600; font-display: swap;
+  src: url("/assets/fonts/instrument-sans-latin-ext-v4.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "Instrument Sans"; font-style: normal; font-weight: 400 600; font-display: swap;
+  src: url("/assets/fonts/instrument-sans-latin-v4.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
 :root {
   color-scheme: dark;
   --ob-ink: #F9FAFB;
@@ -753,6 +797,8 @@ footer.site-foot {
 "#
 }
 
+const NOINDEX: &str = r#"<meta name="robots" content="noindex, nofollow"/>"#;
+
 fn layout(
     title: &str,
     description: &str,
@@ -775,11 +821,23 @@ fn layout_with_scripts(
     extra_meta: &str,
     scripts: &str,
 ) -> String {
+    let product_tag = r#"<meta property="og:type" content="product"/>"#;
+    let og_type = if extra_meta.contains(product_tag) { "product" } else { "website" };
+    let extra_clean = extra_meta.replace(product_tag, "");
+    let private = extra_meta.contains(NOINDEX);
+    let indexing = if private {
+        String::new()
+    } else {
+        format!(r#"<link rel="canonical" href="{}"/>"#, esc(url))
+    };
     let image_tags = match image {
         Some(src) => format!(
-            r#"<meta property="og:image" content="{src}"/>
-<meta name="twitter:image" content="{src}"/>
-<meta property="og:image:alt" content="{title}"/>"#
+            r#"<meta property="og:image" content="{}"/>
+<meta name="twitter:image" content="{}"/>
+<meta property="og:image:alt" content="{}"/>"#,
+            esc(src),
+            esc(src),
+            esc(title)
         ),
         None => String::new(),
     };
@@ -791,7 +849,8 @@ fn layout_with_scripts(
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>{title}</title>
 <meta name="description" content="{description}"/>
-<meta property="og:type" content="website"/>
+{indexing}
+<meta property="og:type" content="{og_type}"/>
 <meta property="og:site_name" content="OpenBazaar"/>
 <meta property="og:title" content="{title}"/>
 <meta property="og:description" content="{description}"/>
@@ -801,9 +860,7 @@ fn layout_with_scripts(
 <meta name="twitter:description" content="{description}"/>
 {image_tags}
 {extra_meta}
-<link rel="preconnect" href="https://fonts.googleapis.com"/>
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
-<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet"/>
+<link rel="preload" href="/assets/fonts/instrument-sans-latin-v4.woff2" as="font" type="font/woff2" crossorigin/>
 <style>
 {css}
 </style>
@@ -821,13 +878,15 @@ fn layout_with_scripts(
         title = esc(title),
         description = esc(description),
         url = esc(url),
+        og_type = og_type,
+        indexing = indexing,
         card = if image.is_some() {
             "summary_large_image"
         } else {
             "summary"
         },
         image_tags = image_tags,
-        extra_meta = extra_meta,
+        extra_meta = extra_clean,
         css = site_css(),
         header_inner = header_inner,
         body = body,
@@ -1112,10 +1171,39 @@ pub fn render_home(origin: &str, stores: &[VerifiedStore], query: &HomeQuery, ne
         )
     };
 
+    let mut canonical = format!("{}/", origin.trim_end_matches('/'));
+    let mut params = Vec::new();
+    if !query.category.trim().is_empty() {
+        params.push(format!("category={}", url_encode(query.category.trim())));
+    }
+    if query.view == HomeView::Stores {
+        params.push("view=stores".to_string());
+    }
+    if !params.is_empty() {
+        canonical.push('?');
+        canonical.push_str(&params.join("&"));
+    }
+    let home_title = if !query.q.trim().is_empty() {
+        format!("Search results for {} · OpenBazaar", summary(&query.q, 80))
+    } else if !query.category.trim().is_empty() {
+        format!("{} · OpenBazaar marketplace", query.category.trim())
+    } else if query.view == HomeView::Stores {
+        "Stores · OpenBazaar marketplace".to_string()
+    } else {
+        "OpenBazaar marketplace".to_string()
+    };
+    let home_description = if !query.category.trim().is_empty() {
+        format!("Browse verified {} products from OpenBazaar stores. {}", query.category.trim(), description)
+    } else if query.view == HomeView::Stores {
+        format!("Browse verified stores on the OpenBazaar marketplace. {}", description)
+    } else {
+        description.clone()
+    };
+
     layout(
-        "OpenBazaar marketplace",
-        &description,
-        &format!("{}/", origin.trim_end_matches('/')),
+        &home_title,
+        &home_description,
+        &canonical,
         None,
         &marketplace_header(origin, query, network),
         &body,
@@ -1189,6 +1277,18 @@ pub fn render_store(origin: &str, store: &VerifiedStore) -> String {
         url = esc(&url),
     );
     let og_image = profile.and_then(|p| p.banner.or(p.avatar)).map(|h| media_url(origin, &h));
+    let description = if description.trim().is_empty() {
+        format!("Shop {} on OpenBazaar. Browse verified listings and store details.", store.store.name)
+    } else {
+        description
+    };
+    let store_meta = crate::seo::json_ld(&serde_json::json!({
+        "@context": "https://schema.org",
+        "@type": "Organization",
+        "name": store.store.name,
+        "description": description,
+        "url": url,
+    }));
     let scripts = r#"<script src="/assets/deeplink.js" defer></script>"#;
     layout_with_scripts(
         &format!("{} · OpenBazaar", store.store.name),
@@ -1197,7 +1297,7 @@ pub fn render_store(origin: &str, store: &VerifiedStore) -> String {
         og_image.as_deref(),
         &simple_header(),
         &body,
-        "",
+        &store_meta,
         scripts,
     )
 }
@@ -1258,6 +1358,16 @@ pub fn render_listing_with_coins(
         amount = esc(&price_amount_raw(&entry.listing)),
         currency = esc(&price_currency(&entry.listing)),
     );
+    let mut product_meta = product_meta;
+    product_meta.push('\n');
+    product_meta.push_str(&crate::seo::product(
+        &url,
+        store,
+        entry,
+        image.as_deref(),
+        &price_amount_raw(&entry.listing),
+        &price_currency(&entry.listing),
+    ));
     let commerce = crate::checkout::listing_checkout_json_for(&store.store, &entry.listing, coins);
     let commerce_json = commerce.to_string().replace('<', "\\u003c");
     let checkout_form = checkout_form_html(store, &id, &to_hex(&entry.hash), &entry.listing, &commerce, error, coins);
@@ -1310,7 +1420,11 @@ pub fn render_listing_with_coins(
 <script src="/assets/deeplink.js" defer></script>"#;
     layout_with_scripts(
         &format!("{} · {} · OpenBazaar", entry.listing.title, store.store.name),
-        &format!("{price} · {description}"),
+        &format!("{price} · {}", if description.is_empty() {
+            format!("{} from {}", entry.listing.title, store.store.name)
+        } else {
+            description.clone()
+        }),
         &url,
         image.as_deref(),
         &simple_header(),
@@ -1619,13 +1733,13 @@ pub fn render_checkout(origin: &str, status: &serde_json::Value, qr_svg: &str, p
             uri = esc(uri)
         )
     };
-    let fiat_usd = quote_fiat_usd(status);
+    let fiat = moonpay_amount(status, rail);
     let invoice = status["invoice"]
         .as_str()
         .filter(|s| !s.is_empty())
         .or_else(|| (rail == "ln").then_some(payment_target).filter(|s| !s.is_empty()))
         .unwrap_or("");
-    let fiat_panel = fiat_onramp_html(rail, payment_target, invoice, fiat_usd, prefer_fiat);
+    let fiat_panel = fiat_onramp_html(rail, payment_target, invoice, fiat.as_ref(), prefer_fiat);
     let (primary_actions, secondary_fiat) = if prefer_fiat {
         (format!("{fiat_panel}{wallet_cta}"), String::new())
     } else {
@@ -1769,7 +1883,7 @@ pub fn render_checkout(origin: &str, status: &serde_json::Value, qr_svg: &str, p
         url = esc(&url),
     );
     let scripts = r#"<script src="/assets/checkout.js" defer></script>"#;
-    let refresh = r#"<meta http-equiv="refresh" content="30"/>"#;
+    let refresh = format!(r#"<meta http-equiv="refresh" content="30"/>{NOINDEX}"#);
     layout_with_scripts(
         &format!("Pay · {title} · OpenBazaar"),
         &format!("Send {amount_primary} to complete your OpenBazaar order"),
@@ -1777,7 +1891,7 @@ pub fn render_checkout(origin: &str, status: &serde_json::Value, qr_svg: &str, p
         None,
         &simple_header(),
         &body,
-        refresh,
+        &refresh,
         scripts,
     )
 }
@@ -1829,7 +1943,7 @@ pub fn render_not_found(origin: &str, message: &str) -> String {
         None,
         &simple_header(),
         &body,
-        "",
+        NOINDEX,
     )
 }
 
@@ -2100,5 +2214,181 @@ mod tests {
         assert!(html.contains("Testnet4"));
         assert!(html.contains("view=stores") || html.contains("Stores"));
         assert!(html.contains(&stores[0].store.name));
+    }
+}
+
+#[cfg(test)]
+mod ws0_tests {
+    use super::*;
+
+    fn store() -> VerifiedStore {
+        let catalog = openbazaar_protocol::fixture_catalog();
+        let store = catalog.stores[0].clone();
+        let listings = catalog.listings.iter()
+            .filter(|l| l.store_id == store.id)
+            .map(|l| VerifiedListing { listing: l.clone(), hash: *l.content_hash().unwrap().as_bytes() })
+            .collect();
+        VerifiedStore { store, listings }
+    }
+
+    fn moonpay_href(status: &serde_json::Value) -> String {
+        let html = render_checkout("https://shop.openbazaar.org", status, "", true);
+        html.split("href=\"")
+            .skip(1)
+            .map(|part| part.split('"').next().unwrap())
+            .find(|url| url.starts_with("https://buy.moonpay.com/") && url.contains("walletAddress="))
+            .unwrap()
+            .replace("&amp;", "&")
+    }
+
+    fn check_fiat(currency: &str, total: u64, expected_code: &str, expected_amount: &str) {
+        for rail in ["btc", "zec"] {
+            let status = serde_json::json!({
+                "token": "ab",
+                "rail": rail,
+                "address": "test-address",
+                "amountSats": 25000,
+                "quote": { "currency": currency, "total": total }
+            });
+            assert_eq!(
+                moonpay_href(&status),
+                format!("https://buy.moonpay.com/?currencyCode={rail}&walletAddress=test-address&baseCurrencyCode={expected_code}&baseCurrencyAmount={expected_amount}")
+            );
+        }
+    }
+
+    #[test]
+    fn moonpay_usd_handoff() { check_fiat("USD", 4205, "usd", "42.05"); }
+    #[test]
+    fn moonpay_eur_handoff() { check_fiat("EUR", 1999, "eur", "19.99"); }
+    #[test]
+    fn moonpay_gbp_handoff() { check_fiat("GBP", 3050, "gbp", "30.50"); }
+    #[test]
+    fn moonpay_jpy_handoff() { check_fiat("JPY", 15000, "jpy", "15000"); }
+    #[test]
+    fn moonpay_other_fiat_handoff() {
+        check_fiat("CAD", 1001, "cad", "10.01");
+        check_fiat("CHF", 800, "chf", "8.00");
+    }
+
+    #[test]
+    fn moonpay_btc_handoff() {
+        let status = serde_json::json!({
+            "rail": "btc", "address": "test-address", "amountSats": 25000, "quote": null
+        });
+        assert_eq!(
+            moonpay_href(&status),
+            "https://buy.moonpay.com/?currencyCode=btc&walletAddress=test-address&quoteCurrencyAmount=0.00025"
+        );
+    }
+
+    #[test]
+    fn moonpay_zec_crypto_handoff() {
+        let status = serde_json::json!({
+            "rail": "zec", "address": "test-address", "amountSats": 25000,
+            "payment": { "amountZec": "0.125" }
+        });
+        assert_eq!(
+            moonpay_href(&status),
+            "https://buy.moonpay.com/?currencyCode=zec&walletAddress=test-address&quoteCurrencyAmount=0.125"
+        );
+    }
+
+    #[test]
+    fn moonpay_invalid_quote_does_not_prefill_fiat() {
+        for quote in [
+            serde_json::json!({"currency":"EUR","total":0}),
+            serde_json::json!({"currency":"E&R","total":100}),
+            serde_json::json!({"currency":"BTC","total":100}),
+            serde_json::json!({"total":100}),
+        ] {
+            let status = serde_json::json!({"rail":"btc","address":"test-address","quote":quote});
+            let url = moonpay_href(&status);
+            assert!(!url.contains("baseCurrency"), "{url}");
+            assert!(!url.contains("quoteCurrency"), "{url}");
+        }
+        let checkout = render_checkout("https://shop.openbazaar.org", &serde_json::json!({"token":"ab"}), "", false);
+        assert!(checkout.contains(NOINDEX));
+        assert!(!checkout.contains("rel=\"canonical\""));
+    }
+
+    fn ld(html: &str) -> serde_json::Value {
+        let start = "<script type=\"application/ld+json\">";
+        let body = html.split(start).nth(1).unwrap().split("</script>").next().unwrap();
+        serde_json::from_str(body).unwrap()
+    }
+
+    #[test]
+    fn listing_has_canonical_metadata_and_product_json_ld() {
+        let mut store = store();
+        let entry_index = 0;
+        {
+            let listing = &mut store.listings[entry_index].listing;
+            listing.title = "Mug </script><script>alert(1)</script>".into();
+            listing.description = "A mug & saucer.".into();
+            listing.stock = 2;
+            listing.details = Some(openbazaar_protocol::ListingDetails {
+                id: openbazaar_protocol::ListingId([3; 16]),
+                images: vec![[1; 32], [2; 32]],
+                price: Some(openbazaar_protocol::FiatPrice {
+                    currency: "EUR".into(), amount: 1250, shipping: 0,
+                }),
+            });
+        }
+        let entry = &store.listings[entry_index];
+        let html = render_listing("https://shop.openbazaar.org", &store, entry);
+        let product = ld(&html);
+        assert_eq!(product["@context"], "https://schema.org");
+        assert_eq!(product["@type"], "Product");
+        assert_eq!(product["name"], entry.listing.title);
+        assert_eq!(product["offers"]["@type"], "Offer");
+        assert_eq!(product["offers"]["price"], "12.50");
+        assert_eq!(product["offers"]["priceCurrency"], "EUR");
+        assert_eq!(product["offers"]["availability"], "https://schema.org/InStock");
+        assert_eq!(product["image"].as_array().unwrap().len(), 2);
+        assert!(!html.contains("<script>alert(1)</script>"));
+        let url = format!(
+            "https://shop.openbazaar.org/store/{}/listing/{}",
+            store.store_id_hex(),
+            listing_slug(&entry.listing, &entry.hash)
+        );
+        assert!(html.contains(&format!("<link rel=\"canonical\" href=\"{url}\"/>")));
+        assert!(html.contains(&format!("<meta property=\"og:url\" content=\"{url}\"/>")));
+        assert_eq!(html.matches("property=\"og:type\"").count(), 1);
+        assert!(html.contains("property=\"og:type\" content=\"product\""));
+
+        store.listings[0].listing.stock = 0;
+        store.listings[0].listing.details.as_mut().unwrap().price = None;
+        store.listings[0].listing.price_sats = 18000;
+        let product = ld(&render_listing("https://shop.openbazaar.org", &store, &store.listings[0]));
+        assert_eq!(product["offers"]["availability"], "https://schema.org/OutOfStock");
+        assert_eq!(product["offers"]["priceCurrency"], "BTC");
+        assert_eq!(product["offers"]["price"], "0.00018000");
+    }
+
+    #[test]
+    fn home_and_store_metadata_use_self_hosted_fonts() {
+        let store = store();
+        let home = render_home("https://shop.openbazaar.org/", &[store.clone()], &HomeQuery::default(), "mainnet");
+        assert!(home.contains("<link rel=\"canonical\" href=\"https://shop.openbazaar.org/\"/>"));
+        let directory = render_home(
+            "https://shop.openbazaar.org", &[store.clone()], &HomeQuery::parse("view=stores"), "mainnet",
+        );
+        assert!(directory.contains("<title>Stores · OpenBazaar marketplace</title>"));
+        assert!(directory.contains("href=\"https://shop.openbazaar.org/?view=stores\""));
+        let page = render_store("https://shop.openbazaar.org", &store);
+        assert!(page.contains(&format!(
+            "<link rel=\"canonical\" href=\"https://shop.openbazaar.org/store/{}\"/>",
+            store.store_id_hex()
+        )));
+        assert_eq!(ld(&page)["name"], store.store.name);
+        for html in [&home, &directory, &page] {
+            assert!(!html.contains("fonts.googleapis.com"));
+            assert!(!html.contains("fonts.gstatic.com"));
+            assert!(html.contains("/assets/fonts/instrument-sans-latin-v4.woff2"));
+        }
+        let missing = render_not_found("https://shop.openbazaar.org", "Missing");
+        assert!(missing.contains(NOINDEX));
+        assert!(!missing.contains("rel=\"canonical\""));
     }
 }

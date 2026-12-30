@@ -340,7 +340,10 @@ pub fn guest_order_status(cache: &CatalogCache, token: &str, refresh: bool) -> (
     match agent.get(&url).call() {
         Ok(resp) => {
             let status = resp.status();
-            let value: Value = resp.into_json().unwrap_or_else(|_| json!({ "error": "Bad upstream reply." }));
+            let mut value: Value = resp.into_json().unwrap_or_else(|_| json!({ "error": "Bad upstream reply." }));
+            if status == 200 {
+                fill_missing_fiat_quote(cache, &mut value);
+            }
             (status, value)
         }
         Err(ureq::Error::Status(status, resp)) => {
@@ -349,6 +352,46 @@ pub fn guest_order_status(cache: &CatalogCache, token: &str, refresh: bool) -> (
         }
         Err(err) => (503, json!({ "error": format!("Upstream node unreachable: {err}") })),
     }
+}
+
+/// Simple fiat listings do not send terms to the seller, so their guest orders
+/// have no fiat quote. Recover it from the exact signed listing that was ordered.
+/// If that version is gone, leave the order to use its exact cryptocurrency amount.
+pub(crate) fn fill_missing_fiat_quote(cache: &CatalogCache, status: &mut Value) {
+    if !status["quote"].is_null() {
+        return;
+    }
+    let (Some(store_id), Some(hash), Some(quantity)) = (
+        status["storeId"].as_str(),
+        status["listingHash"].as_str(),
+        status["quantity"].as_u64().filter(|q| (1..=99).contains(q)),
+    ) else {
+        return;
+    };
+    let Some(store) = cache.store(store_id) else { return };
+    let Some(entry) = store.listings.iter().find(|e| to_hex(&e.hash).eq_ignore_ascii_case(hash)) else {
+        return;
+    };
+    let listing = &entry.listing;
+    if listing.commerce.is_some() {
+        return;
+    }
+    let Some(price) = listing.details.as_ref().and_then(|d| d.price.as_ref()) else {
+        return;
+    };
+    let Some(items) = price.amount.checked_mul(quantity) else { return };
+    let shipping = if listing.kind == ListingKind::Physical && status["shippingSats"].as_u64() != Some(0) {
+        price.shipping
+    } else {
+        0
+    };
+    let Some(total) = items.checked_add(shipping) else { return };
+    status["quote"] = json!({
+        "currency": price.currency,
+        "items": items,
+        "shipping": shipping,
+        "total": total,
+    });
 }
 
 /// Validate variant / shipping selections against a verified listing before POST.

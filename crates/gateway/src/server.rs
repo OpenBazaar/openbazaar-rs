@@ -23,7 +23,7 @@ use crate::verify::to_hex;
 
 const MAX_HEAD: usize = 16 * 1024;
 const MAX_BODY: usize = 64 * 1024;
-const SECURITY: &str = "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'\r\n";
+const SECURITY: &str = "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; font-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'\r\n";
 
 /// Serve until `stop` is set (or forever when `stop` is never set).
 pub fn serve(cache: CatalogCache, stop: Option<Arc<AtomicBool>>) -> std::io::Result<()> {
@@ -163,6 +163,27 @@ fn route(method: &str, path: &str, query: &str, body: &[u8], cache: &CatalogCach
                 &cache.config().network,
             ))
         }
+        "/robots.txt" => response("200 OK", "text/plain; charset=utf-8", crate::seo::robots(&origin).as_bytes(), false),
+        "/sitemap.xml" => sitemap_response(&origin, cache, None),
+        path if path.starts_with("/sitemap-") && path.ends_with(".xml") => {
+            let number = &path["/sitemap-".len()..path.len() - ".xml".len()];
+            match number.parse::<usize>() {
+                Ok(n) => sitemap_response(&origin, cache, Some(n)),
+                Err(_) => html_not_found(&origin),
+            }
+        }
+        "/assets/fonts/instrument-sans-latin-v4.woff2" => bytes_response(
+            "200 OK",
+            "font/woff2",
+            include_bytes!("../assets/fonts/instrument-sans-latin.woff2"),
+            true,
+        ),
+        "/assets/fonts/instrument-sans-latin-ext-v4.woff2" => bytes_response(
+            "200 OK",
+            "font/woff2",
+            include_bytes!("../assets/fonts/instrument-sans-latin-ext.woff2"),
+            true,
+        ),
         "/health" | "/api/health" => json_ok(&json!({ "ok": true, "stores": cache.stores().len() })),
         "/brand/ob-mark.svg" => bytes_response(
             "200 OK",
@@ -486,6 +507,22 @@ fn listing_json(store: &crate::catalog::VerifiedStore, entry: &crate::catalog::V
     })
 }
 
+fn sitemap_response(origin: &str, cache: &CatalogCache, page: Option<usize>) -> Vec<u8> {
+    match crate::seo::sitemap(origin, &cache.stores(), page) {
+        Some(xml) => response("200 OK", "application/xml; charset=utf-8", xml.as_bytes(), false),
+        None => html_not_found(origin),
+    }
+}
+
+fn html_not_found(origin: &str) -> Vec<u8> {
+    response(
+        "404 Not Found",
+        "text/html; charset=utf-8",
+        render_not_found(origin, "That page is not on this gateway.").as_bytes(),
+        false,
+    )
+}
+
 fn html_response(body: &str) -> Vec<u8> {
     response("200 OK", "text/html; charset=utf-8", body.as_bytes(), false)
 }
@@ -759,5 +796,86 @@ mod tests {
         cache.replace(vec![]);
         let empty = String::from_utf8(route("GET", "/", "", b"", &cache, "127.0.0.1")).unwrap();
         assert!(empty.contains("No products yet"));
+    }
+
+    #[test]
+    fn serves_robots_sitemap_and_self_hosted_fonts() {
+        let mut stores = fixture_stores();
+        let empty_id = stores[2].store_id_hex();
+        stores[2].listings.clear();
+        let cache = test_cache(stores.clone());
+
+        let robots = String::from_utf8(route("GET", "/robots.txt", "", b"", &cache, "127.0.0.1")).unwrap();
+        assert!(robots.starts_with("HTTP/1.1 200 OK"));
+        assert!(robots.contains("Disallow: /checkout/"));
+        assert!(robots.contains("Sitemap: https://shop.openbazaar.org/sitemap.xml"));
+
+        let sitemap = String::from_utf8(route("GET", "/sitemap.xml", "", b"", &cache, "127.0.0.1")).unwrap();
+        assert!(sitemap.starts_with("HTTP/1.1 200 OK"));
+        assert!(sitemap.contains("Content-Type: application/xml"));
+        assert!(sitemap.contains("<loc>https://shop.openbazaar.org/</loc>"));
+        for store in &stores[..2] {
+            let id = store.store_id_hex();
+            assert!(sitemap.contains(&format!("<loc>https://shop.openbazaar.org/store/{id}</loc>")));
+            for entry in &store.listings {
+                let slug = listing_slug(&entry.listing, &entry.hash);
+                assert!(sitemap.contains(&format!("<loc>https://shop.openbazaar.org/store/{id}/listing/{slug}</loc>")));
+            }
+        }
+        assert!(!sitemap.contains(&empty_id));
+        assert!(!sitemap.contains("/checkout/"));
+        let missing = String::from_utf8(route("GET", "/sitemap-9.xml", "", b"", &cache, "127.0.0.1")).unwrap();
+        assert!(missing.starts_with("HTTP/1.1 404"));
+
+        for name in ["instrument-sans-latin-v4.woff2", "instrument-sans-latin-ext-v4.woff2"] {
+            let font = route("GET", &format!("/assets/fonts/{name}"), "", b"", &cache, "127.0.0.1");
+            let split = font.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+            let head = String::from_utf8_lossy(&font[..split]);
+            assert!(head.starts_with("HTTP/1.1 200 OK"));
+            assert!(head.contains("Content-Type: font/woff2"));
+            assert_eq!(&font[split + 4..split + 8], b"wOF2");
+        }
+
+        let home = String::from_utf8(route("GET", "/", "", b"", &cache, "127.0.0.1")).unwrap();
+        assert!(home.contains("font-src 'self'"));
+        assert!(!home.contains("googleapis"));
+        assert!(!home.contains("gstatic"));
+    }
+
+    #[test]
+    fn simple_fiat_orders_recover_the_signed_listing_currency() {
+        for (currency, total) in [("USD", 3400), ("EUR", 3400), ("GBP", 3400), ("JPY", 3400)] {
+            let mut stores = fixture_stores();
+            let store = &mut stores[0];
+            let index = store.listings.iter().position(|e| e.listing.kind == openbazaar_protocol::ListingKind::Physical).unwrap();
+            let entry = &mut store.listings[index];
+            entry.listing.commerce = None;
+            entry.listing.details = Some(openbazaar_protocol::ListingDetails {
+                id: openbazaar_protocol::ListingId([3; 16]),
+                images: vec![],
+                price: Some(openbazaar_protocol::FiatPrice { currency: currency.into(), amount: 1500, shipping: 400 }),
+            });
+            let order = json!({
+                "storeId": store.store_id_hex(),
+                "listingHash": to_hex(&store.listings[index].hash),
+                "quantity": 2,
+                "shippingSats": 100,
+                "quote": null
+            });
+            let cache = test_cache(stores);
+            let mut recovered = order.clone();
+            crate::checkout::fill_missing_fiat_quote(&cache, &mut recovered);
+            assert_eq!(recovered["quote"], json!({"currency":currency,"items":3000,"shipping":400,"total":total}));
+
+            let mut changed = order.clone();
+            changed["listingHash"] = json!("00".repeat(32));
+            crate::checkout::fill_missing_fiat_quote(&cache, &mut changed);
+            assert!(changed["quote"].is_null());
+
+            let mut existing = order.clone();
+            existing["quote"] = json!({"currency":"GBP","total":99});
+            crate::checkout::fill_missing_fiat_quote(&cache, &mut existing);
+            assert_eq!(existing["quote"], json!({"currency":"GBP","total":99}));
+        }
     }
 }
