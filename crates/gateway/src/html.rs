@@ -750,6 +750,46 @@ footer.site-foot {
 .grid, .hero, .checkout, .pay, .pay-grid, .pay-side, .panel, .copy-stack, .copy-row, .receipt {
   min-width: 0; max-width: 100%;
 }
+.featured {
+  margin: 0 0 28px; padding-bottom: 28px; border-bottom: 1px solid var(--ob-line);
+  min-width: 0;
+}
+.featured-heading { margin: 0 0 14px; font-size: 20px; font-weight: 600; letter-spacing: -0.3px; }
+.featured-row {
+  list-style: none; margin: 0; padding: 0; display: grid; gap: 16px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
+}
+.featured-row > li { min-width: 0; }
+.featured-card {
+  box-sizing: border-box; height: 100%; display: flex; align-items: center; gap: 14px;
+  padding: 16px; border: 1px solid color-mix(in srgb, var(--ob-brand) 35%, var(--ob-line));
+  border-radius: 10px; background: var(--ob-surface); color: var(--ob-ink); text-decoration: none;
+}
+.featured-card:hover { border-color: var(--ob-brand); }
+.featured-card:focus-visible { outline: 2px solid var(--ob-brand); outline-offset: 2px; }
+.featured-card .avatar { flex: 0 0 52px; width: 52px; height: 52px; border: 0; overflow: hidden; }
+.featured-copy { flex: 1; min-width: 0; }
+.featured-title { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 8px; }
+.featured-title h3 { margin: 0; font-size: 16px; line-height: 1.35; font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
+.featured-badge {
+  display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 999px;
+  background: var(--ob-selected); color: var(--ob-ink); font-size: 11px; line-height: 1.6; font-weight: 600;
+}
+.featured-tagline {
+  margin: 4px 0 0; color: var(--ob-secondary); font-size: 13px;
+  overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical; overflow-wrap: anywhere;
+}
+.featured-meta { margin: 3px 0 0; color: var(--ob-muted); font-size: 12px; overflow-wrap: anywhere; }
+@media (max-width: 720px) {
+  .featured { margin-bottom: 20px; padding-bottom: 20px; }
+  .featured-row {
+    display: flex; overflow-x: auto; gap: 12px; scroll-snap-type: x mandatory;
+    padding: 2px; margin: -2px;
+  }
+  .featured-row > li { flex: 0 0 86%; scroll-snap-align: start; }
+  .featured-row > li:only-child { flex-basis: 100%; }
+}
 "#
 }
 
@@ -941,9 +981,88 @@ fn url_encode(value: &str) -> String {
 
 /// Browse-all marketplace homepage: products + stores, search, categories.
 pub fn render_home(origin: &str, stores: &[VerifiedStore], query: &HomeQuery, network: &str) -> String {
+    render_home_with_featured(origin, stores, query, network, &crate::featured::FeaturedStores::from_env())
+}
+
+fn render_featured(stores: &[&VerifiedStore]) -> String {
+    if stores.is_empty() {
+        return String::new();
+    }
+    let mut cards = String::new();
+    for store in stores {
+        let profile = store.store.details.as_ref().map(|d| &d.profile);
+        let tagline = profile.map(|p| p.tagline.as_str()).unwrap_or("");
+        let avatar = match profile.and_then(|p| p.avatar) {
+            Some(h) => format!(r#"<img class="avatar" src="/media/{}" alt=""/>"#, esc(&to_hex(&h))),
+            None => format!(
+                r#"<div class="avatar" aria-hidden="true">{}</div>"#,
+                esc(&store.store.name.chars().next().unwrap_or('?').to_string())
+            ),
+        };
+        let count = store.listings.len();
+        let listings = format!("{} {}", count, if count == 1 { "listing" } else { "listings" });
+        let meta = if store.store.region.trim().is_empty() {
+            listings
+        } else {
+            format!("{} · {}", store.store.region, listings)
+        };
+        cards.push_str(&format!(
+            r#"<li><a class="featured-card" href="/store/{id}" data-store-id="{id}">
+  {avatar}
+  <div class="featured-copy">
+    <div class="featured-title"><h3>{name}</h3><span class="featured-badge">Featured</span></div>
+    <p class="featured-tagline">{tagline}</p>
+    <p class="featured-meta">{meta}</p>
+  </div>
+</a></li>"#,
+            id = esc(&store.store_id_hex()),
+            name = esc(&store.store.name),
+            tagline = esc(if tagline.is_empty() { "Open storefront" } else { tagline }),
+            meta = esc(&meta),
+        ));
+    }
+    format!(
+        r#"<section class="featured" aria-labelledby="featured-heading" data-testid="featured-stores">
+  <h2 class="featured-heading" id="featured-heading">Featured</h2>
+  <ul class="featured-row">{cards}</ul>
+</section>
+"#
+    )
+}
+
+pub(crate) fn render_home_with_featured(
+    origin: &str,
+    stores: &[VerifiedStore],
+    query: &HomeQuery,
+    network: &str,
+    featured_config: &crate::featured::FeaturedStores,
+) -> String {
     let cats = categories(stores);
     let products = listing_cards(stores, query);
-    let store_list = filtered_stores(stores, query);
+    let mut store_list = filtered_stores(stores, query);
+    let featured_candidates: Vec<VerifiedStore> = if featured_config.is_empty() {
+        Vec::new()
+    } else if query.view == HomeView::Stores {
+        store_list.clone()
+    } else if query.is_empty_filter() {
+        stores.to_vec()
+    } else {
+        store_list
+            .iter()
+            .filter(|store| {
+                query.category.trim().is_empty()
+                    || products.iter().any(|card| card.store_id == store.store_id_hex())
+            })
+            .cloned()
+            .collect()
+    };
+    let featured_section = render_featured(&featured_config.select(&featured_candidates));
+    let mut removed_featured = false;
+    if query.view == HomeView::Stores {
+        let before = store_list.len();
+        store_list.retain(|store| featured_config.order(store).is_none());
+        removed_featured = store_list.len() != before;
+    }
     let products_active = query.view == HomeView::Products;
     let empty_catalog = stores.is_empty();
 
@@ -1082,7 +1201,9 @@ pub fn render_home(origin: &str, stores: &[VerifiedStore], query: &HomeQuery, ne
                 count = store.listings.len(),
             ));
         }
-        if cards.is_empty() {
+        if cards.is_empty() && removed_featured {
+            String::new()
+        } else if cards.is_empty() {
             r#"<div class="empty" role="status"><strong>No matches</strong><span>No stores match this search.</span></div>"#.into()
         } else {
             format!(r#"<div class="grid" role="list">{cards}</div>"#)
@@ -1090,7 +1211,7 @@ pub fn render_home(origin: &str, stores: &[VerifiedStore], query: &HomeQuery, ne
     };
 
     let body = format!(
-        r#"<div class="toolbar">
+        r#"{featured_section}<div class="toolbar">
   {tabs}
   <div class="pills" aria-label="Categories">{pills}</div>
 </div>

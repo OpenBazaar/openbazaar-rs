@@ -12,6 +12,7 @@
 #![forbid(unsafe_code)]
 
 mod browse;
+mod featured;
 mod catalog;
 mod checkout;
 mod media_cache;

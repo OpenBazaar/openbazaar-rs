@@ -3,7 +3,7 @@ const port = process.env.OB_E2E_UI_PORT || '48173'
 // Browser checks with node answers intercepted. Real-node tests: playwright.real.config.ts.
 export default defineConfig({
   testDir: './e2e',
-  testIgnore: ['real/**', 'crawl/**'],
+  testIgnore: ['real/**', 'crawl/**', 'gateway/**'],
   fullyParallel: false,
   workers: 1,
   timeout: 45000,

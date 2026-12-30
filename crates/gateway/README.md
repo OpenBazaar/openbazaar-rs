@@ -42,6 +42,7 @@ Listing pages include **Buy with Bitcoin** (variant / shipping / address form) p
 | `OB_GATEWAY_LISTEN` | gateway | Bind address (default `0.0.0.0:8080`) |
 | `OB_GATEWAY_REFRESH_SECS` | gateway | Catalog refresh (default `60`; runs in the background) |
 | `OB_GATEWAY_NETWORK` / `OB_NETWORK` | gateway | Homepage badge |
+| `OB_FEATURED_STORES` | gateway | Comma-separated store ids shown in a Featured row, in this order. See [Railway docs](../../packaging/railway/README.md#feature-stores) |
 | `OB_GATEWAY_MEDIA_DIR` | gateway | Disk cache for `/media/<sha256>` (default `/data/gateway-media` when `/data` is writable) |
 | `OB_GUEST_CHECKOUT` | **node** | Set `0`/`false`/`off` to disable guest orders (default on) |
 | `OB_GUEST_STORE_ENDPOINTS` | **node** | Optional `storeIdHex=http://host:port` map (comma/space separated) for direct/internal routing when onion dial is unavailable (e.g. Railway private networking to `mainnet-merch`) |
