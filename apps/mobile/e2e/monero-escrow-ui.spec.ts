@@ -49,7 +49,12 @@ async function openOrder(page: Page, id: string, state: Record<string, unknown>)
   await page.route('**/orders', route => route.fulfill({ json: { orders: [state] } }))
   await page.reload()
   await page.getByRole('button', { name: 'Your orders', exact: true }).click()
-  await page.getByRole('button', { name: /^Order from / }).first().click()
+  const row = page.getByRole('button', { name: /^Order from / }).first()
+  const escrow = state.escrow as { stage?: string; winner?: string }
+  const label = escrow.stage === 'released' ? 'Released to the seller' : escrow.winner === 'buyer' ? 'Refunded to the buyer' : ''
+  await expect(row).toContainText(label)
+  await expect(row).not.toContainText('Settled by the moderator')
+  await row.click()
 }
 
 test('a cooperative Monero escrow release is labeled as released to the seller', async ({ page }) => {

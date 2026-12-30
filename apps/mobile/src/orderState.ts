@@ -44,6 +44,16 @@ type PayOrder = {
   payment?: { rail?: string } | null
 }
 
+/** Display label for a buyer's order. Monero escrow distinguishes a cooperative release from a moderator ruling. */
+export function orderStatusLabel(order: { status: string; escrow?: { rail?: string; stage?: string; winner?: string } | null }): string {
+  if (order.escrow?.rail === 'xmr') {
+    if (order.escrow.stage === 'released') return 'Released to the seller'
+    if (order.escrow.winner === 'buyer') return 'Refunded to the buyer'
+    if (order.escrow.winner === 'vendor') return 'Paid to the seller by moderator ruling'
+  }
+  return order.status
+}
+
 export function isPaid(status: string | undefined): boolean {
   return status === ORDER_STATUS.paid
 }
