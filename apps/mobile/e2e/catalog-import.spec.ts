@@ -273,6 +273,7 @@ test('catalog import flow renders cleanly on desktop and mobile', async ({ page 
   await expect(page.getByText('Add at least one image before publishing.')).toBeVisible()
 
   // Confirm unknown stock on Charizard
+  await page.getByLabel('Confirm stock', { exact: true }).fill('1')
   await page.getByRole('button', { name: 'Confirm stock' }).click()
   await expect(page.getByRole('button', { name: 'Publish selected (2)' })).toBeVisible()
 

@@ -43,6 +43,7 @@ export function CatalogImport({ profile, onDone, onCancel }: { profile: SellerPr
   const [shippingText, setShippingText] = useState("0");
   const [csvText, setCsvText] = useState("");
   const [csvName, setCsvName] = useState("");
+  const [sourceName, setSourceName] = useState("");
   const [inventoryCsvText, setInventoryCsvText] = useState("");
   const [inventoryCsvName, setInventoryCsvName] = useState("");
   const [storeUrl, setStoreUrl] = useState("");
@@ -100,10 +101,10 @@ export function CatalogImport({ profile, onDone, onCancel }: { profile: SellerPr
         setImageConsent(true);
       } else if (tab === "shopify-csv") {
         if (!csvText.trim()) { setError("Choose a Shopify product CSV file first."); return; }
-        next = await previewCsvImport({ kind: "shopify", source: "csv:" + (csvName || "shopify"), csv: csvText, inventoryCsv: inventoryCsvText || undefined, defaults: resolvedDefaults });
+        next = await previewCsvImport({ kind: "shopify", source: "csv-store:" + (sourceName.trim() || "shopify").toLocaleLowerCase(), csv: csvText, inventoryCsv: inventoryCsvText || undefined, defaults: resolvedDefaults });
       } else {
         if (!csvText.trim()) { setError("Choose a CSV file first."); return; }
-        next = await previewCsvImport({ kind: "generic", source: "csv:" + (csvName || "generic"), csv: csvText, mapping, defaults: resolvedDefaults });
+        next = await previewCsvImport({ kind: "generic", source: "csv-store:" + (sourceName.trim() || detected?.format || "generic").toLocaleLowerCase(), csv: csvText, mapping, defaults: resolvedDefaults });
       }
       setSession(next);
     } catch (err) {
@@ -132,7 +133,8 @@ export function CatalogImport({ profile, onDone, onCancel }: { profile: SellerPr
   }
 
   async function confirmStock(item: ImportItem) {
-    const raw = stockInputs[item.handle] ?? String(item.stock || 1);
+    const raw = (stockInputs[item.handle] ?? "").trim();
+    if (!/^[0-9]+$/.test(raw)) { setError("Enter a whole number for stock."); return; }
     const qty = Math.max(0, Math.min(1000000, Math.floor(Number(raw))));
     if (!Number.isFinite(qty)) { setError("Enter a whole number for stock."); return; }
     setError("");
@@ -234,6 +236,7 @@ export function CatalogImport({ profile, onDone, onCancel }: { profile: SellerPr
         <label className="ob-field"><span>CSV file</span><input type="file" accept=".csv,text/csv" aria-label="Generic catalog CSV" onChange={e => void onPickCsv(e.target.files?.[0] ?? null, false)}/></label>
         {detected && <><p className="ob-shipping-note">Detected format: <strong>{detected.format}</strong> ({detected.rowCount} rows)</p><div className="ob-import-grid">{MAPPING_FIELDS.map(field => <label key={field.key} className="ob-field"><span>{field.label}{field.required ? " *" : ""}</span><select value={mapping[field.key] ?? ""} onChange={e => setMapping({ ...mapping, [field.key]: e.target.value || undefined })}><option value="">— Skip —</option>{detected.headers.map(h => <option key={h} value={h}>{h}</option>)}</select></label>)}</div></>}
       </fieldset>}
+      {tab !== "shopify-url" && <label className="ob-field"><span>Source store name (optional)</span><input value={sourceName} placeholder={tab === "shopify-csv" ? "shopify" : detected?.format || "generic"} onChange={e => setSourceName(e.target.value)}/><small className="ob-field-hint">Use the same name when importing again to update the same listings, even if the file name changed.</small></label>}
       <div className="ob-import-actions"><button className="ob-primary" onClick={() => void startPreview()} disabled={busy}>{busy ? "Reading catalog…" : "Preview import"}</button></div>
     </div> : <div className="ob-import-preview">
       <div className="ob-import-summary" role="status">
@@ -268,7 +271,7 @@ export function CatalogImport({ profile, onDone, onCancel }: { profile: SellerPr
           </div>
           {item.diffChanges.length > 0 && <p className="ob-field-hint">Diff: {item.diffChanges.join(" · ")}</p>}
           {item.stockUnknown && !item.stockConfirmed && <div className="ob-import-inline-confirm">
-            <label className="ob-field"><span>Confirm stock{item.variants.length > 0 ? " (per variant)" : ""}</span><input type="number" min={0} max={1000000} value={stockInputs[item.handle] ?? "1"} onChange={e => setStockInputs({ ...stockInputs, [item.handle]: e.target.value })}/></label>
+            <label className="ob-field"><span>Confirm stock{item.variants.length > 0 ? " (per variant)" : ""}</span><input type="number" min={0} max={1000000} value={stockInputs[item.handle] ?? ""} onChange={e => setStockInputs({ ...stockInputs, [item.handle]: e.target.value })}/></label>
             <button className="ob-secondary" onClick={() => void confirmStock(item)}>Confirm stock</button>
           </div>}
           {item.digitalNeedsConfirmation && !item.digitalConfirmed && <label className="ob-import-consent"><input type="checkbox" checked={item.digitalConfirmed} onChange={() => void confirmDigital(item)}/><span>Confirm this is a digital good (no shipping block)</span></label>}
