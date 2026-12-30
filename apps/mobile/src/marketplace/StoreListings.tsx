@@ -4,6 +4,8 @@ import { purchaseTerms, type AvailabilityDraft } from "../commerceDraft";
 import { inventoryCount } from "../inventoryCount";
 import { bulkEditListings, deleteDraft, deleteListing, fetchDrafts, fetchOwnListings, formatPrice, type SavedDraft, type SellerProfile } from "../seller";
 import { useNodeResource } from "../useNodeResource";
+import { exportListingsCsv } from "../catalogImport";
+import { CatalogImport } from "./CatalogImport";
 import { ListingEditor } from "./ListingEditor";
 import { Empty } from "./Marketplace";
 import { PageHeading } from "./PageHeading";
@@ -24,6 +26,7 @@ export function StoreListings({ profile, rates, currency, startNew = false, onCh
   const resource = useNodeResource(() => fetchOwnListings(profile.storeKey), 0);
   const drafts = useNodeResource(() => fetchDrafts(), 0);
   const [editing, setEditing] = useState<ListingHeader | "new" | SavedDraft | null>(startNew && profile.setUp ? "new" : null);
+  const [importing, setImporting] = useState(false);
   const [confirm, setConfirm] = useState<string | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [bulk, setBulk] = useState<"price" | "availability">("price");
@@ -43,6 +46,7 @@ export function StoreListings({ profile, rates, currency, startNew = false, onCh
   });
   async function changed(message: string) {
     setEditing(null);
+    setImporting(false);
     await resource.refresh();
     await drafts.refresh();
     onChanged(message);
@@ -94,6 +98,22 @@ export function StoreListings({ profile, rates, currency, startNew = false, onCh
       await changed("Draft removed");
     });
   }
+  async function exportCsv() {
+    setError("");
+    try {
+      const csv = await exportListingsCsv();
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "openbazaar-listings.csv";
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not export your listings.");
+    }
+  }
+  if (importing) return <CatalogImport profile={profile} onDone={message => void changed(message)} onCancel={() => setImporting(false)}/>;
   const savedDraft = editing && editing !== "new" && "draftId" in editing ? editing : null;
   const published = editing && editing !== "new" && !("draftId" in editing) ? editing : null;
   if (editing) return <section className="ob-store-listings">
@@ -101,7 +121,7 @@ export function StoreListings({ profile, rates, currency, startNew = false, onCh
     <ListingEditor listing={published} savedDraft={savedDraft} rates={rates} onSaved={message => void changed(message)} onCancel={() => setEditing(null)}/>
   </section>;
   return <section className="ob-store-listings">
-    <PageHeading title="Your listings" description={profile.setUp ? `Goods on ${profile.name}, signed by your node and priced in sats` : "Open your store before a listing can be published. Store settings is under Settings."} action={profile.setUp ? <button className="ob-primary" onClick={() => setEditing("new")}>New listing</button> : <button className="ob-primary" onClick={onOpenSettings}>Go to store settings</button>}/>
+    <PageHeading title="Your listings" description={profile.setUp ? `Goods on ${profile.name}, signed by your node and priced in sats` : "Open your store before a listing can be published. Store settings is under Settings."} action={profile.setUp ? <span className="ob-store-heading-actions"><button className="ob-secondary" onClick={() => setImporting(true)}>Import</button>{listings.length > 0 && <button className="ob-secondary" onClick={() => void exportCsv()}>Export CSV</button>}<button className="ob-primary" onClick={() => setEditing("new")}>New listing</button></span> : <button className="ob-primary" onClick={onOpenSettings}>Go to store settings</button>}/>
     {listings.length > 0 && <div className="ob-inventory-toolbar">
       <label className="ob-field"><span>Search</span><input type="search" value={query} placeholder="Title, category, SKU" onChange={event => setQuery(event.target.value)}/></label>
       <label className="ob-field"><span>Stock</span><select value={stockFilter} onChange={event => setStockFilter(event.target.value)}><option value="all">All listings</option><option value="available">In stock</option><option value="low">Low, 1–5</option><option value="empty">Out of stock</option></select></label>
