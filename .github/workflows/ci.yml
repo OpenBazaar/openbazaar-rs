@@ -110,11 +110,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ob-node-bin
-      - run: cargo build -p ob-node --locked
+      - run: cargo build -p ob-node -p ob-gateway --locked
       - uses: actions/upload-artifact@v4
         with:
           name: ob-node
           path: target/debug/ob-node
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ob-gateway
+          path: target/debug/ob-gateway
           retention-days: 3
 
   ui-real:
@@ -183,8 +188,15 @@ jobs:
           name: web-dist
           path: apps/mobile/dist
       - run: chmod +x "$OB_NODE_BIN"
+      - uses: actions/download-artifact@v4
+        with:
+          name: ob-gateway
+          path: bin
       - run: npm ci
       - run: npx playwright install --with-deps chromium
+      - run: chmod +x "$GITHUB_WORKSPACE/bin/ob-gateway" && npx playwright test -c playwright.gateway.config.ts
+        env:
+          OB_GATEWAY_BIN: ${{ github.workspace }}/bin/ob-gateway
       - run: npx playwright test
       - if: failure()
         uses: actions/upload-artifact@v4
