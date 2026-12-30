@@ -29,8 +29,17 @@ function orderRailLabel(order: BuyerOrder): string | undefined {
   if (order.payment?.ln) return "Lightning";
   if (order.payment?.rail === "xmr") return "Monero";
   if (order.payment?.rail === "zec") return "Zcash";
+  if (order.escrow?.rail === "xmr") return "Monero";
   if (order.payment || order.settlement === "escrow") return "Bitcoin";
   return undefined;
+}
+
+function xmrEscrowStatusLabel(order: BuyerOrder): string | null {
+  if (order.escrow?.rail !== "xmr") return null;
+  if (order.escrow.stage === "released") return "Released to the seller";
+  if (order.escrow.winner === "buyer") return "Refunded to the buyer";
+  if (order.escrow.winner === "vendor") return "Paid to the seller by moderator ruling";
+  return null;
 }
 
 function orderNeedsAttention(order: BuyerOrder): boolean {
@@ -57,6 +66,7 @@ function PurchaseDetail({ order, rates, currency, onChange, onOpenChat }: { orde
   const rail = orderRailLabel(order);
   const title = order.lines.map(line => line.title).join(", ") || `Order #${order.id.slice(0, 8)}`;
   const attention = orderNeedsAttention(order);
+  const statusLabel = xmrEscrowStatusLabel(order) ?? order.status;
   return (
     <div className="ob-order-detail-body ob-purchase-detail">
       <header className="ob-order-detail-header">
@@ -71,12 +81,12 @@ function PurchaseDetail({ order, rates, currency, onChange, onOpenChat }: { orde
           <h1>{title}</h1>
         </div>
         <div className="ob-order-detail-summary-meta">
-          <span className={`ob-order-status ${attention ? "is-actionable" : ""}`}>{order.status}</span>
+          <span className={`ob-order-status ${attention ? "is-actionable" : ""}`}>{statusLabel}</span>
           <Money sats={order.totalSats} rates={rates} currency={currency}/>
         </div>
       </header>
       <div className="ob-order-next">
-        <h2>{order.status}</h2>
+        <h2>{statusLabel}</h2>
         <p>{nextStep(order)}</p>
       </div>
       <div className="ob-order-detail-grid">

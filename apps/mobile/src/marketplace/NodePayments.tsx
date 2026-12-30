@@ -598,7 +598,7 @@ export function OrderPayment({
       aria-label={`Payment for ${order.seller}`}
     >
       <div className='ob-payment-progress' aria-live='polite'>
-        {(!hideStatus || order.status !== initial.status) && <strong>{order.status}</strong>}
+        {(!hideStatus || order.status !== initial.status) && <strong>{xmrEscrow && order.escrow?.stage === 'released' ? 'Released to the seller' : xmrEscrow && order.escrow?.winner === 'buyer' ? 'Refunded to the buyer' : xmrEscrow && order.escrow?.winner === 'vendor' ? 'Paid to the seller by moderator ruling' : order.status}</strong>}
         {monero ? (
           <span>
             Received {monero.receivedXmr} / {monero.amountXmr} XMR
@@ -606,6 +606,10 @@ export function OrderPayment({
         ) : zcash ? (
           <span>
             Received {zcash.receivedZec} / {zcash.amountZec} ZEC
+          </span>
+        ) : xmrEscrow ? (
+          <span>
+            {order.escrow?.fundingXmr ? `${order.escrow.fundingXmr} XMR in escrow` : 'Monero escrow'}
           </span>
         ) : !fulfilled || order.receivedSats > 0 ? (
           <span>
@@ -684,8 +688,8 @@ export function OrderPayment({
               {releaseError && <p role='alert' className='ob-form-error'>{releaseError}</p>}
             </div>
           ) : null}
-          {xmrEscrow && order.escrow?.releaseTxid ? (
-            <CopyPaymentValue label='Settlement txid' value={order.escrow.releaseTxid} />
+          {xmrEscrow && (order.escrow?.releaseTxid || order.escrow?.settlementTxid) ? (
+            <CopyPaymentValue label='Settlement txid' value={order.escrow.releaseTxid || order.escrow.settlementTxid || ''} />
           ) : null}
           {order.escrow && 'checkoutId' in order ? (
             <DisputePanel id={id} status={order.status} escrow={order.escrow} onChange={() => void resource.refresh()} />
@@ -699,7 +703,7 @@ export function OrderPayment({
       ) : null}
       {escrow && order.status === ORDER_STATUS.awaitingTerms ? null : (kind === 'xmr' || xmrEscrow) ? (
         <>
-          {view.progress && <p role='status'>{view.progress}</p>}
+          {view.progress && !xmrEscrow && <p role='status'>{view.progress}</p>}
           {xmrInfo && xmrInfo.awaiting && (order.status === ORDER_STATUS.awaitingPayment || (xmrEscrow && order.status === ORDER_STATUS.awaitingFunding)) && !order.payTxid ? (
             <div className='ob-payment-options'>
               <PaymentQr value={xmrInfo.uri} label='Monero payment QR code' />
@@ -716,7 +720,7 @@ export function OrderPayment({
         </>
       ) : kind === 'zec' ? (
         <>
-          {view.progress && <p role='status'>{view.progress}</p>}
+          {view.progress && !xmrEscrow && <p role='status'>{view.progress}</p>}
           {zcash?.expired ? (
             <p className='ob-form-error' role='alert'>
               This Zcash quote has expired. Do not pay it. Place the order again for a new one.
@@ -752,7 +756,7 @@ export function OrderPayment({
               {network.error || wallet.error}
             </p>
           )}
-          {view.progress && <p role='status'>{view.progress}</p>}
+          {view.progress && !xmrEscrow && <p role='status'>{view.progress}</p>}
           {offerBitcoinPay && (
             <div className='ob-payment-options'>
               <div className='ob-pay-wallet'>

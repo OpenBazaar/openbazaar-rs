@@ -71,7 +71,7 @@ OB_XMR_ESCROW_FAST=1 ob-node --network testnet4 --no-introductions \
 
 ### Checkout & Funding
 1. Add an item from the Monero-enabled moderated store to your bag and go to **Checkout**.
-2. Select **Monero moderated escrow**.
+2. Select **Escrow with Monero**.
 3. Review the **no automatic timeout refund** disclosure and choose a moderator displaying the **Monero escrow** badge.
 4. Click **Place order**. The buyer and seller nodes automatically exchange the 2-of-3 FROSTLASS DKG letters (`XmrRequest` -> `XmrOffer` -> `XmrReply` -> `XmrConfirm`) and derive the shared 2-of-3 escrow address.
 5. On the order screen, click **Pay with Monero** (or scan the `monero:` QR code from an external stagenet wallet) to fund the escrow address.
@@ -83,7 +83,7 @@ OB_XMR_ESCROW_FAST=1 ob-node --network testnet4 --no-introductions \
 3. The seller broadcasts the Monero release transaction, and the order transitions to **Released** with the settlement txid displayed.
 
 ### Path B: Dispute & Moderator Ruling
-1. On a **Funded** order, the buyer clicks **Open dispute** (`POST /orders/:id/dispute`) or the seller disputes the sale (`POST /sales/:id/dispute`).
+1. On a **Funded** order, the buyer clicks **Open dispute** (`POST /orders/:id/dispute`) or the seller disputes the sale (`POST /escrow/sales/:id/dispute`).
 2. On the moderator node's **Moderator Desk**, open the **Monero escrow dispute** case and click **Review ruling for buyer** or **Review ruling for seller** (`POST /moderator/disputes/:id/rule` with `{ "favor": "buyer" | "vendor" }`).
 3. The moderator writes its durable `.xmr-ruling` record, sends the signed ruling letter, and co-signs the 2-of-3 FROSTLASS spend with the winning party.
 4. The winning party broadcasts the settlement transaction and the order moves to **Resolved**.
@@ -100,3 +100,16 @@ cargo test -p ob-node --lib xmr
 # Mobile UI typecheck + unit tests
 cd apps/mobile && npm run typecheck && npm test
 ```
+
+
+## Local end-to-end notes
+
+The three-node release and dispute flows are covered by cargo test -p ob-node --lib xmr_escrow. Those tests use the in-process Monero MockChain (stagenet addresses, RingCT spends), with three ob-node HTTP servers for the buyer, seller, and moderator.
+
+A local offline monerod --stagenet --regtest --offline started from genesis is still on the early hard-fork rules, before RingCT. The node wallet does not see spendable funds there, so that daemon can take a checkout through 2-of-3 key exchange to Awaiting funding, but it cannot complete funding, cooperative release, or a dispute ruling. Use public stagenet, or the MockChain integration tests, for the funded paths.
+
+The seller opens a dispute with POST /escrow/sales/:id/dispute. The seller Sales page lists Monero escrow sales and offers Open dispute while the sale is funded.
+
+Cooperative release is shown as Released to the seller. A moderator ruling for the buyer is shown as Refunded to the buyer, and a ruling for the seller is shown as Paid to the seller by moderator ruling. The settlement txid is the release txid or the dispute settlement txid.
+
+Mainnet still refuses moderated Monero escrow (ESCROW_MAINNET_REFUSAL).

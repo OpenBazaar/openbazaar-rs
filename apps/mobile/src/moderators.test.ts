@@ -57,7 +57,7 @@ test("the desk's own profile parses before and after it is named", () => {
 
 test("an escrow order names the moderator the buyer chose, and an older order names none", () => {
   const order = (escrow: Record<string, unknown>) => parseBuyerOrder({ id: "order-1", created: 1, seller: "Marlow Goods", storeId: "aa", totalSats: 12_000, settlement: "escrow", status: "Awaiting vendor terms", lines: [{ listingHash: "bb", title: "Cup", quantity: 1, priceSats: 12_000 }], escrow }).escrow;
-  assert.deepEqual(order({ stage: "requested", moderatorFeeSats: 1500, moderator: { id, name: "Ines Varga", builtIn: false, profile: "00" } }), { moderator: { id, name: "Ines Varga", builtIn: false }, fundingSats: 0, timeoutHeight: 0, address: "", outpoint: "", signaturesRequired: 0, moderatorFeeSats: 1500 });
+  assert.deepEqual(order({ stage: "requested", moderatorFeeSats: 1500, moderator: { id, name: "Ines Varga", builtIn: false, profile: "00" } }), { stage: "requested", moderator: { id, name: "Ines Varga", builtIn: false }, fundingSats: 0, timeoutHeight: 0, address: "", outpoint: "", signaturesRequired: 0, moderatorFeeSats: 1500 });
   assert.equal(order({ stage: "requested", moderatorFeeSats: 1000 })?.moderator, undefined);
 });
 

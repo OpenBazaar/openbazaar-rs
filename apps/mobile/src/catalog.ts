@@ -280,6 +280,7 @@ export type DirectPayment = {
 
 export type EscrowReceipt = {
   rail?: "btc" | "xmr";
+  stage?: string;
   fundingSats: number;
   fundingPiconero?: string;
   fundingXmr?: string;
@@ -291,6 +292,7 @@ export type EscrowReceipt = {
   winner?: "buyer" | "vendor";
   fundingTxid?: string;
   releaseTxid?: string;
+  settlementTxid?: string;
   /** The fee in the chosen moderator's signed record, in sats. */
   moderatorFeeSats?: number;
   /** `filing`: paid by whoever opens a dispute. `ruling`: out of the escrow, on escrows from before filing fees. */
@@ -1299,12 +1301,14 @@ function parseEscrow(value: unknown): EscrowReceipt | null {
   // Awaiting vendor terms has no funding address yet. Once terms arrive, the shop shows QR and pay-from-node.
   return {
     ...(escrow.rail === "xmr" || escrow.rail === "btc" ? { rail: escrow.rail } : {}),
+    ...(typeof escrow.stage === "string" ? { stage: escrow.stage } : {}),
     ...(typeof escrow.fundingPiconero === "string" ? { fundingPiconero: escrow.fundingPiconero } : {}),
     ...(typeof escrow.fundingXmr === "string" ? { fundingXmr: escrow.fundingXmr } : {}),
     ...(typeof escrow.warning === "string" ? { warning: escrow.warning } : {}),
     ...(escrow.winner === "buyer" || escrow.winner === "vendor" ? { winner: escrow.winner } : {}),
     ...(typeof escrow.fundingTxid === "string" ? { fundingTxid: escrow.fundingTxid } : {}),
     ...(typeof escrow.releaseTxid === "string" ? { releaseTxid: escrow.releaseTxid } : {}),
+    ...(typeof escrow.settlementTxid === "string" ? { settlementTxid: escrow.settlementTxid } : {}),
     ...(moderator && typeof moderator.id === "string" ? { moderator: { id: moderator.id, name: typeof moderator.name === "string" ? moderator.name : "", builtIn: moderator.builtIn === true } } : {}),
     fundingSats: typeof escrow.fundingSats === "number" ? requiredNumber(escrow.fundingSats) : 0,
     timeoutHeight: typeof escrow.timeoutHeight === "number" ? requiredNumber(escrow.timeoutHeight) : 0,
