@@ -461,6 +461,18 @@ export function OrderPayment({
   const zcash = zcashDue(order.payment)
   const escrow = kind === 'escrow'
   const xmrEscrow = escrow && (order.escrow?.rail === 'xmr' || !!monero)
+  const xmrEscrowDue =
+    xmrEscrow && order.escrow?.address
+      ? {
+          network: (order.network === 'mainnet' ? 'mainnet' : 'stagenet') as 'stagenet' | 'mainnet',
+          subaddress: order.escrow.address,
+          remainingXmr: order.escrow.fundingXmr ?? '',
+          uri: `monero:${order.escrow.address}${order.escrow.fundingXmr ? `?tx_amount=${order.escrow.fundingXmr}` : ''}`,
+          awaiting: order.status === ORDER_STATUS.awaitingFunding,
+          confirmationsNeeded: 10,
+        }
+      : null
+  const xmrInfo = monero ?? xmrEscrowDue
   const payAddress = escrow ? order.escrow?.address : order.payment?.address
   const offerBitcoinPay = xmrEscrow ? false : canOfferBitcoinPay(order, kind, due)
   const [releasing, setReleasing] = useState(false)
@@ -688,17 +700,17 @@ export function OrderPayment({
       {escrow && order.status === ORDER_STATUS.awaitingTerms ? null : (kind === 'xmr' || xmrEscrow) ? (
         <>
           {view.progress && <p role='status'>{view.progress}</p>}
-          {monero && monero.awaiting && (order.status === ORDER_STATUS.awaitingPayment || (xmrEscrow && order.status === ORDER_STATUS.awaitingFunding)) && !order.payTxid ? (
+          {xmrInfo && xmrInfo.awaiting && (order.status === ORDER_STATUS.awaitingPayment || (xmrEscrow && order.status === ORDER_STATUS.awaitingFunding)) && !order.payTxid ? (
             <div className='ob-payment-options'>
-              <PaymentQr value={monero.uri} label='Monero payment QR code' />
-              <CopyPaymentValue label='Monero subaddress' value={monero.subaddress} />
-              <CopyPaymentValue label='Amount in XMR' value={monero.remainingXmr} />
+              <PaymentQr value={xmrInfo.uri} label='Monero payment QR code' />
+              <CopyPaymentValue label={xmrEscrow ? 'Monero escrow address' : 'Monero subaddress'} value={xmrInfo.subaddress} />
+              {xmrInfo.remainingXmr && <CopyPaymentValue label='Amount in XMR' value={xmrInfo.remainingXmr} />}
               <p className='ob-page-intro'>
-                Send only {monero.network} Monero to this subaddress. The QR code requests the remaining amount.
+                Send only {xmrInfo.network} Monero to this {xmrEscrow ? '2-of-3 escrow address' : 'subaddress'}. The QR code requests the remaining amount.
               </p>
               <ShieldedPay id={id} seller={order.seller} rail='xmr' paying={order.paying} disabled={!!order.payTxid} onDone={() => void resource.refresh()} />
             </div>
-          ) : monero ? null : (
+          ) : xmrInfo ? null : (
             <p className='ob-page-intro'>This Monero payment could not be read.</p>
           )}
         </>

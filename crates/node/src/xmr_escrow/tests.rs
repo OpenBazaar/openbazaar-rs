@@ -24,7 +24,7 @@ fn setup_xmr_market() -> (Market, Arc<MockChain>) {
     for node in [&market.buyer.node, &market.vendor.node, &market.moderator.node] {
         node.set_xmr_escrow_policy(policy);
         node.set_xmr_chain(xmr.clone()).unwrap();
-        node.set_fixed_rates(90_000, 40, Some(270));
+        let _ = node.set_fixed_rates(90_000, 40, Some(270));
         node.xmr_sync_once().unwrap();
     }
     // Enable Monero on Marlow Goods on both buyer and vendor nodes.
@@ -88,7 +88,7 @@ fn mainnet_refuses_monero_escrow() {
     let node = open_node(&dir.0, NetworkMode::Mainnet, &btc, 1, EscrowConfig::default());
     let xmr = Arc::new(MockChain::new(XmrNetwork::Mainnet));
     node.set_xmr_chain(xmr).unwrap();
-    node.set_fixed_rates(90_000, 40, Some(270));
+    let _ = node.set_fixed_rates(90_000, 40, Some(270));
     let (s, v) = place_xmr_escrow(&node, None);
     assert!(s.contains("400"), "{s} {v}");
     assert_eq!(v["error"], ESCROW_MAINNET_REFUSAL);

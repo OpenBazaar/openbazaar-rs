@@ -75,15 +75,16 @@ impl Node {
 
         let chain = self.xmr.chain().cloned().ok_or("Monero chain unavailable")?;
         let tip = chain.tip()?;
+        let created_height = tip.max(1);
         let policy = self.xmr_escrow_policy();
-        let funding_deadline_height = tip.saturating_add(policy.min_funding_window);
+        let funding_deadline_height = created_height.saturating_add(policy.min_funding_window);
         let dispute_deadline_height = funding_deadline_height.saturating_add(policy.min_delivery_window);
 
         let params = EscrowParams {
             network: xmr_net,
             order_id: mail.escrow,
             funding_piconero,
-            created_height: tip,
+            created_height,
             funding_deadline_height,
             dispute_deadline_height,
             buyer_payout,
