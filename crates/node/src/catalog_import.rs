@@ -796,34 +796,47 @@ fn format_price_decimal(minor: u64, currency: &str) -> String {
     }
 }
 
-fn map_category(raw: &str, default_category: &str, default_taxonomy: u16) -> (String, u16) {
+pub(crate) fn map_category(raw: &str, default_category: &str, default_taxonomy: u16) -> (String, u16) {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return (default_category.to_string(), default_taxonomy);
     }
     let lower = trimmed.to_ascii_lowercase();
-    let taxonomy = if lower.contains("card") || lower.contains("collectib") || lower.contains("toy") || lower.contains("funko") || lower.contains("trading") || lower.contains("pokemon") || lower.contains("magic") {
-        12 // Toys and hobbies / Collectibles
-    } else if lower.contains("shoe") || lower.contains("sneaker") || lower.contains("apparel") || lower.contains("cloth") || lower.contains("shirt") || lower.contains("jacket") || lower.contains("hoodie") || lower.contains("fashion") {
-        3 // Clothing and accessories
-    } else if lower.contains("electronic") || lower.contains("computer") || lower.contains("phone") || lower.contains("hardware") || lower.contains("audio") {
-        4 // Electronics
-    } else if lower.contains("home") || lower.contains("kitchen") || lower.contains("ceramic") || lower.contains("mug") || lower.contains("furniture") {
-        5 // Home and kitchen
-    } else if lower.contains("book") || lower.contains("comic") || lower.contains("manga") || lower.contains("magazine") {
-        2 // Books and media
-    } else if lower.contains("art") || lower.contains("print") || lower.contains("craft") || lower.contains("handmade") {
-        1 // Art and handmade
-    } else if lower.contains("sport") || lower.contains("outdoor") || lower.contains("fitness") {
-        11 // Sports and outdoors
-    } else if lower.contains("health") || lower.contains("beauty") {
-        6 // Health and beauty
-    } else if lower.contains("jewelry") || lower.contains("watch") {
-        7 // Jewelry and watches
-    } else if lower.contains("music") || lower.contains("vinyl") || lower.contains("instrument") {
-        10 // Music
-    } else if lower.contains("food") || lower.contains("coffee") || lower.contains("tea") || lower.contains("grocery") {
-        13 // Food and drink
+    let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let has = |terms: &[&str]| -> bool {
+        terms.iter().any(|t| words.iter().any(|w| *w == *t || (*w).strip_suffix('s') == Some(*t) || (*w).strip_suffix("es") == Some(*t)))
+    };
+    let exact = openbazaar_protocol::TAXONOMY.iter().find(|(_, name)| name.eq_ignore_ascii_case(trimmed)).map(|(id, _)| *id);
+    let taxonomy = if let Some(id) = exact {
+        id
+    } else if has(&["toy", "funko", "game"]) && !has(&["trading", "card"]) {
+        6
+    } else if has(&["card", "collectible", "collectibles", "collectib", "trading", "pokemon", "pokémon", "magic"]) {
+        2
+    } else if has(&["shoe", "sneaker", "apparel", "cloth", "clothing", "shirt", "t-shirt", "jacket", "hoodie", "fashion", "sweater"]) {
+        3
+    } else if has(&["electronic", "electronics", "computer", "phone", "hardware", "audio"]) {
+        4
+    } else if has(&["home", "kitchen", "ceramic", "mug", "furniture"]) {
+        5
+    } else if has(&["book", "comic", "manga", "magazine"]) {
+        1
+    } else if has(&["toy", "funko"]) {
+        6
+    } else if has(&["art", "print", "craft", "handmade"]) {
+        2
+    } else if has(&["sport", "outdoor", "fitness"]) {
+        7
+    } else if has(&["health", "beauty"]) {
+        8
+    } else if has(&["jewelry", "jewellery", "watch", "accessory", "accessories"]) {
+        9
+    } else if has(&["music", "vinyl", "instrument"]) {
+        10
+    } else if has(&["food", "coffee", "tea", "grocery"]) {
+        13
+    } else if has(&["tool", "supply", "supplies"]) {
+        11
     } else {
         default_taxonomy
     };

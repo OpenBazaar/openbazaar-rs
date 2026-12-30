@@ -3,7 +3,7 @@
 use serde_json::{json, Value};
 
 use crate::catalog_import::{
-    convert_image_for_media, html_to_plain_text, is_private_ip, parse_csv,
+    convert_image_for_media, html_to_plain_text, is_private_ip, map_category, parse_csv,
     parse_shopify_products_json_pages, validate_remote_url, ImportDefaults,
 };
 use crate::harness::{open_node, request, MockChain, TempDir};
@@ -492,3 +492,18 @@ fn html_strip_handles_scripts_styles_and_entities() {
     assert_eq!(out, "Hello & world\n- One\n- Two");
 }
 
+
+#[test]
+fn imported_categories_use_the_signed_taxonomy() {
+    let map = |raw: &str| map_category(raw, "Other", 15).1;
+    assert_eq!(map("Toys & Hobbies > Trading Cards"), 2);
+    assert_eq!(map("Toys"), 6);
+    assert_eq!(map("Sneakers"), 3);
+    assert_eq!(map("Books"), 1);
+    assert_eq!(map("Art"), 2);
+    assert_eq!(map("Sports"), 7);
+    assert_eq!(map("Beauty"), 8);
+    assert_eq!(map("Jewelry"), 9);
+    assert_eq!(map("Clothing and shoes"), 3);
+    assert_eq!(map("Unknown"), 15);
+}
