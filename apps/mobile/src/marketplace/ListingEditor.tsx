@@ -19,7 +19,7 @@ const MAX_TIERS = 4;
 // Section ids, in page order, and the section each field sits in.
 const BASICS = "ob-listing-details", PHOTOS = "ob-listing-photos", PRICING = "ob-listing-pricing", DISCOUNTS = "ob-listing-discounts", ITEM = "ob-listing-item", OPTIONS = "ob-listing-options", SHIPPING = "ob-listing-shipping", RETURNS = "ob-listing-returns", CONTENT = "ob-listing-content";
 const TITLE = "ob-f-title", CATEGORY = "ob-f-category", SUBCATEGORY = "ob-f-subcategory", CURRENCY = "ob-f-currency", PRICE = "ob-f-price", STOCK = "ob-f-stock", SHIP_FROM = "ob-f-ship-from", FLAT_SHIPPING = "ob-f-shipping";
-const SECTION_OF: Record<string, string> = { [TITLE]: BASICS, [CATEGORY]: BASICS, [SUBCATEGORY]: BASICS, [PHOTOS]: PHOTOS, [CURRENCY]: PRICING, [PRICE]: PRICING, [STOCK]: PRICING, [SHIP_FROM]: SHIPPING, [FLAT_SHIPPING]: SHIPPING };
+const SECTION_OF: Record<string, string> = { [TITLE]: BASICS, [CATEGORY]: BASICS, [SUBCATEGORY]: BASICS, [PHOTOS]: PHOTOS, [CURRENCY]: PRICING, [PRICE]: PRICING, [STOCK]: PRICING, [SHIP_FROM]: PRICING, [FLAT_SHIPPING]: SHIPPING };
 
 function formOf(draft: ListingDraft): Form {
   const sale = saleFieldsOf(draft.price, draft.commerce?.sale ?? null, draft.currency);
@@ -209,6 +209,7 @@ export function ListingEditor({ listing, savedDraft, rates, onSaved, onCancel }:
         <Field label="Price currency" error={at(CURRENCY)} hint={fiat ? null : "Sales, options, shipping services and returns need USD, EUR, GBP or JPY. Buyers pay in bitcoin either way."}><select id={CURRENCY} value={form.currency} onChange={e => set("currency", e.target.value as PriceCurrency)}>{PRICE_CURRENCIES.map(c => <option key={c} value={c}>{c === "SAT" ? "Bitcoin (sats)" : c}</option>)}</select></Field>
         <Field label={`Price (${unit})`} error={at(PRICE)} hint={satsHint(toMinorUnits(form.price, form.currency), form.currency, rates) ?? (fiat ? "Buyers pay the sats this is worth when they order." : "Buyers pay exactly this many sats.")}><input id={PRICE} inputMode="decimal" value={form.price} aria-invalid={at(PRICE) ? true : undefined} onChange={e => set("price", e.target.value)}/></Field>
         {variants ? <p className="ob-shipping-note">Stock is set for each variant under <a href={`#${OPTIONS}`}>Options</a>.</p> : <Field label="In stock" error={at(STOCK)}><WholeNumber id={STOCK} value={form.stock} max={1_000_000} invalid={Boolean(at(STOCK))} onChange={stock => set("stock", stock)}/></Field>}
+        {physical && <CountrySelect id={SHIP_FROM} label="Ships from" value={form.shipFrom} error={at(SHIP_FROM)} hint="Only the country is published." onChange={name => set("shipFrom", name)}/>}
         {fiat && <>
           <Field label="Availability"><select value={form.availability.kind} onChange={e => set("availability", { ...form.availability, kind: e.target.value })}><option value="in-stock">In stock</option><option value="pre-order">Pre-order</option><option value="made-to-order">Made to order</option><option value="away">Away</option></select></Field>
           {form.availability.kind === "pre-order" && <Field label="Ships on"><input type="date" value={form.availability.shipsOn} onChange={e => set("availability", { ...form.availability, shipsOn: e.target.value })}/></Field>}
@@ -260,7 +261,6 @@ export function ListingEditor({ listing, savedDraft, rates, onSaved, onCancel }:
       <legend>Shipping</legend>
       {sectionError(SHIPPING)}
       <div className="ob-field-grid">
-        <CountrySelect id={SHIP_FROM} label="Ships from" value={form.shipFrom} error={at(SHIP_FROM)} hint="Only the country is published." onChange={name => set("shipFrom", name)}/>
         {!services && <Field label={`Shipping (${unit})`} error={at(FLAT_SHIPPING)} hint="One flat price for a package. Leave empty for free shipping."><input id={FLAT_SHIPPING} inputMode="decimal" value={form.shipping} aria-invalid={at(FLAT_SHIPPING) ? true : undefined} onChange={e => set("shipping", e.target.value)}/></Field>}
       </div>
       {fiat && <ShippingServices commerce={commerce} onChange={setCommerce} currency={form.currency} packageFields={form} onPackage={change => patch(change)}/>}
