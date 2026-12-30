@@ -39,9 +39,9 @@ const LETTER_MAGIC: &[u8; 4] = b"OBXD";
 const LETTER_VERSION: u8 = 1;
 const RULING_MAGIC: &[u8; 4] = b"OBXG";
 const RULING_VERSION: u8 = 1;
-const CASE_SNAP_MAGIC: &[u8; 4] = b"OBMC";
+const CASE_SNAP_MAGIC: &[u8; 4] = b"OXMC";
 const CASE_SNAP_VERSION: u8 = 1;
-const RULED_SNAP_MAGIC: &[u8; 4] = b"OBMR";
+const RULED_SNAP_MAGIC: &[u8; 4] = b"OXMR";
 const RULED_SNAP_VERSION: u8 = 1;
 
 /// Moderator's long-term ruling-signing secret and XMR share-encryption secret.
