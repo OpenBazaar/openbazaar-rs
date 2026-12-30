@@ -125,6 +125,9 @@ impl Node {
                 sale["disputeFee"] = self.filer_fee_value(openbazaar_escrow::Party::Vendor, &id);
             }
         }
+        if let Some(list) = value["sales"].as_array_mut() {
+            list.extend(self.xmr_sales_values());
+        }
         value
     }
 

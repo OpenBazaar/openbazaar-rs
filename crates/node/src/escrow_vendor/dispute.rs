@@ -38,6 +38,9 @@ impl Node {
     /// Ask the moderator to rule for the vendor on a funded sale. Sending
     /// again while disputed sends a fresh letter.
     pub fn dispute_sale(&self, id: &str, body: &Value) -> Result<Value, PayError> {
+        if let Some(eid) = self.has_xmr_vendor_escrow(id) {
+            return self.dispute_xmr_sale(eid, body);
+        }
         if self.network != NetworkMode::Testnet4 {
             return Err(PayError::Invalid(ESCROW_MAINNET_REFUSAL.into()));
         }

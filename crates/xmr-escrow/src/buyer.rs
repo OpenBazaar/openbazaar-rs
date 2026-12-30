@@ -31,6 +31,10 @@ const OPEN_MAGIC: &[u8; 4] = b"OBXO";
 const OPEN_VERSION: u8 = 1;
 const CONFIRM_MAGIC: &[u8; 4] = b"OBXC";
 const CONFIRM_VERSION: u8 = 1;
+const AWAITING_SNAP_MAGIC: &[u8; 4] = b"OBBA";
+const AWAITING_SNAP_VERSION: u8 = 1;
+const BUYER_SNAP_MAGIC: &[u8; 4] = b"OBBE";
+const BUYER_SNAP_VERSION: u8 = 1;
 
 /// Round-1 message (Buyer -> Vendor).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -161,6 +165,24 @@ pub struct BuyerAwaitingReply {
 }
 
 impl BuyerAwaitingReply {
+    pub fn encode_snapshot(&self) -> Vec<u8> {
+        let mut w = Writer::new(AWAITING_SNAP_MAGIC, AWAITING_SNAP_VERSION);
+        self.params.write(&mut w);
+        self.local_policy.write(&mut w);
+        self.secret.write(&mut w);
+        w.finish()
+    }
+
+    pub fn decode_snapshot(bytes: &[u8]) -> Result<Self, Error> {
+        let mut r = Reader::new(bytes, AWAITING_SNAP_MAGIC, AWAITING_SNAP_VERSION)?;
+        let params = EscrowParams::read(&mut r)?;
+        let local_policy = Policy::read(&mut r)?;
+        let secret = PartySecret::read(&mut r)?;
+        r.finish()?;
+        let buyer_commit = secret.commitment();
+        Ok(Self { params, local_policy, secret, buyer_commit })
+    }
+
     /// Process [`VendorReply`]: verify vendor PoKs, vendor's `VEnc` for the moderator,
     /// `f_V(1)`, `a_V`, and the vendor's terms signature; sign the terms and finalize
     /// the buyer's 2-of-3 [`BuyerEscrow`] before any funding occurs.
@@ -237,6 +259,42 @@ pub struct BuyerEscrow {
 }
 
 impl BuyerEscrow {
+    pub fn encode_snapshot(&self) -> Vec<u8> {
+        let mut w = Writer::new(BUYER_SNAP_MAGIC, BUYER_SNAP_VERSION);
+        w.var(&self.signed.encode());
+        self.local_policy.write(&mut w);
+        self.secret.write(&mut w);
+        w.bytes(&self.share_scalar.to_bytes());
+        w.bytes(&self.view_secret.to_bytes());
+        self.vendor_mod_share.write(&mut w);
+        w.finish()
+    }
+
+    pub fn decode_snapshot(bytes: &[u8]) -> Result<Self, Error> {
+        let mut r = Reader::new(bytes, BUYER_SNAP_MAGIC, BUYER_SNAP_VERSION)?;
+        let signed = SignedTerms::decode(r.var(64 * 1024)?)?;
+        let local_policy = Policy::read(&mut r)?;
+        let secret = PartySecret::read(&mut r)?;
+        let share_scalar = crate::crypto::nonzero_scalar_from_bytes(&r.array()?)?;
+        let view_secret = crate::crypto::nonzero_scalar_from_bytes(&r.array()?)?;
+        let vendor_mod_share = VerifiableShare::read(&mut r)?;
+        r.finish()?;
+        let view_pair = build_view_pair(&signed.terms, view_secret.clone())?;
+        let threshold_keys = build_threshold_keys(&signed.terms, BUYER_PARTICIPANT, share_scalar.clone())?;
+        let address = escrow_address(&view_pair, signed.terms.params.network);
+        Ok(Self {
+            signed,
+            local_policy,
+            secret,
+            share_scalar,
+            view_secret,
+            view_pair,
+            address,
+            threshold_keys,
+            vendor_mod_share,
+        })
+    }
+
     pub fn signed_terms(&self) -> &SignedTerms {
         &self.signed
     }

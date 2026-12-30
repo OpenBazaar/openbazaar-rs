@@ -2,7 +2,7 @@ import { verifiedListings, verifiedStore, type StoreSummary } from "./records.ts
 import type { LabelerLabel } from "./safety/filter";
 import { hasSession, homeFetch, servedByHomeNode, servedByLocalShop, signedFetch, targetPrefix } from "./homeNode/transport.ts";
 import { lnBlockedReason, lnCatalogNetwork, lnStoreKeys, parseLnInvoice, type LnInvoice, type LnNetwork } from "./lightning.ts";
-import { xmrCatalogNetwork, type XmrNetwork } from "./xmr.ts";
+import { xmrCatalogEscrow, xmrCatalogNetwork, type XmrNetwork } from "./xmr.ts";
 import { parseCoins } from "./coins.ts";
 import { parseShipmentTracking, type ShipmentTracking } from "./shipment.ts";
 import { parseMessages, type OrderMessage } from "./messages.ts";
@@ -115,6 +115,8 @@ export type ShopCatalog = {
   lightningNetwork?: LnNetwork | null;
   /** The Monero network this node pays on (`stagenet` on test builds). */
   xmrNetwork?: XmrNetwork | null;
+  /** Whether Monero 2-of-3 moderated escrow is enabled on this node (stagenet/testnet4 only). */
+  xmrEscrow?: boolean;
   /** Coins this node uses. Missing means every coin stays on. */
   coins?: import("./coins.ts").CoinFlags;
 };
@@ -277,11 +279,20 @@ export type DirectPayment = {
 };
 
 export type EscrowReceipt = {
+  rail?: "btc" | "xmr";
+  stage?: string;
   fundingSats: number;
+  fundingPiconero?: string;
+  fundingXmr?: string;
   timeoutHeight: number;
   address: string;
   outpoint: string;
   signaturesRequired: number;
+  warning?: string;
+  winner?: "buyer" | "vendor";
+  fundingTxid?: string;
+  releaseTxid?: string;
+  settlementTxid?: string;
   /** The fee in the chosen moderator's signed record, in sats. */
   moderatorFeeSats?: number;
   /** `filing`: paid by whoever opens a dispute. `ruling`: out of the escrow, on escrows from before filing fees. */
@@ -1028,6 +1039,7 @@ export function parseCatalog(value: unknown): ShopCatalog {
     lightningBlocked: lnBlockedReason(record.lightning),
     lightningNetwork: lnCatalogNetwork(record.lightning),
     xmrNetwork: xmrCatalogNetwork(record.xmr),
+    xmrEscrow: xmrCatalogEscrow(record.xmr),
     coins,
   };
 }
@@ -1288,6 +1300,15 @@ function parseEscrow(value: unknown): EscrowReceipt | null {
   const moderator = escrow.moderator && typeof escrow.moderator === "object" ? (escrow.moderator as Record<string, unknown>) : null;
   // Awaiting vendor terms has no funding address yet. Once terms arrive, the shop shows QR and pay-from-node.
   return {
+    ...(escrow.rail === "xmr" || escrow.rail === "btc" ? { rail: escrow.rail } : {}),
+    ...(typeof escrow.stage === "string" ? { stage: escrow.stage } : {}),
+    ...(typeof escrow.fundingPiconero === "string" ? { fundingPiconero: escrow.fundingPiconero } : {}),
+    ...(typeof escrow.fundingXmr === "string" ? { fundingXmr: escrow.fundingXmr } : {}),
+    ...(typeof escrow.warning === "string" ? { warning: escrow.warning } : {}),
+    ...(escrow.winner === "buyer" || escrow.winner === "vendor" ? { winner: escrow.winner } : {}),
+    ...(typeof escrow.fundingTxid === "string" ? { fundingTxid: escrow.fundingTxid } : {}),
+    ...(typeof escrow.releaseTxid === "string" ? { releaseTxid: escrow.releaseTxid } : {}),
+    ...(typeof escrow.settlementTxid === "string" ? { settlementTxid: escrow.settlementTxid } : {}),
     ...(moderator && typeof moderator.id === "string" ? { moderator: { id: moderator.id, name: typeof moderator.name === "string" ? moderator.name : "", builtIn: moderator.builtIn === true } } : {}),
     fundingSats: typeof escrow.fundingSats === "number" ? requiredNumber(escrow.fundingSats) : 0,
     timeoutHeight: typeof escrow.timeoutHeight === "number" ? requiredNumber(escrow.timeoutHeight) : 0,
@@ -1334,4 +1355,9 @@ function parseTracking(order: Record<string, unknown>): OrderTracking {
     paying: order.paying === true,
     payError: typeof order.payError === "string" ? order.payError : null,
   };
+}
+
+/** Cooperatively release a funded escrow order to the seller. */
+export async function releaseOrder(id: string): Promise<void> {
+  await paired("/orders/" + encodeURIComponent(id) + "/release", { method: "POST" });
 }

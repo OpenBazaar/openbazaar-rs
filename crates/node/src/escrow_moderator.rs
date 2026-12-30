@@ -345,7 +345,7 @@ impl Node {
                 })
             })
             .collect();
-        json!({ "disputes": cases })
+        let mut all_cases = cases; all_cases.extend(self.xmr_disputes_values()); json!({ "disputes": all_cases })
     }
 
     /// The public rulings this node's own identity signed, as hex. The
@@ -378,6 +378,9 @@ impl Node {
 
     /// Rule on a reviewed letter and send the ruling to the party that wrote it.
     pub fn rule_dispute(&self, id: &str, body: &Value) -> Result<Value, PayError> {
+        if let Some(eid) = self.has_xmr_dispute(id) {
+            return self.rule_xmr_dispute(eid, body);
+        }
         self.lock.spend_key()?;
         let favor = favor_of(body)?;
         let escrow_id = parse_id(id).ok_or(PayError::NotFound)?;

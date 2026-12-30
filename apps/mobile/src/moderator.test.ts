@@ -106,3 +106,23 @@ test("the vendor is the seller in the app's words", () => {
   assert.equal(partyName("vendor"), "seller");
   assert.equal(partyName("buyer"), "buyer");
 });
+
+test("Monero escrow disputes parse with rail, fundingXmr, and reason fallback", () => {
+  const [dispute] = parseDisputes({
+    disputes: [{
+      id: "11".repeat(16),
+      rail: "xmr",
+      filedBy: "buyer",
+      reason: "Package never arrived.",
+      fundingXmr: "0.05",
+      fundingTxid: "aa".repeat(32),
+      ruled: false,
+    }],
+  });
+  assert.equal(dispute.rail, "xmr");
+  assert.equal(dispute.favors, "buyer");
+  assert.equal(dispute.memo, "Package never arrived.");
+  assert.equal(dispute.fundingXmr, "0.05");
+  assert.equal(dispute.outpoint, "aa".repeat(32));
+  assert.equal(dispute.ruled, false);
+});

@@ -12,6 +12,7 @@ import {
   ORDER_STATUS,
   orderPollingDone,
   ordersSettled,
+  orderStatusLabel,
   payKind,
   sellerZcashNote,
   zcashDue
@@ -211,4 +212,14 @@ test('a Zcash order keeps its shielded address, needs 30 confirmations, and does
   })
   assert.equal(unreadable.payment?.zcash, null, 'testnet4 is the bitcoin network, not a Zcash one')
   assert.equal(payKind(unreadable), 'zec', 'still not offered as bitcoin')
+})
+
+test('Monero escrow orders name the release or ruling, and Bitcoin escrow keeps its status', () => {
+  const parse = (escrow: Record<string, unknown>, status: string = ORDER_STATUS.settled) => parseBuyerOrder({ id: 'order-1', created: 1, seller: 'Marlow Goods', storeId: 'aa', totalSats: 12000, settlement: 'escrow', status, lines: [{ listingHash: 'bb', title: 'Cup', quantity: 1, priceSats: 12000 }], escrow })
+  assert.equal(orderStatusLabel(parse({ rail: 'xmr', stage: 'released', winner: 'vendor' })), 'Released to the seller')
+  assert.equal(orderStatusLabel(parse({ rail: 'xmr', stage: 'refunded', winner: 'buyer' })), 'Refunded to the buyer')
+  assert.equal(orderStatusLabel(parse({ rail: 'xmr', stage: 'paid', winner: 'vendor' })), 'Paid to the seller by moderator ruling')
+  assert.equal(orderStatusLabel(parse({ rail: 'xmr', stage: 'funded' }, ORDER_STATUS.funded)), ORDER_STATUS.funded)
+  assert.equal(orderStatusLabel(parse({ rail: 'btc', stage: 'released', winner: 'vendor' })), ORDER_STATUS.settled)
+  assert.equal(orderStatusLabel(parse({ stage: 'refunded', winner: 'buyer' })), ORDER_STATUS.settled)
 })

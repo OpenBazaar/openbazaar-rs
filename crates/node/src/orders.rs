@@ -315,6 +315,8 @@ impl Node {
             crate::checkout_terms::annotate_lines(&mut lines, &package.lines, plan.as_ref());
             let (payment, mut escrow) = if remote.is_some() {
                 (None, None)
+            } else if package.xmr && package.settlement == Settlement::Escrow {
+                (None, Some(self.xmr_escrow_request(total, &seller, listing.id().map(|id| id.0), package.moderator)?))
             } else if package.xmr {
                 (Some(self.xmr_payment(total, &seller)?), None)
             } else if package.ln {
@@ -365,7 +367,11 @@ impl Node {
                 self.deliver_remote_order(&id, url, &checkout_id, listing, &letter);
             }
             if package.settlement == Settlement::Escrow {
-                self.request_terms(&id, &mut escrow);
+                if package.xmr {
+                    self.request_xmr_terms(&id, &mut escrow);
+                } else {
+                    self.request_terms(&id, &mut escrow);
+                }
             }
             let mut order = json!({
                 "orderId": id,

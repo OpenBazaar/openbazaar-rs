@@ -28,6 +28,10 @@ use crate::{Error, Party};
 
 const REPLY_MAGIC: &[u8; 4] = b"OBXR";
 const REPLY_VERSION: u8 = 1;
+const AWAITING_SNAP_MAGIC: &[u8; 4] = b"OBVA";
+const AWAITING_SNAP_VERSION: u8 = 1;
+const VENDOR_SNAP_MAGIC: &[u8; 4] = b"OBVE";
+const VENDOR_SNAP_VERSION: u8 = 1;
 
 /// Round-2 message (Vendor -> Buyer).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,6 +162,27 @@ pub struct VendorAwaitingConfirm {
 }
 
 impl VendorAwaitingConfirm {
+    pub fn encode_snapshot(&self) -> Vec<u8> {
+        let mut w = Writer::new(AWAITING_SNAP_MAGIC, AWAITING_SNAP_VERSION);
+        w.var(&self.terms.encode());
+        w.bytes(&self.vendor_terms_sig);
+        self.local_policy.write(&mut w);
+        self.secret.write(&mut w);
+        self.buyer_mod_share.write(&mut w);
+        w.finish()
+    }
+
+    pub fn decode_snapshot(bytes: &[u8]) -> Result<Self, Error> {
+        let mut r = Reader::new(bytes, AWAITING_SNAP_MAGIC, AWAITING_SNAP_VERSION)?;
+        let terms = EscrowTerms::decode(r.var(64 * 1024)?)?;
+        let vendor_terms_sig = r.array()?;
+        let local_policy = Policy::read(&mut r)?;
+        let secret = PartySecret::read(&mut r)?;
+        let buyer_mod_share = VerifiableShare::read(&mut r)?;
+        r.finish()?;
+        Ok(Self { terms, vendor_terms_sig, local_policy, secret, buyer_mod_share })
+    }
+
     /// Verify `a_B`, `f_B(2)`, and `buyer_terms_sig`, then finalize [`VendorEscrow`].
     pub fn finish(self, confirm: &BuyerConfirm) -> Result<VendorEscrow, Error> {
         verify_view_half(&confirm.buyer_view_half, &self.terms.buyer_commit)?;
@@ -210,6 +235,42 @@ pub struct VendorEscrow {
 }
 
 impl VendorEscrow {
+    pub fn encode_snapshot(&self) -> Vec<u8> {
+        let mut w = Writer::new(VENDOR_SNAP_MAGIC, VENDOR_SNAP_VERSION);
+        w.var(&self.signed.encode());
+        self.local_policy.write(&mut w);
+        self.secret.write(&mut w);
+        w.bytes(&self.share_scalar.to_bytes());
+        w.bytes(&self.view_secret.to_bytes());
+        self.buyer_mod_share.write(&mut w);
+        w.finish()
+    }
+
+    pub fn decode_snapshot(bytes: &[u8]) -> Result<Self, Error> {
+        let mut r = Reader::new(bytes, VENDOR_SNAP_MAGIC, VENDOR_SNAP_VERSION)?;
+        let signed = SignedTerms::decode(r.var(64 * 1024)?)?;
+        let local_policy = Policy::read(&mut r)?;
+        let secret = PartySecret::read(&mut r)?;
+        let share_scalar = crate::crypto::nonzero_scalar_from_bytes(&r.array()?)?;
+        let view_secret = crate::crypto::nonzero_scalar_from_bytes(&r.array()?)?;
+        let buyer_mod_share = VerifiableShare::read(&mut r)?;
+        r.finish()?;
+        let view_pair = build_view_pair(&signed.terms, view_secret.clone())?;
+        let threshold_keys = build_threshold_keys(&signed.terms, VENDOR_PARTICIPANT, share_scalar.clone())?;
+        let address = escrow_address(&view_pair, signed.terms.params.network);
+        Ok(Self {
+            signed,
+            local_policy,
+            secret,
+            share_scalar,
+            view_secret,
+            view_pair,
+            address,
+            threshold_keys,
+            buyer_mod_share,
+        })
+    }
+
     pub fn signed_terms(&self) -> &SignedTerms {
         &self.signed
     }

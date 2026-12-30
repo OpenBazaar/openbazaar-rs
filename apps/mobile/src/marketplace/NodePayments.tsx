@@ -8,7 +8,7 @@ import {
 } from 'react'
 import QRCode from 'qrcode'
 import {
-  fetchOrder,
+  fetchOrder, releaseOrder,
   fetchOrders,
   type BuyerOrder,
   type CurrencyCode,
@@ -460,8 +460,23 @@ export function OrderPayment({
   const monero = moneroDue(order.payment)
   const zcash = zcashDue(order.payment)
   const escrow = kind === 'escrow'
+  const xmrEscrow = escrow && (order.escrow?.rail === 'xmr' || !!monero)
+  const xmrEscrowDue =
+    xmrEscrow && order.escrow?.address
+      ? {
+          network: (order.network === 'mainnet' ? 'mainnet' : 'stagenet') as 'stagenet' | 'mainnet',
+          subaddress: order.escrow.address,
+          remainingXmr: order.escrow.fundingXmr ?? '',
+          uri: `monero:${order.escrow.address}${order.escrow.fundingXmr ? `?tx_amount=${order.escrow.fundingXmr}` : ''}`,
+          awaiting: order.status === ORDER_STATUS.awaitingFunding,
+          confirmationsNeeded: 10,
+        }
+      : null
+  const xmrInfo = monero ?? xmrEscrowDue
   const payAddress = escrow ? order.escrow?.address : order.payment?.address
-  const offerBitcoinPay = canOfferBitcoinPay(order, kind, due)
+  const offerBitcoinPay = xmrEscrow ? false : canOfferBitcoinPay(order, kind, due)
+  const [releasing, setReleasing] = useState(false)
+  const [releaseError, setReleaseError] = useState('')
   const directWarning = directPayWarning(order, kind)
   const net = network.data?.network
   const orderNetwork = order.network ?? order.payment?.network
@@ -583,7 +598,7 @@ export function OrderPayment({
       aria-label={`Payment for ${order.seller}`}
     >
       <div className='ob-payment-progress' aria-live='polite'>
-        {(!hideStatus || order.status !== initial.status) && <strong>{order.status}</strong>}
+        {(!hideStatus || order.status !== initial.status) && <strong>{xmrEscrow && order.escrow?.stage === 'released' ? 'Released to the seller' : xmrEscrow && order.escrow?.winner === 'buyer' ? 'Refunded to the buyer' : xmrEscrow && order.escrow?.winner === 'vendor' ? 'Paid to the seller by moderator ruling' : order.status}</strong>}
         {monero ? (
           <span>
             Received {monero.receivedXmr} / {monero.amountXmr} XMR
@@ -591,6 +606,10 @@ export function OrderPayment({
         ) : zcash ? (
           <span>
             Received {zcash.receivedZec} / {zcash.amountZec} ZEC
+          </span>
+        ) : xmrEscrow ? (
+          <span>
+            {order.escrow?.fundingXmr ? `${order.escrow.fundingXmr} XMR in escrow` : 'Monero escrow'}
           </span>
         ) : !fulfilled || order.receivedSats > 0 ? (
           <span>
@@ -640,6 +659,38 @@ export function OrderPayment({
               Moderator fee {order.escrow.moderatorFeeSats.toLocaleString()} sats, paid from the escrow to the moderator key in the terms.
             </p>
           ) : null}
+          {xmrEscrow && order.escrow?.warning ? (
+            <p role='note' className='ob-settings-footnote'>
+              {order.escrow.warning}
+            </p>
+          ) : null}
+          {xmrEscrow && order.status === ORDER_STATUS.funded && 'checkoutId' in order ? (
+            <div className='ob-payment-options'>
+              <button
+                type='button'
+                className='ob-primary'
+                disabled={releasing}
+                onClick={async () => {
+                  setReleasing(true)
+                  setReleaseError('')
+                  try {
+                    await releaseOrder(id)
+                    void resource.refresh()
+                  } catch (err) {
+                    setReleaseError(err instanceof Error ? err.message : 'Could not release escrow funds.')
+                  } finally {
+                    setReleasing(false)
+                  }
+                }}
+              >
+                {releasing ? 'Releasing funds…' : 'Release funds to seller'}
+              </button>
+              {releaseError && <p role='alert' className='ob-form-error'>{releaseError}</p>}
+            </div>
+          ) : null}
+          {xmrEscrow && (order.escrow?.releaseTxid || order.escrow?.settlementTxid) ? (
+            <CopyPaymentValue label='Settlement txid' value={order.escrow.releaseTxid || order.escrow.settlementTxid || ''} />
+          ) : null}
           {order.escrow && 'checkoutId' in order ? (
             <DisputePanel id={id} status={order.status} escrow={order.escrow} onChange={() => void resource.refresh()} />
           ) : null}
@@ -650,26 +701,26 @@ export function OrderPayment({
           )}
         </>
       ) : null}
-      {escrow && order.status === ORDER_STATUS.awaitingTerms ? null : kind === 'xmr' ? (
+      {escrow && order.status === ORDER_STATUS.awaitingTerms ? null : (kind === 'xmr' || xmrEscrow) ? (
         <>
-          {view.progress && <p role='status'>{view.progress}</p>}
-          {monero && monero.awaiting && order.status === ORDER_STATUS.awaitingPayment && !order.payTxid ? (
+          {view.progress && !xmrEscrow && <p role='status'>{view.progress}</p>}
+          {xmrInfo && xmrInfo.awaiting && (order.status === ORDER_STATUS.awaitingPayment || (xmrEscrow && order.status === ORDER_STATUS.awaitingFunding)) && !order.payTxid ? (
             <div className='ob-payment-options'>
-              <PaymentQr value={monero.uri} label='Monero payment QR code' />
-              <CopyPaymentValue label='Monero subaddress' value={monero.subaddress} />
-              <CopyPaymentValue label='Amount in XMR' value={monero.remainingXmr} />
+              <PaymentQr value={xmrInfo.uri} label='Monero payment QR code' />
+              <CopyPaymentValue label={xmrEscrow ? 'Monero escrow address' : 'Monero subaddress'} value={xmrInfo.subaddress} />
+              {xmrInfo.remainingXmr && <CopyPaymentValue label='Amount in XMR' value={xmrInfo.remainingXmr} />}
               <p className='ob-page-intro'>
-                Send only {monero.network} Monero to this subaddress. The QR code requests the remaining amount.
+                Send only {xmrInfo.network} Monero to this {xmrEscrow ? '2-of-3 escrow address' : 'subaddress'}. The QR code requests the remaining amount.
               </p>
               <ShieldedPay id={id} seller={order.seller} rail='xmr' paying={order.paying} disabled={!!order.payTxid} onDone={() => void resource.refresh()} />
             </div>
-          ) : monero ? null : (
+          ) : xmrInfo ? null : (
             <p className='ob-page-intro'>This Monero payment could not be read.</p>
           )}
         </>
       ) : kind === 'zec' ? (
         <>
-          {view.progress && <p role='status'>{view.progress}</p>}
+          {view.progress && !xmrEscrow && <p role='status'>{view.progress}</p>}
           {zcash?.expired ? (
             <p className='ob-form-error' role='alert'>
               This Zcash quote has expired. Do not pay it. Place the order again for a new one.
@@ -705,7 +756,7 @@ export function OrderPayment({
               {network.error || wallet.error}
             </p>
           )}
-          {view.progress && <p role='status'>{view.progress}</p>}
+          {view.progress && !xmrEscrow && <p role='status'>{view.progress}</p>}
           {offerBitcoinPay && (
             <div className='ob-payment-options'>
               <div className='ob-pay-wallet'>

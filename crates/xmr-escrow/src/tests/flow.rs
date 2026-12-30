@@ -803,3 +803,36 @@ fn moderator_reconstructed_key_image_matches_frostlass_tx_and_rejects_tampered_l
     );
 }
 
+
+
+#[test]
+fn snapshots_roundtrip_across_all_escrow_stages_and_complete_dispute_spend() {
+    let mut fx = Harness::setup(2_000_000_000);
+    let buyer_snap = fx.buyer.encode_snapshot();
+    fx.buyer = BuyerEscrow::decode_snapshot(&buyer_snap).unwrap();
+    let vendor_snap = fx.vendor.encode_snapshot();
+    fx.vendor = VendorEscrow::decode_snapshot(&vendor_snap).unwrap();
+
+    let (buyer_scan, _) = fx.fund_and_confirm(&[2_000_000_000]);
+    fx.advance_past_funding_deadline();
+
+    let letter = fx.buyer.build_dispute_letter(&buyer_scan, b"never arrived").unwrap();
+    let case = Moderator::verify_letter(&fx.mod_keys, &fx.mod_record, &letter, &fx.chain).unwrap();
+    let case_snap = case.encode_snapshot();
+    let case = crate::ModeratorCase::decode_snapshot(&case_snap).unwrap();
+    assert_eq!(case.memo(), b"never arrived");
+
+    let store = MemoryRulingStore::default();
+    let (ruled, ruling) = case.rule(&fx.mod_keys, Party::Buyer, &store).unwrap();
+    ruling.verify().unwrap();
+    let ruled_snap = ruled.encode_snapshot();
+    let ruled = crate::ModeratorRuledCase::decode_snapshot(&ruled_snap).unwrap();
+
+    let proposal = fx.buyer.propose_spend(&buyer_scan, Party::Buyer, 1, &fx.chain).unwrap();
+    let (b_pre, b_pre_msg) = fx.buyer.start_spend(&buyer_scan, &proposal, Party::Buyer, MODERATOR_PARTICIPANT).unwrap();
+    let (m_pre, m_pre_msg) = ruled.cosign_spend(&proposal).unwrap();
+    let (b_share_state, _b_share) = b_pre.sign(&m_pre_msg).unwrap();
+    let (_m_share_state, m_share) = m_pre.sign(&b_pre_msg).unwrap();
+    let tx = b_share_state.complete(&m_share).unwrap();
+    verify_clsags(&tx, &proposal);
+}

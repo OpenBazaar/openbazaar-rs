@@ -35,6 +35,9 @@ pub(crate) enum Role {
     Moderator,
     /// A party's side of a v5 filing fee ([`crate::escrow_dispute_fee`]).
     Filer,
+    XmrBuyer,
+    XmrVendor,
+    XmrModerator,
 }
 
 impl Role {
@@ -44,6 +47,9 @@ impl Role {
             Role::Vendor => "vendor",
             Role::Moderator => "moderator",
             Role::Filer => "filer",
+            Role::XmrBuyer => "xmr-buyer",
+            Role::XmrVendor => "xmr-vendor",
+            Role::XmrModerator => "xmr-moderator",
         }
     }
 }
@@ -56,7 +62,7 @@ pub(crate) struct EscrowStore {
 impl EscrowStore {
     pub(crate) fn open(data_dir: &Path, vault: Vault) -> Result<Self, Error> {
         let dir = data_dir.join("escrow");
-        for role in [Role::Buyer, Role::Vendor, Role::Moderator, Role::Filer] {
+        for role in [Role::Buyer, Role::Vendor, Role::Moderator, Role::Filer, Role::XmrBuyer, Role::XmrVendor, Role::XmrModerator] {
             fs::create_dir_all(dir.join(role.dir())).map_err(|err| Error::Detail(err.to_string()))?;
         }
         Ok(Self { dir, vault })

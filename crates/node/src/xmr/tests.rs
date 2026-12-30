@@ -111,7 +111,7 @@ fn each_order_gets_its_own_subaddress_and_an_exact_price_in_piconero() {
     assert_eq!(seen.len(), 3, "a subaddress is never handed out twice, across restarts too");
 
     let (_, catalog) = request(&node, "GET", "/catalog", "");
-    assert_eq!(catalog["xmr"], json!({"enabled": true, "network": "stagenet"}));
+    assert_eq!(catalog["xmr"], json!({"enabled": true, "network": "stagenet", "escrow": true}));
     let accepts = |seller: &str| catalog["listings"].as_array().unwrap().iter().find(|listing| listing["seller"] == seller).unwrap()["acceptsXmr"].clone();
     assert_eq!(accepts("Marlow Goods"), true);
     assert_eq!(accepts("Hale Paper"), false);
@@ -162,7 +162,7 @@ fn escrow_stores_that_do_not_accept_it_and_missing_prices_refuse_monero() {
         assert!(status.contains("400"), "{status} {value}");
         value["error"].as_str().unwrap().to_string()
     };
-    assert_eq!(refused(&node, "Paperback novel", "Marlow Goods", "escrow", "xmr"), super::checkout::ESCROW_IS_BITCOIN_ONLY);
+    assert!(refused(&node, "Letterpress cards", "Hale Paper", "escrow", "xmr").contains("does not accept Monero"));
     assert!(refused(&node, "Letterpress cards", "Hale Paper", "direct", "xmr").contains("does not accept Monero"));
     assert!(refused(&node, "Paperback novel", "Marlow Goods", "direct", "eth").contains("btc, xmr, ln, or zec"));
     node.xmr.rate = super::rate::XmrRate::new(Egress { proxy: None, live_rates: false });

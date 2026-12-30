@@ -26,7 +26,7 @@ export async function startMonerod() {
   const dir = await mkdtemp(join(tmpdir(), 'ob-ui-monerod-'))
   const [rpcPort, p2pPort] = [await freePort(), await freePort()]
   const child = spawn(exe, [
-    '--stagenet', '--offline', `--data-dir=${dir}`, '--rpc-bind-ip=127.0.0.1', `--rpc-bind-port=${rpcPort}`, `--p2p-bind-port=${p2pPort}`,
+    '--stagenet', '--offline', '--fixed-difficulty', '1', `--data-dir=${dir}`, '--rpc-bind-ip=127.0.0.1', `--rpc-bind-port=${rpcPort}`, `--p2p-bind-port=${p2pPort}`,
     '--non-interactive', '--no-igd', '--disable-dns-checkpoints', '--no-zmq', '--log-level=0'
   ], { stdio: 'ignore' })
   const url = `http://127.0.0.1:${rpcPort}`

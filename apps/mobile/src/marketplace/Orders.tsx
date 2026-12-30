@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import type { BuyerOrder, CurrencyCode, RateTable } from "../catalog";
 import { fetchOrders, onThisComputer, shopPairingMessage } from "../catalog";
 import { pairingKind, pairingOrdersText } from "../pairingUi";
-import { ordersSettled } from "../orderState";
+import { ordersSettled, orderStatusLabel } from "../orderState";
 import { orderTime, sameOrderSnapshot } from "../orderList";
 import { useNodeResource } from "../useNodeResource";
 import { Empty, Icon, Money, Payment } from "./Marketplace";
@@ -29,6 +29,7 @@ function orderRailLabel(order: BuyerOrder): string | undefined {
   if (order.payment?.ln) return "Lightning";
   if (order.payment?.rail === "xmr") return "Monero";
   if (order.payment?.rail === "zec") return "Zcash";
+  if (order.escrow?.rail === "xmr") return "Monero";
   if (order.payment || order.settlement === "escrow") return "Bitcoin";
   return undefined;
 }
@@ -57,6 +58,7 @@ function PurchaseDetail({ order, rates, currency, onChange, onOpenChat }: { orde
   const rail = orderRailLabel(order);
   const title = order.lines.map(line => line.title).join(", ") || `Order #${order.id.slice(0, 8)}`;
   const attention = orderNeedsAttention(order);
+  const statusLabel = orderStatusLabel(order);
   return (
     <div className="ob-order-detail-body ob-purchase-detail">
       <header className="ob-order-detail-header">
@@ -71,12 +73,12 @@ function PurchaseDetail({ order, rates, currency, onChange, onOpenChat }: { orde
           <h1>{title}</h1>
         </div>
         <div className="ob-order-detail-summary-meta">
-          <span className={`ob-order-status ${attention ? "is-actionable" : ""}`}>{order.status}</span>
+          <span className={`ob-order-status ${attention ? "is-actionable" : ""}`}>{statusLabel}</span>
           <Money sats={order.totalSats} rates={rates} currency={currency}/>
         </div>
       </header>
       <div className="ob-order-next">
-        <h2>{order.status}</h2>
+        <h2>{statusLabel}</h2>
         <p>{nextStep(order)}</p>
       </div>
       <div className="ob-order-detail-grid">
@@ -155,7 +157,7 @@ export function Orders({ rates, currency, onBrowse, selectedOrderId = null, unre
             subtitle: order.seller,
             created: order.created,
             amount: order.totalSats,
-            status: order.status,
+            status: orderStatusLabel(order),
             rail: orderRailLabel(order),
             hint: order.remote?.returnCase ? `${nextStep(order)} ${returnStateLabel(order.remote.returnCase.state)}.` : nextStep(order),
             attention: orderNeedsAttention(order),

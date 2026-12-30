@@ -16,7 +16,7 @@ export function useModeratorStyles() {
 /** What a seller or buyer compares moderators on: the key, the fee, and the verified track record. */
 export function ModeratorSummary({ moderator }: { moderator: KnownModerator }) {
   return <div className="ob-moderator-summary">
-    <strong>{moderator.name || "Unnamed moderator"}{moderator.builtIn && <span className="ob-moderator-badge">Built-in test moderator</span>}</strong>
+    <strong>{moderator.name || "Unnamed moderator"}{moderator.builtIn && <span className="ob-moderator-badge">Built-in test moderator</span>}{moderator.xmrEscrow && <span className="ob-moderator-badge">Monero escrow</span>}</strong>
     <span className="ob-moderator-facts"><span>{feeText(moderator)}</span><span>Key <code title={moderator.id}>{shortKey(moderator.id)}</code></span>{moderator.languages.length > 0 && <span>{moderator.languages.join(", ")}</span>}</span>
     <span className="ob-moderator-track">{trackRecordText(moderator)}</span>
     {moderator.description && <p>{moderator.description}</p>}

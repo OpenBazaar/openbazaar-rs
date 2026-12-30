@@ -11,6 +11,8 @@ import {
   parseXmrTerms,
   parseXmrWallet,
   railFor,
+  xmrCatalogEscrow,
+  xmrEscrowNote,
   xmrCatalogNetwork,
   xmrCheckoutNote,
 } from "./xmr.ts";
@@ -121,4 +123,12 @@ test("checkout names Monero stagenet and says there is no escrow", () => {
   assert.match(stagenet, /no escrow/);
   assert.match(stagenet, /Experimental/);
   assert.doesNotMatch(xmrCheckoutNote("mainnet"), /stagenet/);
+});
+
+test("railFor allows Monero escrow when stagenet/testnet4 escrow is enabled", () => {
+  assert.equal(railFor("escrow", "xmr", true, true), "xmr");
+  assert.throws(() => railFor("escrow", "xmr", false, true), /does not accept Monero/);
+  assert.equal(xmrCatalogEscrow({ network: "stagenet", escrow: true }), true);
+  assert.equal(xmrCatalogEscrow({ network: "mainnet", escrow: false }), false);
+  assert.match(xmrEscrowNote("stagenet"), /No automatic timeout refund/);
 });

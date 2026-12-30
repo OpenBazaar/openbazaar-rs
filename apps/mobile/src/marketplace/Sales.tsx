@@ -15,6 +15,7 @@ import { CARRIER_OPTIONS } from "../shipment";
 import { TrackingTimeline } from "./TrackingTimeline";
 import { MessageThread } from "./MessageThread";
 import { ReturnCase } from "./ReturnCase";
+import { XmrEscrowSales } from "./XmrEscrowSales";
 
 
 /** Sales, polled while the node is a store. Calls `onNew` once for each sale that appears. */
@@ -243,7 +244,7 @@ export function Sales({ sales, rates, currency, onSeen, selectedSaleId = null, u
   });
   return <section className="ob-orders ob-sales ob-order-center">
     <PageHeading title="Sales" action={<button aria-label="Refresh sales" className="ob-secondary" disabled={sales.loading} onClick={() => void sales.refresh()}>Refresh</button>}/>
-    <nav className="ob-sales-views" aria-label="Sales views"><button aria-current={view === "orders" ? "page" : undefined} onClick={() => setView("orders")}>Orders</button><button aria-current={view === "offers" ? "page" : undefined} onClick={() => setView("offers")}>Offers</button></nav>
+    <XmrEscrowSales/><nav className="ob-sales-views" aria-label="Sales views"><button aria-current={view === "orders" ? "page" : undefined} onClick={() => setView("orders")}>Orders</button><button aria-current={view === "offers" ? "page" : undefined} onClick={() => setView("offers")}>Offers</button></nav>
     {sales.error && <p className="ob-form-error" role="alert">{sales.error}</p>}
     {view === "offers" ? <><h2 className="ob-offers-title">Offers</h2><OfferInbox showEmpty/></>
       : sales.loading && !sales.data ? <p role="status">Loading sales…</p>

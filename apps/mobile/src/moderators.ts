@@ -27,6 +27,8 @@ export type KnownModerator = {
   builtIn: boolean;
   /** Whether this node's stores accept it. */
   accepted: boolean;
+  /** Whether this moderator publishes a Monero FROSTLASS escrow record. */
+  xmrEscrow?: boolean;
   /** `null`: nothing verified has been counted. */
   trackRecord: TrackRecord | null;
 };
@@ -79,6 +81,7 @@ function parseModerator(value: unknown): KnownModerator {
     address: typeof r.address === "string" ? r.address : null,
     builtIn: r.builtIn === true,
     accepted: r.accepted === true,
+    ...(r.xmrEscrow === true ? { xmrEscrow: true } : {}),
     trackRecord: track ? { rulings: count(track.rulings), stores: count(track.stores), checkedAt: count(track.checkedAt), cases: casesOf(track.cases) } : null,
   };
 }

@@ -23,7 +23,7 @@ async function mock(page: Page, data: ReturnType<typeof fixtures>) {
   await page.route('**/wallet',route=>route.fulfill({json:{network:'testnet4',balance:{totalSats:0,spendableSats:0,confirmedSats:0,pendingSats:0},receiveAddress:'tb1p'+'q'.repeat(58),lastSync:null,syncError:null,activity:[]}}))
   await page.route('**/offers', route => route.fulfill({ json: { offers: [] } }))
   let requests = 0
-  await page.route('**/sales', route => { requests++; return route.fulfill({ json: { sales: data.sales } }) })
+  await page.route(url => url.pathname === '/sales', route => { requests++; return route.fulfill({ json: { sales: data.sales } }) })
   return () => requests
 }
 for (const width of [320, 1366]) test(`1,000 orders remain navigable at ${width}px`, async ({ page }, info) => {

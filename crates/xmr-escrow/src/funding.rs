@@ -66,6 +66,49 @@ impl FundingScan {
     pub fn wallet_outputs(&self) -> Vec<WalletOutput> {
         self.outputs.iter().map(|c| c.output.clone()).collect()
     }
+
+    pub(crate) fn write(&self, w: &mut Writer) {
+        w.u64(self.total_piconero);
+        w.u64(self.first_height);
+        w.u64(self.tip);
+        w.bytes(&self.funding_id);
+        w.u32(self.outputs.len() as u32);
+        for c in &self.outputs {
+            w.u64(c.height);
+            w.var(&c.output.serialize());
+        }
+    }
+
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, Error> {
+        let total_piconero = r.u64()?;
+        let first_height = r.u64()?;
+        let tip = r.u64()?;
+        let funding_id = r.array()?;
+        let count = r.u32()? as usize;
+        if count == 0 || count > MAX_ESCROW_INPUTS {
+            return Err(Error::Malformed);
+        }
+        let mut outputs = Vec::with_capacity(count);
+        for _ in 0..count {
+            let height = r.u64()?;
+            let mut slice = r.var(1 << 16)?;
+            let output = WalletOutput::read(&mut slice).map_err(|_| Error::Malformed)?;
+            if !slice.is_empty() {
+                return Err(Error::Malformed);
+            }
+            outputs.push(ConfirmedOutput { height, output });
+        }
+        if funding_digest(&outputs) != funding_id {
+            return Err(Error::Malformed);
+        }
+        Ok(Self {
+            outputs,
+            total_piconero,
+            first_height,
+            tip,
+            funding_id,
+        })
+    }
 }
 
 /// Scan `from_height..=to_height` on `chain` with `view_pair` for confirmed, unlocked outputs.

@@ -39,6 +39,10 @@ const LETTER_MAGIC: &[u8; 4] = b"OBXD";
 const LETTER_VERSION: u8 = 1;
 const RULING_MAGIC: &[u8; 4] = b"OBXG";
 const RULING_VERSION: u8 = 1;
+const CASE_SNAP_MAGIC: &[u8; 4] = b"OXMC";
+const CASE_SNAP_VERSION: u8 = 1;
+const RULED_SNAP_MAGIC: &[u8; 4] = b"OXMR";
+const RULED_SNAP_VERSION: u8 = 1;
 
 /// Moderator's long-term ruling-signing secret and XMR share-encryption secret.
 #[derive(Zeroize, ZeroizeOnDrop)]
@@ -60,6 +64,12 @@ impl ModeratorKeys {
             ruling_secret,
             encryption_secret,
         }
+    }
+
+    pub fn from_seed(seed: &[u8]) -> Result<Self, Error> {
+        let ruling_secret = crate::crypto::tagged_scalar("ob-xmr-escrow/mod-ruling/v1", &[seed]);
+        let encryption_secret = crate::crypto::tagged_scalar("ob-xmr-escrow/mod-encryption/v1", &[seed]);
+        Self::from_scalars(ruling_secret, encryption_secret)
     }
 
     pub fn from_scalars(ruling_secret: Scalar, encryption_secret: Scalar) -> Result<Self, Error> {
@@ -279,6 +289,7 @@ pub struct ModeratorCase {
     claimant: Party,
     memo: Vec<u8>,
     funding: FundingScan,
+    share_scalar: Zeroizing<Scalar>,
     view_secret: Zeroizing<Scalar>,
     view_pair: ViewPair,
     threshold_keys: ThresholdKeys<Ed25519>,
@@ -286,6 +297,53 @@ pub struct ModeratorCase {
 }
 
 impl ModeratorCase {
+    pub fn encode_snapshot(&self) -> Vec<u8> {
+        let mut w = Writer::new(CASE_SNAP_MAGIC, CASE_SNAP_VERSION);
+        w.var(&self.signed.encode());
+        w.u8(self.claimant as u8);
+        w.var(&self.memo);
+        self.funding.write(&mut w);
+        w.bytes(&self.share_scalar.to_bytes());
+        w.bytes(&self.view_secret.to_bytes());
+        w.u32(self.reconstructed_key_images.len() as u32);
+        for ki in &self.reconstructed_key_images {
+            w.bytes(ki);
+        }
+        w.finish()
+    }
+
+    pub fn decode_snapshot(bytes: &[u8]) -> Result<Self, Error> {
+        let mut r = Reader::new(bytes, CASE_SNAP_MAGIC, CASE_SNAP_VERSION)?;
+        let signed = SignedTerms::decode(r.var(64 * 1024)?)?;
+        let claimant = Party::from_u8(r.u8()?)?;
+        let memo = r.var(MEMO_MAX)?.to_vec();
+        let funding = FundingScan::read(&mut r)?;
+        let share_scalar = crate::crypto::nonzero_scalar_from_bytes(&r.array()?)?;
+        let view_secret = crate::crypto::nonzero_scalar_from_bytes(&r.array()?)?;
+        let ki_count = r.u32()? as usize;
+        if ki_count > MAX_ESCROW_INPUTS {
+            return Err(Error::Malformed);
+        }
+        let mut reconstructed_key_images = Vec::with_capacity(ki_count);
+        for _ in 0..ki_count {
+            reconstructed_key_images.push(r.array()?);
+        }
+        r.finish()?;
+        let view_pair = build_view_pair(&signed.terms, view_secret.clone())?;
+        let threshold_keys = build_threshold_keys(&signed.terms, MODERATOR_PARTICIPANT, share_scalar.clone())?;
+        Ok(Self {
+            signed,
+            claimant,
+            memo,
+            funding,
+            share_scalar,
+            view_secret,
+            view_pair,
+            threshold_keys,
+            reconstructed_key_images,
+        })
+    }
+
     pub fn signed_terms(&self) -> &SignedTerms {
         &self.signed
     }
@@ -340,6 +398,7 @@ impl ModeratorCase {
                 signed: self.signed,
                 winner,
                 funding: self.funding,
+                share_scalar: self.share_scalar,
                 view_secret: self.view_secret,
                 view_pair: self.view_pair,
                 threshold_keys: self.threshold_keys,
@@ -354,12 +413,52 @@ pub struct ModeratorRuledCase {
     signed: SignedTerms,
     winner: Party,
     funding: FundingScan,
+    share_scalar: Zeroizing<Scalar>,
     view_secret: Zeroizing<Scalar>,
     view_pair: ViewPair,
     threshold_keys: ThresholdKeys<Ed25519>,
 }
 
 impl ModeratorRuledCase {
+    pub fn encode_snapshot(&self) -> Vec<u8> {
+        let mut w = Writer::new(RULED_SNAP_MAGIC, RULED_SNAP_VERSION);
+        w.var(&self.signed.encode());
+        w.u8(self.winner as u8);
+        self.funding.write(&mut w);
+        w.bytes(&self.share_scalar.to_bytes());
+        w.bytes(&self.view_secret.to_bytes());
+        w.finish()
+    }
+
+    pub fn decode_snapshot(bytes: &[u8]) -> Result<Self, Error> {
+        let mut r = Reader::new(bytes, RULED_SNAP_MAGIC, RULED_SNAP_VERSION)?;
+        let signed = SignedTerms::decode(r.var(64 * 1024)?)?;
+        let winner = Party::from_u8(r.u8()?)?;
+        let funding = FundingScan::read(&mut r)?;
+        let share_scalar = crate::crypto::nonzero_scalar_from_bytes(&r.array()?)?;
+        let view_secret = crate::crypto::nonzero_scalar_from_bytes(&r.array()?)?;
+        r.finish()?;
+        let view_pair = build_view_pair(&signed.terms, view_secret.clone())?;
+        let threshold_keys = build_threshold_keys(&signed.terms, MODERATOR_PARTICIPANT, share_scalar.clone())?;
+        Ok(Self {
+            signed,
+            winner,
+            funding,
+            share_scalar,
+            view_secret,
+            view_pair,
+            threshold_keys,
+        })
+    }
+
+    pub fn signed_terms(&self) -> &SignedTerms {
+        &self.signed
+    }
+
+    pub fn funding(&self) -> &FundingScan {
+        &self.funding
+    }
+
     pub fn winner(&self) -> Party {
         self.winner
     }
@@ -526,6 +625,7 @@ impl Moderator {
             claimant,
             memo,
             funding,
+            share_scalar: mod_share,
             view_secret,
             view_pair,
             threshold_keys,

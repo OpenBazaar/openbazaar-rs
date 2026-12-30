@@ -4752,6 +4752,7 @@ dependencies = [
  "openbazaar-pay",
  "openbazaar-protocol",
  "openbazaar-xmr",
+ "openbazaar-xmr-escrow",
  "openbazaar-zec",
  "p256",
  "proptest",

@@ -126,7 +126,7 @@ fn write_view_keys(dir: &Path, vault: &Vault, seed: &Seed) -> Result<ViewKeys, E
 
 pub(crate) struct XmrNode {
     network: NetworkMode,
-    vault: Vault,
+    pub(crate) vault: Vault,
     chain: OnceLock<Arc<dyn XmrChain>>,
     buyer: Mutex<Slot>,
     stores: BTreeMap<String, Mutex<Slot>>,
@@ -309,7 +309,7 @@ impl Node {
     }
 
     /// The seller's Monero wallet: the node wallet for the own store, else a demo store slot.
-    fn xmr_seller_slot(&self, seller: &str) -> Option<MutexGuard<'_, Slot>> {
+    pub(crate) fn xmr_seller_slot(&self, seller: &str) -> Option<MutexGuard<'_, Slot>> {
         if self.own_record().is_some_and(|store| store.name == seller) {
             return Some(self.xmr.buyer());
         }
@@ -376,6 +376,7 @@ impl Node {
                 failed = Some(err);
             }
         }
+        self.poll_xmr_escrows();
         let changed = self.xmr_update_orders() + self.xmr_update_sales();
         match failed {
             Some(err) if changed == 0 => Err(err),

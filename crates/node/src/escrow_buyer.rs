@@ -718,6 +718,9 @@ impl Node {
 
     /// Sign the happy-path release and send it to the vendor.
     pub fn release_escrow(&self, id: &str) -> Result<Value, PayError> {
+        if let Some(eid) = self.find_xmr_buyer_escrow(id) {
+            return self.release_xmr_escrow(id, eid);
+        }
         self.lock.spend_key()?;
         let (order, escrow_id) = self.funded_escrow(id, &["funded"])?;
         let lock = self.escrow.locks.get(&escrow_id);
@@ -754,6 +757,9 @@ impl Node {
     /// Sending again while disputed resends a fresh letter (for example after
     /// the moderator's rate limit refused the first).
     pub fn dispute_escrow(&self, id: &str, body: &Value) -> Result<Value, PayError> {
+        if let Some(eid) = self.find_xmr_buyer_escrow(id) {
+            return self.dispute_xmr_escrow(id, eid, body);
+        }
         let memo = match body.as_object() {
             Some(map) if map.keys().all(|key| key == "memo") => {
                 map.get("memo").and_then(Value::as_str).unwrap_or("")
