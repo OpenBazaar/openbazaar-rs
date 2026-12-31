@@ -28,7 +28,7 @@ impl Node {
         let escrow = order.escrow.as_ref().ok_or("that order has no escrow")?;
         let secret = {
             let wallet = self.buyer_wallet();
-            self.escrow_secret(&wallet, key_index(escrow)?)?.secret_bytes()
+            self.escrow_secret(&wallet, key_index(escrow)?, super::key_domain(escrow)?)?.secret_bytes()
         };
         let ctx = self.escrow_context(self.order_moderator_record(escrow)?)?;
         BuyerEscrow::restore(&bytes, &secret, &ctx).map_err(failed)

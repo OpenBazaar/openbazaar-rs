@@ -97,6 +97,19 @@ fn escrow_id(escrow: &Value) -> Result<EscrowId, String> {
     parse_id(text(escrow, "id")?).ok_or_else(|| "this escrow id is not valid".into())
 }
 
+/// The escrow branch recorded with an order, if its wallet was restored.
+pub(crate) fn key_domain(escrow: &Value) -> Result<Option<[u8; 16]>, String> {
+    match escrow.get("buyerKeyDomain") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => unhex(text)
+            .ok()
+            .and_then(|bytes| <[u8; 16]>::try_from(bytes.as_slice()).ok())
+            .map(Some)
+            .ok_or_else(|| "bad key domain".to_string()),
+        Some(_) => Err("bad key domain".to_string()),
+    }
+}
+
 fn key_index(escrow: &Value) -> Result<u32, String> {
     u32::try_from(number(escrow, "buyerKeyIndex")?).map_err(|_| "bad key index".to_string())
 }
@@ -168,13 +181,14 @@ impl Node {
         let funding = total
             .checked_add(spend_fee)
             .ok_or(OrderError::Invalid("Enter a quantity of at most 99."))?;
-        let (index, payout) = {
+        let (index, domain, payout) = {
             let mut wallet = self.buyer_wallet();
             let index = wallet
                 .next_escrow_index()
                 .map_err(|err| OrderError::Failed(err.to_string()))?;
             (
                 index,
+                wallet.escrow_domain(),
                 wallet
                     .fresh_address()
                     .map_err(|err| OrderError::Failed(err.to_string()))?,
@@ -206,6 +220,9 @@ impl Node {
         });
         if let Some(id) = listing_id {
             value["listingId"] = json!(hex(&id));
+        }
+        if let Some(domain) = domain {
+            value["buyerKeyDomain"] = json!(hex(&domain));
         }
         Ok(value)
     }
@@ -286,7 +303,7 @@ impl Node {
         let id = escrow_id(escrow)?;
         let buyer = {
             let wallet = self.buyer_wallet();
-            let secret = self.escrow_secret(&wallet, key_index(escrow)?)?;
+            let secret = self.escrow_secret(&wallet, key_index(escrow)?, key_domain(escrow)?)?;
             PublicKey::from_secret_key(&Secp256k1::new(), &secret).serialize()
         };
         let payout = address_for(text(escrow, "buyerPayout")?, self.network)?;
@@ -401,7 +418,7 @@ impl Node {
 
         let secret = {
             let wallet = self.buyer_wallet();
-            self.escrow_secret(&wallet, key_index(escrow)?)?
+            self.escrow_secret(&wallet, key_index(escrow)?, key_domain(escrow)?)?
         };
         let payout = address_for(text(escrow, "buyerPayout")?, self.network)?;
         // The record in the profile this buyer chose and verified at checkout.
@@ -491,7 +508,11 @@ impl Node {
         check_fee(allowed, psbt_fee(&psbt)?)?;
         let secret = {
             let wallet = self.buyer_wallet();
-            self.escrow_secret(&wallet, key_index(&escrow).map_err(PayError::Invalid)?)
+            self.escrow_secret(
+                &wallet,
+                key_index(&escrow).map_err(PayError::Invalid)?,
+                key_domain(&escrow).map_err(PayError::Invalid)?,
+            )
                 .map_err(PayError::Failed)?
                 .secret_bytes()
         };
@@ -575,7 +596,7 @@ impl Node {
         let attempt = u32::try_from(number(escrow, "openAttempt")?).map_err(failed)? + 1;
         let secret = {
             let wallet = self.buyer_wallet();
-            self.escrow_secret(&wallet, key_index(escrow)?)?.secret_bytes()
+            self.escrow_secret(&wallet, key_index(escrow)?, key_domain(escrow)?)?.secret_bytes()
         };
         let ctx = self.escrow_context(self.order_moderator_record(escrow)?)?;
         let (waiting, open) = BuyerSession::start(signed.clone(), &secret, &ctx, FundingPlan::Psbt(psbt)).map_err(failed)?;

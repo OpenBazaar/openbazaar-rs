@@ -63,9 +63,14 @@ impl Node {
     }
 
     /// The per-order escrow key `index` of `wallet`. Refused while locked.
-    pub(crate) fn escrow_secret(&self, wallet: &NodeWallet, index: u32) -> Result<SecretKey, String> {
+    pub(crate) fn escrow_secret(
+        &self,
+        wallet: &NodeWallet,
+        index: u32,
+        domain: Option<[u8; 16]>,
+    ) -> Result<SecretKey, String> {
         self.spend_seed(wallet)
-            .map(|seed| seed.escrow_key(index))
+            .map(|seed| seed.escrow_key_in(domain.as_ref(), index))
             .map_err(|err| match err {
                 LockError::Locked(_) => "the wallet is locked".to_string(),
                 other => format!("{other:?}"),

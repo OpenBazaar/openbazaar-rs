@@ -196,8 +196,10 @@ export function RestoreWallet({ status, onCancel }: { status: LockStatus; onCanc
         </div>
       </div>
       <p className='ob-page-intro'>
-        After restoring, add your store profile and listings again. Monero and Zcash payments from more than a few days
-        ago may not appear in this app, but the phrase still holds those coins. Coins on one network never appear on the
+        After restoring, add your store profile and listings again.{' '}
+        <strong>Monero and Zcash only scan recent history after a restore</strong> (about the last 2,000 Monero blocks
+        and 100 Zcash blocks), so payments in those coins from more than a few days ago may not appear in this app, but
+        the phrase still holds those coins. Coins on one network never appear on the
         other: the same words open different addresses on Mainnet and Testnet4.
       </p>
       {needsConfirm && (

@@ -146,3 +146,88 @@ fn replacing_a_wallet_in_use_needs_the_passphrase_and_a_confirmation() {
         .expect("the replaced wallet is kept");
     assert!(replaced.path().join("spend.obv").exists());
 }
+
+/// The public escrow keys this node hands out next, as buyer or vendor.
+fn escrow_keys(node: &Node, count: u32) -> Vec<[u8; 33]> {
+    (0..count)
+        .map(|_| {
+            let (index, domain) = {
+                let mut wallet = node.buyer_wallet();
+                (wallet.next_escrow_index().unwrap(), wallet.escrow_domain())
+            };
+            let secret = node.escrow_secret(&node.buyer_wallet(), index, domain).unwrap();
+            bitcoin::secp256k1::PublicKey::from_secret_key(&bitcoin::secp256k1::Secp256k1::new(), &secret).serialize()
+        })
+        .collect()
+}
+
+fn disjoint(a: &[[u8; 33]], b: &[[u8; 33]], what: &str) {
+    for key in b {
+        assert!(!a.contains(key), "{what}: handed out an escrow key an earlier install already used");
+    }
+}
+
+#[test]
+fn a_restored_wallet_never_hands_out_an_escrow_key_an_earlier_install_used() {
+    // The original install uses its first escrow keys, as buyer and as vendor.
+    let first = TempDir::new();
+    let (phrase, used) = {
+        let node = open(&first);
+        unlock(&node);
+        let (phrase, _, _) = identity(&node);
+        assert_eq!(node.buyer_wallet().escrow_domain(), None, "a wallet that was never restored keeps the original path");
+        (phrase, escrow_keys(&node, 6))
+    };
+
+    // A fresh install restores the phrase and uses escrow keys.
+    let dir = TempDir::new();
+    let restored = {
+        let node = open(&dir);
+        let (status, value) = restore(&node, json!({"phrase": phrase}));
+        assert!(status.contains("200"), "{status} {value}");
+        drop(node);
+        let node = open(&dir);
+        let (status, setup) = request(&node, "POST", "/setup", &json!({"passphrase": PASSPHRASE}).to_string());
+        assert!(status.contains("200"), "{setup}");
+        assert_eq!(identity(&node).0, phrase);
+        let domain = node.buyer_wallet().escrow_domain().expect("a restored wallet has its own escrow branch");
+        let keys = escrow_keys(&node, 6);
+        disjoint(&used, &keys, "fresh-install restore");
+        drop(node);
+        // The branch survives a restart.
+        let node = open(&dir);
+        unlock(&node);
+        assert_eq!(node.buyer_wallet().escrow_domain(), Some(domain), "the escrow branch is kept across restarts");
+        let more = escrow_keys(&node, 6);
+        disjoint(&used, &more, "fresh-install restore after a restart");
+        disjoint(&keys, &more, "escrow keys repeat within one install");
+        [keys, more].concat()
+    };
+
+    // The same phrase restored again, over a wallet in use, gets a new branch.
+    let node = open(&dir);
+    unlock(&node);
+    let (status, value) = restore(&node, json!({"phrase": fresh_phrase(), "passphrase": PASSPHRASE, "confirmReplace": true}));
+    assert!(status.contains("200"), "{status} {value}");
+    drop(node);
+    let node = open(&dir);
+    unlock(&node);
+    let (status, value) = restore(&node, json!({"phrase": phrase, "passphrase": PASSPHRASE, "confirmReplace": true}));
+    assert!(status.contains("200"), "{status} {value}");
+    drop(node);
+    let node = open(&dir);
+    unlock(&node);
+    assert_eq!(identity(&node).0, phrase);
+    assert!(node.buyer_wallet().escrow_domain().is_some());
+    let again = escrow_keys(&node, 6);
+    disjoint(&used, &again, "second restore");
+    disjoint(&restored, &again, "second restore vs first restore");
+}
+
+/// A fresh phrase from another new install, for moving the wallet away and back.
+fn fresh_phrase() -> String {
+    let other = TempDir::new();
+    let n = open(&other);
+    unlock(&n);
+    identity(&n).0
+}

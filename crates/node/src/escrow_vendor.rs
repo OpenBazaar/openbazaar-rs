@@ -142,9 +142,9 @@ impl Node {
             .unwrap_or_else(|err| err.into_inner())
     }
 
-    fn vendor_secret(&self, seller: &str, index: u32) -> Result<[u8; 32], String> {
+    fn vendor_secret(&self, seller: &str, index: u32, domain: Option<[u8; 16]>) -> Result<[u8; 32], String> {
         let wallet = self.store_wallet(seller).map_err(failed)?;
-        Ok(self.escrow_secret(&wallet, index)?.secret_bytes())
+        Ok(self.escrow_secret(&wallet, index, domain)?.secret_bytes())
     }
 
     /// The sale for `id`, checked to belong to `seller`, with what `read` takes from it.
@@ -251,11 +251,12 @@ impl Node {
             return Err(format!("{RETRY_LATER}{err}"));
         }
         let ctx = self.escrow_context(self.sale_moderator(seller, chosen)?)?;
-        let (index, secret, payout) = {
+        let (index, domain, secret, payout) = {
             let mut wallet = self.store_wallet(seller).map_err(failed)?;
             let index = wallet.next_escrow_index().map_err(failed)?;
-            let secret = self.escrow_secret(&wallet, index)?;
-            (index, secret, wallet.fresh_address().map_err(failed)?)
+            let domain = wallet.escrow_domain();
+            let secret = self.escrow_secret(&wallet, index, domain)?;
+            (index, domain, secret, wallet.fresh_address().map_err(failed)?)
         };
         let dispute_deadline = ctx
             .tip
@@ -301,6 +302,7 @@ impl Node {
             Sale {
                 seller: seller.to_string(),
                 index,
+                domain,
                 terms,
                 buyer_mail,
                 buyer_url,
@@ -346,8 +348,8 @@ impl Node {
     fn vendor_open(&self, seller: &str, mail: &Mail) -> Result<(), String> {
         let fields = mail.fields(3)?;
         let attempt = read_attempt(&fields[2])?;
-        let (stage, stored_attempt, stored_reply, terms, index) = self.sale_of(seller, &mail.escrow, |sale| {
-            (sale.stage.clone(), sale.open_attempt, sale.reply.clone(), sale.terms.clone(), sale.index)
+        let (stage, stored_attempt, stored_reply, terms, index, domain) = self.sale_of(seller, &mail.escrow, |sale| {
+            (sale.stage.clone(), sale.open_attempt, sale.reply.clone(), sale.terms.clone(), sale.index, sale.domain)
         })?;
         match stage.as_str() {
             "offered" => {}
@@ -364,7 +366,7 @@ impl Node {
         if signed.terms() != &terms {
             return Err("the buyer signed different terms".into());
         }
-        let secret = self.vendor_secret(seller, index)?;
+        let secret = self.vendor_secret(seller, index, domain)?;
         let ctx = self.escrow_context(terms.moderator.clone())?;
         let (awaiting, reply) =
             VendorSession::accept(signed, &secret, &ctx, &open).map_err(failed)?;

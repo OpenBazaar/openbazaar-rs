@@ -549,7 +549,8 @@ impl Node {
         let wallets = dir.join("wallets");
         wallet_restore::apply_staged(&dir)?;
         eprintln!("ob-node: opening the bitcoin wallet");
-        let buyer_wallet = NodeWallet::open(&wallets, "node", &vault, network)?;
+        let mut buyer_wallet = NodeWallet::open(&wallets, "node", &vault, network)?;
+        wallet_restore::start_escrow_domain(&mut buyer_wallet)?;
         let moderators = moderators::accepted_at_boot(&dir, &mut catalog, network)?;
         xmr::apply_signed_accepts(&dir, &vault, &mut catalog, network)?;
         zec::apply_signed_accepts(&dir, &vault, &mut catalog, network)?;

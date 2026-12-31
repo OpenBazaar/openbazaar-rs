@@ -163,6 +163,17 @@ pub(crate) fn apply_staged(data_dir: &Path) -> Result<Option<PathBuf>, Error> {
     Ok(Some(backup))
 }
 
+/// At start, right after the node wallet opens: a restored wallet gets its own
+/// random escrow branch, so the escrow keys it hands out never repeat one an
+/// earlier install of the same phrase used (see Seed::restored_escrow_key).
+/// The branch is kept in state.obv, so later starts keep it.
+pub(crate) fn start_escrow_domain(wallet: &mut crate::wallet::NodeWallet) -> Result<(), Error> {
+    if wallet.dir.join(MARKER).exists() {
+        wallet.start_escrow_domain()?;
+    }
+    Ok(())
+}
+
 /// At start, once the lock is open: a restored wallet in a node that already
 /// has a passphrase counts as backed up. Before setup the marker waits for
 /// [`Node::setup_wallet`].

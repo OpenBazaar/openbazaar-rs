@@ -203,12 +203,33 @@ pub(crate) fn check_pull_text(value: &Value) -> Result<(), String> {
     visit(value, false)
 }
 
+/// The escrow branch a retained contract names, if its wallet was restored.
+fn retained_domain(escrow: &RetainedEscrow) -> Result<Option<[u8; 16]>, String> {
+    match &escrow.buyer_key_domain_hex {
+        None => Ok(None),
+        Some(text) => unhex(text)
+            .ok()
+            .and_then(|bytes| <[u8; 16]>::try_from(bytes.as_slice()).ok())
+            .map(Some)
+            .ok_or_else(|| "bad escrow key domain".to_string()),
+    }
+}
+
+/// The buyer's escrow key for a retained contract, on its recorded branch.
+fn retained_escrow_key(seed: &BuyerSeed, domain: Option<&[u8; 16]>, index: u32) -> (SecretKey, [u8; 33]) {
+    let secret = seed.seed.escrow_key_in(domain, index);
+    let pubkey = PublicKey::from_secret_key(&Secp256k1::new(), &secret).serialize();
+    (secret, pubkey)
+}
+
 /// Locally retained escrow artifacts enabling independent address verification
 /// and direct-to-moderator disputes even if the seller vanishes offline.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RetainedEscrow {
     pub escrow_id: String,
     pub buyer_key_index: u32,
+    /// Escrow branch of a wallet restored from its phrase (hex), if any.
+    pub buyer_key_domain_hex: Option<String>,
     pub signed_terms_hex: String,
     pub store_signature_hex: String,
     pub store_key_hex: String,
@@ -249,6 +270,7 @@ impl RetainedEscrow {
             "moderatorUrl": self.moderator_url,
             "moderatorMailKeyHex": self.moderator_mail_key_hex,
         });
+        if let Some(v) = &self.buyer_key_domain_hex { out["buyerKeyDomain"] = json!(v); }
         if let Some(v) = &self.listing_id_hex { out["listingIdHex"] = json!(v); }
         if let Some(v) = &self.funding_outpoint { out["fundingOutpoint"] = json!(v); }
         if let Some(v) = &self.funding_tx_hex { out["fundingTxHex"] = json!(v); }
@@ -269,6 +291,7 @@ impl RetainedEscrow {
         Ok(Self {
             escrow_id: req("escrowId")?,
             buyer_key_index,
+            buyer_key_domain_hex: opt("buyerKeyDomain"),
             signed_terms_hex: req("signedTermsHex")?,
             store_signature_hex: req("storeSignatureHex")?,
             store_key_hex: req("storeKeyHex")?,
@@ -384,7 +407,8 @@ impl RetainedContract {
         let terms = signed.terms();
 
         // 3. Re-derive buyer escrow pubkey from the 12-word seed and require exact match.
-        let (_, expected_buyer) = seed.escrow_key(escrow.buyer_key_index);
+        let domain = retained_domain(escrow)?;
+        let expected_buyer = retained_escrow_key(seed, domain.as_ref(), escrow.buyer_key_index).1;
         if terms.buyer != expected_buyer {
             return Err("the escrow terms do not match this recovery phrase's buyer key".into());
         }
@@ -482,7 +506,8 @@ impl RetainedContract {
             .as_deref()
             .ok_or_else(|| "This retained contract has no funded escrow snapshot yet.".to_string())?;
         let snapshot_bytes = unhex(snapshot_hex)?;
-        let (buyer_secret, _) = seed.escrow_key(escrow.buyer_key_index);
+        let domain = retained_domain(escrow)?;
+        let (buyer_secret, _) = retained_escrow_key(seed, domain.as_ref(), escrow.buyer_key_index);
         let ctx = Context {
             moderator: verified.signed_terms.terms().moderator.clone(),
             policy: Policy::default(),
@@ -614,6 +639,7 @@ impl crate::Node {
                 Some(RetainedEscrow {
                     escrow_id: escrow_id_str,
                     buyer_key_index,
+                    buyer_key_domain_hex: escrow_val["buyerKeyDomain"].as_str().map(str::to_string),
                     signed_terms_hex,
                     store_signature_hex,
                     store_key_hex,
