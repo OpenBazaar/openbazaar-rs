@@ -175,6 +175,16 @@ async function invokeShell<T>(command: string, args?: Record<string, unknown>): 
   }
 }
 
+/** The desktop app can restart its own node, to finish a wallet restore. */
+export function canRestartNode(): boolean {
+  return shellInvoke() !== null;
+}
+
+/** Restart the desktop app's node on the same port. Resolves once it listens again. */
+export async function restartDesktopNode(): Promise<void> {
+  await invokeShell("restart_desktop_node");
+}
+
 export function canRunAsHomeNode(): boolean {
   return shellInvoke() !== null;
 }

@@ -68,8 +68,15 @@ export class TestNode {
     readonly token: string,
     readonly logFile: string,
     /** The same shop with no pairing token handed to the page, when spawned with `bare`. */
-    readonly bareUi: string | null = null
+    readonly bareUi: string | null = null,
+    private readonly restartNode: (() => Promise<void>) | null = null
   ) {}
+
+  /** Stop the node and start it again on the same data directory and port, as quitting and reopening the app does. */
+  async restart() {
+    if (!this.restartNode) throw new Error(`${this.name} cannot restart`)
+    await this.restartNode()
+  }
 
   /** The address another node on this machine follows this store at. */
   get address() {
@@ -247,7 +254,8 @@ export const test = base.extend<{ chain: Chain; spawn: Spawn; guard: Guard; sell
       const extraArgs = network === 'mainnet'
         ? ['--no-introductions', ...(options.args ?? [])]
         : [...DETERMINISTIC_ARGS, ...(options.args ?? [])]
-      const node = await startNode({ port, uiPort, role: options.role ?? null, logFile, extraArgs, chainUrl: options.chainUrl ?? chain.url, pollSecs: 2, network })
+      const startOptions = { port, uiPort, role: options.role ?? null, logFile, extraArgs, chainUrl: options.chainUrl ?? chain.url, pollSecs: 2, network }
+      let node = await startNode(startOptions)
       const server = startUi({ uiPort, nodePort: port, data: node.data })
       await waitForNode(node)
       const token = await pairToken(node.data)
@@ -259,7 +267,12 @@ export const test = base.extend<{ chain: Chain; spawn: Spawn; guard: Guard; sell
         servers.push(startUi({ uiPort: barePort, nodePort: port, data: join(node.data, 'no-token') }))
         bareUi = `http://127.0.0.1:${barePort}`
       }
-      const handle = new TestNode(name, `http://127.0.0.1:${uiPort}`, port, node.data, token, logFile, bareUi)
+      const restart = async () => {
+        await node.stop({ keep: true })
+        node = await startNode({ ...startOptions, role: null, data: node.data })
+        await waitForNode(node)
+      }
+      const handle = new TestNode(name, `http://127.0.0.1:${uiPort}`, port, node.data, token, logFile, bareUi, restart)
       started.push({ node: handle, stop: () => node.stop(), servers })
       return handle
     })

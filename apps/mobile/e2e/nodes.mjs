@@ -22,8 +22,9 @@ const redact = text => text.replace(/pairing token:[^\n]*/gi, 'pairing token: [r
  * so existing purchase tests keep using practice coins. `chainUrl` defaults
  * to the UI server's `/chain`. Resolves once the node answers `/network`.
  */
-export async function startNode({ port, uiPort, role = null, chainUrl, pollSecs, logFile, extraArgs = [], onExit, network = 'testnet4' }) {
-  const data = await mkdtemp(join(tmpdir(), 'ob-ui-e2e-'))
+export async function startNode({ port, uiPort, role = null, chainUrl, pollSecs, logFile, extraArgs = [], onExit, network = 'testnet4', data: existing = null }) {
+  // `data` starts the node again on a data directory it used before.
+  const data = existing ?? await mkdtemp(join(tmpdir(), 'ob-ui-e2e-'))
   if (role) {
     await mkdir(join(data, network), { recursive: true })
     await writeFile(join(data, network, 'store-profile.json'), JSON.stringify({ role }))
@@ -42,7 +43,7 @@ export async function startNode({ port, uiPort, role = null, chainUrl, pollSecs,
     { stdio: ['ignore', 'pipe', 'pipe'] }
   )
   let tail = ''
-  const log = logFile ? createWriteStream(logFile) : null
+  const log = logFile ? createWriteStream(logFile, existing ? { flags: 'a' } : undefined) : null
   const sink = b => {
     const text = redact(b.toString())
     tail = (tail + text).slice(-3000)
@@ -56,7 +57,8 @@ export async function startNode({ port, uiPort, role = null, chainUrl, pollSecs,
     data,
     child,
     tail: () => tail,
-    async stop() {
+    /** `keep` leaves the data directory for a restart. */
+    async stop({ keep = false } = {}) {
       if (child.exitCode === null) {
         const exited = new Promise(r => child.once('exit', r))
         child.kill('SIGTERM')
@@ -64,7 +66,7 @@ export async function startNode({ port, uiPort, role = null, chainUrl, pollSecs,
         if (child.exitCode === null) child.kill('SIGKILL')
       }
       log?.end()
-      await rm(data, { recursive: true, force: true })
+      if (!keep) await rm(data, { recursive: true, force: true })
     }
   }
   return node

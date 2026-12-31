@@ -92,7 +92,17 @@ impl Node {
         let words = phrase.split_whitespace().count();
         let confirm = self.lock.finish_setup(&key, passphrase, words)?;
         self.retire_seeds(&dirs, &key);
+        // A restored phrase was typed in by its owner: no need to show it or
+        // ask for words back.
+        let restored = crate::wallet_restore::finish_restored_setup(&dirs[0], &self.lock)?;
         self.refresh_after_unlock();
+        if restored {
+            return Ok(json!({
+                "restored": true,
+                "confirmWords": [],
+                "lock": self.lock.status_value(),
+            }));
+        }
         Ok(json!({
             "phrase": phrase.as_str(),
             "confirmWords": confirm,

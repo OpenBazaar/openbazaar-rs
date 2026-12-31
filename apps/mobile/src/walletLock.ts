@@ -106,13 +106,16 @@ export async function setupWallet(passphrase: string): Promise<{
   phrase: string[]
   confirmWords: number[]
   lock: LockStatus
+  /** The wallet came from a recovery phrase: nothing to show or confirm. */
+  restored: boolean
 }> {
   const r = record(await post('/setup', { passphrase }))
+  if (r.restored === true) return { phrase: [], confirmWords: [], lock: parseLockStatus(r.lock), restored: true }
   const phrase = text(r.phrase).split(' ')
   const confirmWords = Array.isArray(r.confirmWords)
     ? r.confirmWords.map(count)
     : []
-  return { phrase, confirmWords, lock: parseLockStatus(r.lock) }
+  return { phrase, confirmWords, lock: parseLockStatus(r.lock), restored: false }
 }
 export async function confirmBackup(words: string[]): Promise<LockStatus> {
   return parseLockStatus(await post('/setup/confirm', { words }))

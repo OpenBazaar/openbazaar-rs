@@ -136,6 +136,7 @@ mod wallet_keys;
 mod wallet_lock;
 mod wallet_send;
 mod wallet_session;
+mod wallet_restore;
 mod watch;
 mod xmr;
 mod xmr_escrow;
@@ -167,6 +168,8 @@ mod harness;
 mod lock_receive_tests;
 #[cfg(test)]
 mod lock_tests;
+#[cfg(test)]
+mod wallet_restore_tests;
 #[cfg(test)]
 mod multinode_dropped_fee_tests;
 #[cfg(test)]
@@ -544,6 +547,7 @@ impl Node {
         eprintln!("ob-node: opening the vault");
         let vault = Vault::open(&dir, &local.vault)?;
         let wallets = dir.join("wallets");
+        wallet_restore::apply_staged(&dir)?;
         eprintln!("ob-node: opening the bitcoin wallet");
         let buyer_wallet = NodeWallet::open(&wallets, "node", &vault, network)?;
         let moderators = moderators::accepted_at_boot(&dir, &mut catalog, network)?;
@@ -654,6 +658,7 @@ impl Node {
         let peers = Arc::new(peer_http::PeerLink::default());
         let escrow_peers = Arc::clone(&peers);
         let lock = wallet_lock::WalletLock::open(&dir, vault.clone(), &local.vault)?;
+        wallet_restore::settle_marker(&buyer_wallet.dir, &lock)?;
         let demo_wallets: Vec<(String, String)> = store_wallets
             .keys()
             .map(|seller| (seller.clone(), format!("store-{}", slug(seller))))

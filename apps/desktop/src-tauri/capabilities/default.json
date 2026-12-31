@@ -1,6 +1,6 @@
 {
   "identifier": "default",
-  "description": "The shop window may hear update status, drive updates, switch networks, open external links, set theme chrome, and toggle home-node mode.",
+  "description": "The shop window may hear update status, drive updates, switch networks, restart the node after a wallet restore, open external links, set theme chrome, and toggle home-node mode.",
   "windows": ["main"],
   "remote": {
     "urls": ["http://127.0.0.1:*/*"]
@@ -14,6 +14,7 @@
     "allow-desktop-bitcoin",
     "allow-set-desktop-network",
     "allow-set-desktop-esplora",
+    "allow-restart-desktop-node",
     "allow-update-status",
     "allow-check-for-updates",
     "allow-install-available-update",

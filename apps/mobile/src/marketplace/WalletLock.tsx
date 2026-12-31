@@ -7,6 +7,7 @@ import { bitcoinAmount } from '../nodeWallet'
 import { useNodeResource } from '../useNodeResource'
 import { fetchWalletRates, fiatView } from '../walletFiat'
 import { CopyAddress } from './CopyAddress'
+import { RestorePending, RestoreWallet, restoreIsRemote, useRestoreInfo } from './WalletRestore'
 import {
   confirmBackup,
   fetchLock,
@@ -198,8 +199,12 @@ type NewBackup = Awaited<ReturnType<typeof setupWallet>>
 export function SetupWallet({ status, onCreated }: { status: LockStatus; onCreated: (backup: NewBackup) => void }) {
   const [passphrase, setPassphrase] = useState(''),
     [repeat, setRepeat] = useState('')
+  const [restoring, setRestoring] = useState(false)
+  const [info] = useRestoreInfo()
   const { busy, error, run } = useSubmit()
   const short = passphrase.length < status.minPassphraseChars
+  const restored = info?.restored === true
+  if (restoring) return <RestoreWallet status={status} onCancel={() => setRestoring(false)} />
   return (
     <form
       className='ob-wallet-lock'
@@ -214,11 +219,11 @@ export function SetupWallet({ status, onCreated }: { status: LockStatus; onCreat
         }, 'The wallet passphrase could not be set.')
       }}
     >
-      <h2>Protect this wallet</h2>
+      <h2>{restored ? 'Protect your restored wallet' : 'Protect this wallet'}</h2>
       <p>
-        Choose a wallet passphrase. Your node asks for it to unlock the wallet
-        and again before every payment. Until it is set, this node will not
-        spend.
+        {restored
+          ? 'Your wallet and store keys are back from your recovery phrase. Choose a wallet passphrase for this computer. Your node asks for it to unlock the wallet and again before every payment.'
+          : 'Choose a wallet passphrase. Your node asks for it to unlock the wallet and again before every payment. Until it is set, this node will not spend.'}
       </p>
       <Passphrase label='Wallet passphrase' value={passphrase} onChange={setPassphrase} autoFocus autoComplete='new-password' />
       <Passphrase label='Repeat passphrase' value={repeat} onChange={setRepeat} autoComplete='new-password' />
@@ -231,6 +236,11 @@ export function SetupWallet({ status, onCreated }: { status: LockStatus; onCreat
         <button className='ob-primary' disabled={busy || short || passphrase !== repeat}>
           {busy ? 'Setting passphrase…' : 'Set passphrase'}
         </button>
+        {!restored && !restoreIsRemote() && (
+          <button className='ob-secondary' type='button' disabled={busy} onClick={() => setRestoring(true)}>
+            Restore from a recovery phrase
+          </button>
+        )}
       </div>
     </form>
   )
@@ -402,6 +412,14 @@ export function WalletLockPanel({
   // longer reports `setup`, and the next status poll would unmount the form
   // and lose the phrase before the user could write it down.
   const [backup, setBackup] = useState<NewBackup | null>(null)
+  const [restore, setRestore] = useRestoreInfo(status?.state !== undefined)
+  // Mounted only while open, so its fields stay out of the page until asked for.
+  const [restoreOpen, setRestoreOpen] = useState(false)
+  const created = (next: NewBackup) => {
+    if (!next.restored) return setBackup(next)
+    lock.update(next.lock)
+    onBackupDone?.()
+  }
   if (backup)
     return (
       <BackupCheck
@@ -418,7 +436,8 @@ export function WalletLockPanel({
     if (lock.error && shopPairingMessage(lock.error)) return null
     return <p role='status'>{lock.error || 'Checking the wallet lock…'}</p>
   }
-  if (status.state === 'setup') return <SetupWallet status={status} onCreated={setBackup} />
+  if (restore?.pending) return <RestorePending onCancelled={setRestore} />
+  if (status.state === 'setup') return <SetupWallet status={status} onCreated={created} />
   if (status.state === 'locked') return <UnlockForm status={status} onStatus={lock.update} reason={purpose === "moderator" ? "Unlock this node’s wallet to sign a final escrow ruling. You can review disputes while it stays locked." : undefined} />
   const minutesLeft = status.lockInSecs == null ? null : Math.max(1, Math.ceil(status.lockInSecs / 60))
   return (
@@ -449,6 +468,12 @@ export function WalletLockPanel({
         </p>
         <LockSettings key={`${status.autoLockMinutes}-${status.rememberDevice}`} status={status} onStatus={lock.update} />
       </details>
+      {purpose === 'wallet' && !restoreIsRemote() && (
+        <details className='ob-restore-details' onToggle={e => setRestoreOpen(e.currentTarget.open)}>
+          <summary>Restore a different wallet</summary>
+          {restoreOpen && <RestoreWallet status={status} />}
+        </details>
+      )}
     </section>
   )
 }

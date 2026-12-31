@@ -54,6 +54,7 @@ pub fn run() {
             desktop_bitcoin,
             set_desktop_network,
             set_desktop_esplora,
+            restart_desktop_node,
             update_status,
             check_for_updates,
             install_available_update,
@@ -302,6 +303,13 @@ fn set_desktop_esplora(app: AppHandle, urls: String) -> Result<DesktopBitcoin, S
     node::set_esplora(&dir, &urls).map_err(|err| format!("Could not save the chain servers: {err}"))?;
     restart_node(&app)?;
     desktop_bitcoin_state(&app)
+}
+
+/// Restart the node on the same port. The node swaps in a restored wallet as
+/// it starts (see ob-node's wallet_restore); the window then reloads.
+#[tauri::command]
+fn restart_desktop_node(app: AppHandle) -> Result<(), String> {
+    restart_node(&app)
 }
 
 fn restart_node(app: &AppHandle) -> Result<(), String> {
