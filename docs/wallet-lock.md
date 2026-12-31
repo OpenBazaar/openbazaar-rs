@@ -285,5 +285,10 @@ back: listings, store profile, orders, sales, messages, Lightning channels,
 followed stores, saved addresses and settings. Monero and Zcash scan only a
 short window before the restore (up to 2,000 Monero blocks, 100 Zcash blocks),
 so older payments in those coins may not show; the phrase still holds them.
+A restored wallet also gets its own random escrow branch, kept in `state.obv`
+(escrowDomain): its per-order escrow keys come from a separate derivation branch
+instead of the original escrow path, and each escrow records its branch, so a restore
+never hands out an escrow key that an earlier install of the same phrase, or an earlier
+restore, already used.
 Paired devices are refused (`403`): a phrase is only typed on the node's
 own machine.
