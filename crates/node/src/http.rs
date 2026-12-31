@@ -285,6 +285,9 @@ fn route(node: &Node, request: &Request<'_>, client: Client, origin: Option<&str
         ("POST", "/setup") => lock_http::response(node, client, head, Route::Setup, body, origin),
         ("POST", "/setup/confirm") => lock_http::response(node, client, head, Route::ConfirmBackup, body, origin),
         ("POST", "/wallet/phrase") => lock_http::response(node, client, head, Route::Phrase, body, origin),
+        ("GET", "/wallet/restore") => crate::wallet_restore::response(node, client, head, crate::wallet_restore::Route::Info, body, origin),
+        ("POST", "/wallet/restore") => crate::wallet_restore::response(node, client, head, crate::wallet_restore::Route::Stage, body, origin),
+        ("DELETE", "/wallet/restore") => crate::wallet_restore::response(node, client, head, crate::wallet_restore::Route::Cancel, body, origin),
         ("POST", "/spend-tickets") => lock_http::response(node, client, head, Route::Ticket, body, origin),
         ("POST", path) if between(path, "/orders/", "/dispute-fee/quote").is_some() => {
             let id = between(path, "/orders/", "/dispute-fee/quote").unwrap_or_default();

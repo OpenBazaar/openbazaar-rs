@@ -58,6 +58,9 @@ pub(crate) fn refusal(
         (_, path) if path == "/home" || path.starts_with("/home/") => {
             Some("A device cannot reach another home node through this one.")
         }
+        (_, "/wallet/restore") => {
+            Some("Restoring a wallet from a recovery phrase works only on the node's own machine.")
+        }
         ("POST", "/wallet/phrase") if backup_confirmed => {
             Some("The backup phrase is shown only on the node's own machine.")
         }
@@ -95,6 +98,8 @@ mod tests {
             ("GET", "/home", ""),
             ("POST", "/home/proxy/catalog", ""),
             ("POST", "/wallet/phrase", "{}"),
+            ("POST", "/wallet/restore", "{}"),
+            ("GET", "/wallet/restore", ""),
             ("POST", "/escrow/mail", ""),
             ("POST", "/remote/lan-page", "{}"),
             (

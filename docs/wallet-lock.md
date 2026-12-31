@@ -185,8 +185,8 @@ destination fixed by the escrow terms.
 - `POST /wallet/phrase {passphrase}` shows the node wallet's phrase again.
   Store wallets have their own phrases in their `spend.obv`; there is no
   reveal for those yet.
-- Forgetting the passphrase means restoring from the phrase. There is no
-  import route yet.
+- Forgetting the passphrase means restoring from the phrase:
+  `POST /wallet/restore` (see [Restore from a recovery phrase](#restore-from-a-recovery-phrase)).
 - "Remember on this device" (`PUT /lock/settings {rememberDevice: true}`)
   stores a copy of the spend key in the OS keystore (`wallet-<id>` in the
   vault's service), or in `wallet.remember` with `--vault file`. It is not
@@ -209,6 +209,9 @@ All routes need the loopback guard and the pairing token. Lock errors avoid
 | `PUT /lock/settings` | unlocked | `{passphrase, autoLockMinutes?, rememberDevice?}` | lock status |
 | `POST /lock/passphrase` | unlocked | `{current, new}` | lock status |
 | `POST /wallet/phrase` | unlocked | `{passphrase}` | `{phrase, confirmWords}`; positions until the backup is confirmed |
+| `GET /wallet/restore` | any | | `{pending, restored, state, network, confirmReplace, current}` |
+| `POST /wallet/restore` | setup or unlocked | `{phrase, passphrase?, confirmReplace?}` | `{pending, restartRequired}` |
+| `DELETE /wallet/restore` | any | | restore status |
 | `POST /orders/{id}/pay/quote` | unlocked | | `{quote, ...terms}` |
 | `POST /spend-tickets` | unlocked | `{quote, passphrase}` | `{ticket, ...terms}` |
 | `POST /orders/{id}/pay` | unlocked | `{ticket, confirm?}` | `202`, the order |
@@ -250,3 +253,42 @@ and for terms that changed.
   long as one Esplora round.
 - The fixture moderator's keys are not in either tier; they are testnet
   fixtures.
+
+## Restore from a recovery phrase
+
+The app offers this at setup ("Restore from a recovery phrase") and in Wallet
+settings ("Restore a different wallet"). The node never changes the wallet it
+is running:
+
+1. `POST /wallet/restore` checks the words (12, 15, 18, 21 or 24 BIP 39
+   English words, checksum included; errors name a word's position, never the
+   word) and seals the phrase with the vault key into
+   `wallets/node.restore/seed.obv`. Before setup no passphrase is asked for.
+   With a passphrase, the wallet must be unlocked and the passphrase given again.
+2. Replacing a wallet that has a passphrase, coins, history, or listings needs
+   `confirmReplace: true` (`409 confirm_replace` otherwise). The phrase the node
+   already uses is refused (`409 same_phrase`).
+3. The next start moves `wallets/node` to `wallets/node.replaced-<unix time>`
+   (still sealed, never deleted), swaps the restore in, and drops the
+   `filters/` cache so the restored addresses are scanned again from the
+   wallet start height. The desktop app restarts its node itself; a headless
+   node restores at its next start. `DELETE /wallet/restore` cancels before then.
+4. The restored phrase is in the vault tier, like a new install's. Setup (or,
+   if the node has a passphrase, the next unlock) moves it into `spend.obv`.
+   The owner typed it, so the backup counts as confirmed and setup returns
+   `{restored: true}` without the phrase.
+
+What the phrase brings back: the bitcoin wallet (BIP 86) and its history,
+the store signing key (so the store id is the same), escrow, mail and letter
+keys, Monero and Zcash keys, and the Lightning secret. What it cannot bring
+back: listings, store profile, orders, sales, messages, Lightning channels,
+followed stores, saved addresses and settings. Monero and Zcash scan only a
+short window before the restore (up to 2,000 Monero blocks, 100 Zcash blocks),
+so older payments in those coins may not show; the phrase still holds them.
+A restored wallet also gets its own random escrow branch, kept in `state.obv`
+(escrowDomain): its per-order escrow keys come from a separate derivation branch
+instead of the original escrow path, and each escrow records its branch, so a restore
+never hands out an escrow key that an earlier install of the same phrase, or an earlier
+restore, already used.
+Paired devices are refused (`403`): a phrase is only typed on the node's
+own machine.

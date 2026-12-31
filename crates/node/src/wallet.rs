@@ -45,6 +45,9 @@ pub(crate) struct NodeWallet {
     network: NetworkMode,
     changeset: ChangeSet,
     escrow_next: u32,
+    /// Set once, at the first start after a restore: the random branch this
+    /// wallet's escrow keys come from (see [`Seed::restored_escrow_key`]).
+    escrow_domain: Option<[u8; 16]>,
     state_path: PathBuf,
     vault: Vault,
     pub(crate) last_sync: Option<u64>,
@@ -58,9 +61,9 @@ impl NodeWallet {
         let watch = wallet_keys::open_watch(&dir, vault, network)?;
         let (external, internal) = (watch.external.clone(), watch.internal.clone());
         let state_path = dir.join("state.obv");
-        let (changeset, escrow_next) = match vault.read_sealed(&state_path)? {
+        let (changeset, escrow_next, escrow_domain) = match vault.read_sealed(&state_path)? {
             Some(bytes) => decode_state(&bytes)?,
-            None => (ChangeSet::default(), 0),
+            None => (ChangeSet::default(), 0, None),
         };
         let loaded = Wallet::load()
             .descriptor(KeychainKind::External, Some(external.clone()))
@@ -86,6 +89,7 @@ impl NodeWallet {
             network,
             changeset,
             escrow_next,
+            escrow_domain,
             state_path,
             vault: vault.clone(),
             last_sync: None,
@@ -100,10 +104,13 @@ impl NodeWallet {
         if let Some(staged) = self.wallet.take_staged() {
             self.changeset.merge(staged);
         }
-        let value = json!({
+        let mut value = json!({
             "changeset": self.changeset,
             "escrowNext": self.escrow_next,
         });
+        if let Some(domain) = self.escrow_domain {
+            value["escrowDomain"] = json!(crate::escrow_mail::hex(&domain));
+        }
         let bytes = serde_json::to_vec(&value).map_err(|err| Error::Detail(err.to_string()))?;
         self.vault.write_sealed(&self.state_path, &bytes)
     }
@@ -168,6 +175,24 @@ impl NodeWallet {
     /// Whether anything, confirmed or not, ever paid `script`.
     pub(crate) fn script_used(&self, script: &Script) -> bool {
         self.wallet.list_output().any(|output| output.txout.script_pubkey == *script)
+    }
+
+    /// The escrow branch of a restored wallet, or `None` for a wallet that
+    /// was never restored.
+    pub(crate) fn escrow_domain(&self) -> Option<[u8; 16]> {
+        self.escrow_domain
+    }
+
+    /// Give a restored wallet its own random escrow branch, once. Called at
+    /// start while the `restored` marker is still there.
+    pub(crate) fn start_escrow_domain(&mut self) -> Result<(), Error> {
+        if self.escrow_domain.is_some() {
+            return Ok(());
+        }
+        let mut domain = [0u8; 16];
+        rand::RngCore::fill_bytes(&mut <rand::rngs::StdRng as rand::SeedableRng>::from_os_rng(), &mut domain);
+        self.escrow_domain = Some(domain);
+        self.persist()
     }
 
     /// The next escrow key index. Each one is used once.
@@ -329,7 +354,7 @@ fn signers_for(
     ))
 }
 
-fn decode_state(bytes: &[u8]) -> Result<(ChangeSet, u32), Error> {
+fn decode_state(bytes: &[u8]) -> Result<(ChangeSet, u32, Option<[u8; 16]>), Error> {
     let bad = || Error::Detail("the wallet state could not be read".to_string());
     let value: Value = serde_json::from_slice(bytes).map_err(|_| bad())?;
     let changeset: ChangeSet =
@@ -339,5 +364,15 @@ fn decode_state(bytes: &[u8]) -> Result<(ChangeSet, u32), Error> {
         .and_then(Value::as_u64)
         .and_then(|next| u32::try_from(next).ok())
         .unwrap_or(0);
-    Ok((changeset, escrow_next))
+    let escrow_domain = match value.get("escrowDomain") {
+        None | Some(Value::Null) => None,
+        Some(domain) => Some(
+            domain
+                .as_str()
+                .and_then(|text| crate::escrow_mail::unhex(text).ok())
+                .and_then(|bytes| <[u8; 16]>::try_from(bytes.as_slice()).ok())
+                .ok_or_else(bad)?,
+        ),
+    };
+    Ok((changeset, escrow_next, escrow_domain))
 }

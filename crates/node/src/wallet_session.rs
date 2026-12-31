@@ -63,9 +63,14 @@ impl Node {
     }
 
     /// The per-order escrow key `index` of `wallet`. Refused while locked.
-    pub(crate) fn escrow_secret(&self, wallet: &NodeWallet, index: u32) -> Result<SecretKey, String> {
+    pub(crate) fn escrow_secret(
+        &self,
+        wallet: &NodeWallet,
+        index: u32,
+        domain: Option<[u8; 16]>,
+    ) -> Result<SecretKey, String> {
         self.spend_seed(wallet)
-            .map(|seed| seed.escrow_key(index))
+            .map(|seed| seed.escrow_key_in(domain.as_ref(), index))
             .map_err(|err| match err {
                 LockError::Locked(_) => "the wallet is locked".to_string(),
                 other => format!("{other:?}"),
@@ -92,7 +97,17 @@ impl Node {
         let words = phrase.split_whitespace().count();
         let confirm = self.lock.finish_setup(&key, passphrase, words)?;
         self.retire_seeds(&dirs, &key);
+        // A restored phrase was typed in by its owner: no need to show it or
+        // ask for words back.
+        let restored = crate::wallet_restore::finish_restored_setup(&dirs[0], &self.lock)?;
         self.refresh_after_unlock();
+        if restored {
+            return Ok(json!({
+                "restored": true,
+                "confirmWords": [],
+                "lock": self.lock.status_value(),
+            }));
+        }
         Ok(json!({
             "phrase": phrase.as_str(),
             "confirmWords": confirm,

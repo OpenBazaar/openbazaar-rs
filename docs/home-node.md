@@ -171,6 +171,7 @@ flowchart LR
 | Refused to devices (`403 node_only`) | Why |
 |---|---|
 | `POST /wallet/phrase` (reveal the backup phrase) | A device session must never export the seed. |
+| `/wallet/restore` (restore from a recovery phrase) | A recovery phrase is only typed on the node's own machine. |
 | `POST /escrow/mail` | Moderator and escrow mail keys stay with the node. |
 | `/unlock` with `remembered: true`, `PUT /lock/settings` with `rememberDevice: true` | "Remember this device" is a property of the machine's keystore, not of a phone. |
 | `/pair`, `/home*`, `POST /remote/lan-page` | The local pairing code, the node's own client mode, and the setup page are for the machine itself. |

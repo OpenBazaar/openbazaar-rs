@@ -17,6 +17,12 @@ The sidebar shows Mainnet while the node is on that network.
 3. Write down the backup phrase and confirm the words it asks for. Anyone with those words can spend the coins in this wallet. On mainnet, Wallet does not show a receive address until that backup is confirmed.
 4. Choose Shop to browse, or Sell to open a store. You can start selling later from Settings.
 
+### Restore a wallet from its recovery phrase
+
+On the first screen, choose **Restore from a recovery phrase** instead of setting a passphrase. On a node that already has a wallet, open Wallet, Settings, **Restore a different wallet**. Type the 12 or 24 words; the app checks them before anything changes. The desktop app then restarts its node; on a server, restart OpenBazaar yourself. Choose a passphrase for the restored wallet and carry on.
+
+The phrase brings back your bitcoin wallet, your store's key (buyers find the same store), and your Monero, Zcash and Lightning keys. It does not hold listings, your store profile, orders, sales, messages, Lightning channels, followed stores or settings, so add your profile and listings again. Mainnet and Testnet4 are separate: the same words open different addresses on each, and testnet coins never appear on mainnet. Restoring over a wallet keeps the old one's files in a backup folder, but the app stops using it, so write down its phrase first if it holds anything.
+
 ### Buy bitcoin and receive
 
 1. Confirm the recovery phrase backup.

@@ -13,6 +13,7 @@ fn main() {
             "desktop_bitcoin",
             "set_desktop_network",
             "set_desktop_esplora",
+            "restart_desktop_node",
             "update_status",
             "check_for_updates",
             "install_available_update",

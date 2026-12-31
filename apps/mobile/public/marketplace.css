@@ -4332,12 +4332,12 @@ button.ob-detail-seller:hover strong { color: var(--ob-link); }
 .ob-privacy-rows dd { margin: 0; max-width: 40rem; font-size: 15px; line-height: 22px; }
 :is(.ob-wallet-page, dialog.ob-wallet-dialog) .ob-lock-line { align-items: center; flex-wrap: wrap; }
 :is(.ob-wallet-page, dialog.ob-wallet-dialog) .ob-lock-line h2 { flex: 1 1 16rem; font-size: 16px; line-height: 22px; }
-.ob-lock-details {
+:is(.ob-lock-details, .ob-restore-details) {
   margin-top: 8px;
   border-top: 1px solid color-mix(in srgb, var(--ob-ink) 8%, transparent);
   padding-top: 8px;
 }
-.ob-lock-details summary {
+:is(.ob-lock-details, .ob-restore-details) summary {
   cursor: pointer;
   min-height: 44px;
   display: flex;
@@ -4345,13 +4345,13 @@ button.ob-detail-seller:hover strong { color: var(--ob-link); }
   font-size: 14px;
   font-weight: 500;
 }
-.ob-lock-details > p {
+:is(.ob-lock-details, .ob-restore-details) > p {
   margin: 4px 0 0;
   color: var(--ob-secondary);
   font-size: 14px;
   line-height: 20px;
 }
-:is(.ob-wallet-page, dialog.ob-wallet-dialog) .ob-lock-details .ob-wallet-lock {
+:is(.ob-wallet-page, dialog.ob-wallet-dialog) :is(.ob-lock-details, .ob-restore-details) .ob-wallet-lock {
   margin: 12px 0 0;
   padding: 0;
   border: 0;
@@ -7431,3 +7431,16 @@ body:has(.ob-sales-detail-dialog[open]) .ob-content { overflow:hidden; }
     max-width: 100%;
   }
 }
+
+/* Restore from a recovery phrase (WalletRestore.tsx) */
+.ob-wallet-lock .ob-restore-phrase { max-width: 560px; }
+.ob-restore-secret-row { display: flex; align-items: stretch; gap: 8px; }
+.ob-restore-secret-row input { flex: 1 1 auto; min-width: 0; font-family: ui-monospace, monospace; }
+.ob-restore-secret-row button { flex: 0 0 auto; padding: 0 16px; }
+.ob-restore-scope { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; max-width: 720px; }
+.ob-restore-scope > div { padding: 16px 18px; border: 1px solid var(--ob-line); border-radius: 8px; background: var(--ob-subtle); }
+.ob-restore-scope h3 { margin: 0 0 8px; font-size: 14px; line-height: 20px; font-weight: 600; }
+.ob-restore-scope ul { margin: 0; padding-left: 18px; color: var(--ob-secondary); font-size: 14px; line-height: 1.7; }
+.ob-restore-warning { display: grid; gap: 10px; max-width: 720px; padding: 16px 18px; border: 1px solid color-mix(in srgb, #d99a1e 40%, var(--ob-line)); border-radius: 8px; background: color-mix(in srgb, #f5c04a 10%, var(--ob-surface)); }
+.ob-restore-warning p { margin: 0; font-size: 14px; line-height: 1.7; color: var(--ob-ink); }
+@media (max-width: 719px) { .ob-restore-scope { grid-template-columns: 1fr; } }

@@ -15,6 +15,8 @@ use crate::Node;
 pub(super) struct Sale {
     pub seller: String,
     pub index: u32,
+    /// The escrow branch of a restored wallet (see Seed::restored_escrow_key).
+    pub domain: Option<[u8; 16]>,
     pub terms: EscrowTerms,
     pub buyer_mail: StoreKey,
     pub buyer_url: String,
@@ -56,6 +58,7 @@ impl Sale {
         json!({
             "seller": self.seller,
             "index": self.index,
+            "domain": self.domain.map(|domain| hex(&domain)),
             "terms": hex(&self.terms.encode()),
             "buyerMail": hex(self.buyer_mail.as_bytes()),
             "buyerUrl": self.buyer_url,
@@ -83,6 +86,10 @@ impl Sale {
         Some(Self {
             seller: value["seller"].as_str()?.to_string(),
             index: u32::try_from(value["index"].as_u64()?).ok()?,
+            domain: match value["domain"].as_str() {
+                Some(text) => Some(<[u8; 16]>::try_from(unhex(text).ok()?.as_slice()).ok()?),
+                None => None,
+            },
             terms: EscrowTerms::decode(&unhex(value["terms"].as_str()?).ok()?).ok()?,
             buyer_mail: key_bytes(&unhex(value["buyerMail"].as_str()?).ok()?).ok()?,
             buyer_url: value["buyerUrl"].as_str()?.to_string(),
@@ -166,12 +173,12 @@ impl Node {
     }
 
     pub(super) fn restore_awaiting(&self, id: &EscrowId) -> Result<VendorAwaitingSignatures, String> {
-        let (seller, index, moderator, bytes) = {
+        let (seller, index, domain, moderator, bytes) = {
             let desk = self.vendor_desk();
             let sale = desk.sales.get(id).ok_or("no sale for that escrow")?;
-            (sale.seller.clone(), sale.index, sale.terms.moderator.clone(), sale.awaiting.clone().ok_or("that sale has no open round")?)
+            (sale.seller.clone(), sale.index, sale.domain, sale.terms.moderator.clone(), sale.awaiting.clone().ok_or("that sale has no open round")?)
         };
-        let secret = self.vendor_secret(&seller, index)?;
+        let secret = self.vendor_secret(&seller, index, domain)?;
         VendorAwaitingSignatures::restore(&bytes, &secret, &self.escrow_context(moderator)?).map_err(failed)
     }
 
@@ -185,12 +192,12 @@ impl Node {
         record: impl FnOnce(&mut Sale, &T),
     ) -> Result<T, String> {
         if !self.vendor_desk().live.contains_key(id) {
-            let (seller, index, moderator, bytes) = {
+            let (seller, index, domain, moderator, bytes) = {
                 let desk = self.vendor_desk();
                 let sale = desk.sales.get(id).ok_or("no sale for that escrow")?;
-                (sale.seller.clone(), sale.index, sale.terms.moderator.clone(), sale.escrow.clone().ok_or("that sale is not funded")?)
+                (sale.seller.clone(), sale.index, sale.domain, sale.terms.moderator.clone(), sale.escrow.clone().ok_or("that sale is not funded")?)
             };
-            let secret = self.vendor_secret(&seller, index)?;
+            let secret = self.vendor_secret(&seller, index, domain)?;
             let escrow = VendorEscrow::restore(&bytes, &secret, &self.escrow_context(moderator)?).map_err(failed)?;
             self.vendor_desk().live.entry(*id).or_insert(Live { escrow, nonce: None });
         }

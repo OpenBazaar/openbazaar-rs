@@ -127,6 +127,40 @@ impl Seed {
         ))
     }
 
+    /// A per-order escrow key of a wallet restored from its phrase:
+    /// `m/1984'/coin'/8'/{d0}'/{d1}'/{d2}'/{d3}'/{d4}'/{index}'`, where the five
+    /// 31-bit `d` values carry the wallet's random 128-bit escrow domain.
+    ///
+    /// The index alone cannot say which escrow keys an earlier install of the
+    /// same phrase already handed out: it lives in `state.obv`, which a restore
+    /// does not bring back, and escrow keys are hardened and only ever leave
+    /// the node inside sealed letters or as a MuSig2 aggregate, so no scan can
+    /// find them. A fresh random domain puts every key a restored wallet hands
+    /// out on a branch that the original path (`1'`) and every other restore's
+    /// branch do not share, so none of them repeats an earlier key.
+    pub(crate) fn restored_escrow_key(&self, domain: &[u8; 16], index: u32) -> SecretKey {
+        let mut bits = u128::from_be_bytes(*domain);
+        let mut limbs = [0u32; 5];
+        for limb in limbs.iter_mut().rev() {
+            *limb = (bits & 0x7fff_ffff) as u32;
+            bits >>= 31;
+        }
+        let [a, b, c, d, e] = limbs;
+        self.derive(&format!(
+            "m/1984'/{}'/8'/{a}'/{b}'/{c}'/{d}'/{e}'/{index}'",
+            self.network.coin_type()
+        ))
+    }
+
+    /// The escrow key `index` of a wallet whose escrow domain is `domain`
+    /// (`None`: a wallet that was never restored, on the original path).
+    pub(crate) fn escrow_key_in(&self, domain: Option<&[u8; 16]>, index: u32) -> SecretKey {
+        match domain {
+            Some(domain) => self.restored_escrow_key(domain, index),
+            None => self.escrow_key(index),
+        }
+    }
+
     /// Opens escrow messages sent to this node as buyer.
     pub(crate) fn mail_key(&self) -> SecretKey {
         self.derive(&format!("m/1984'/{}'/2'/0'", self.network.coin_type()))
