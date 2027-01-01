@@ -7444,3 +7444,6 @@ body:has(.ob-sales-detail-dialog[open]) .ob-content { overflow:hidden; }
 .ob-restore-warning { display: grid; gap: 10px; max-width: 720px; padding: 16px 18px; border: 1px solid color-mix(in srgb, #d99a1e 40%, var(--ob-line)); border-radius: 8px; background: color-mix(in srgb, #f5c04a 10%, var(--ob-surface)); }
 .ob-restore-warning p { margin: 0; font-size: 14px; line-height: 1.7; color: var(--ob-ink); }
 @media (max-width: 719px) { .ob-restore-scope { grid-template-columns: 1fr; } }
+
+dialog.ob-restore-restart { margin: auto; box-sizing: border-box; }
+dialog.ob-restore-restart::backdrop { background: rgb(0 0 0 / 45%); }

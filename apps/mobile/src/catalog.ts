@@ -1,4 +1,5 @@
 import { verifiedListings, verifiedStore, type StoreSummary } from "./records.ts";
+import { configureRestoreProbe, fetchDuringRestore, restoreRestartState } from "./restoreRestart.ts";
 import type { LabelerLabel } from "./safety/filter";
 import { hasSession, homeFetch, servedByHomeNode, servedByLocalShop, signedFetch, targetPrefix } from "./homeNode/transport.ts";
 import { lnBlockedReason, lnCatalogNetwork, lnStoreKeys, parseLnInvoice, type LnInvoice, type LnNetwork } from "./lightning.ts";
@@ -389,7 +390,7 @@ export async function ownNodeJson(path: string, init?: RequestInit): Promise<unk
   const token = await pairingToken(fromClick(init));
   let response: Response;
   try {
-    response = await fetch(`${NODE_ORIGIN}${path}`, { cache: "no-store", credentials: "include", ...init, headers: { ...(init?.headers ?? {}), [PAIR_HEADER]: token } });
+    response = await fetchDuringRestore(init ?? {}, () => fetch(`${NODE_ORIGIN}${path}`, { cache: "no-store", credentials: "include", ...init, headers: { ...(init?.headers ?? {}), [PAIR_HEADER]: token } }), !servedByHomeNode() && !homeFetch());
   } catch {
     throw new NodeOfflineError();
   }
@@ -929,8 +930,50 @@ export class NodeApiError extends Error {
   }
 }
 
+configureRestoreProbe(async () => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const token = await pairingToken(false);
+    const get = (credential: string) => fetch(NODE_ORIGIN + "/wallet/restore", {
+      cache: "no-store",
+      credentials: "include",
+      headers: { [PAIR_HEADER]: credential },
+      signal: controller.signal,
+    });
+    let response = await get(token);
+    // Restarting the node drops localhost cookie sessions. Re-establish ours
+    // without asking the user for a code.
+    if ((response.status === 401 || response.status === 403) && (servedByLocalShop() || onLoopbackPage())) {
+      resetLocalShopSession();
+      if (await ensureLoopbackSession()) response = await get("");
+    }
+    if (response.status === 401 || response.status === 403) {
+      // The node answers again, but this page's session ended with the old
+      // process. Reload so the page can sign in to the restored node.
+      const state = restoreRestartState();
+      if (state === "restarting" || state === "timedout") return { pending: false };
+    }
+    if (!response.ok) throw new Error("The restore status is not available.");
+    const body = await response.json() as { pending?: unknown };
+    if (typeof body.pending !== "boolean") throw new Error("The restore status is unreadable.");
+    return { pending: body.pending };
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+function ownNodeTarget(): boolean {
+  return !servedByHomeNode() && !homeFetch() && !targetPrefix();
+}
+
 // The proxy to a home node is paired even for endpoints that are open locally.
-async function nodeFetch(path: string, init: RequestInit): Promise<Response> {
+function nodeFetch(path: string, init: RequestInit): Promise<Response> {
+  if (!ownNodeTarget()) return rawNodeFetch(path, init);
+  return fetchDuringRestore(init, () => rawNodeFetch(path, init), true);
+}
+
+async function rawNodeFetch(path: string, init: RequestInit): Promise<Response> {
   if (servedByHomeNode()) return signedFetch(path, init);
   const native = homeFetch();
   if (native) return native(path, init);

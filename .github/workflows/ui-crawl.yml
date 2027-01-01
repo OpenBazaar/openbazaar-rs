@@ -67,7 +67,16 @@ jobs:
           tar -xzf "$tarball"
       - run: echo "$RUNNER_TEMP/bitcoin-31.0/bin" >> "$GITHUB_PATH"
       - id: lightning
-        run: npx playwright test -c playwright.real.config.ts --project=real lightning
+        run: |
+          status=0
+          npx playwright test -c playwright.real.config.ts --project=real lightning || status=$?
+          if [ "$status" -ne 0 ]; then
+            mkdir -p "$RUNNER_TEMP/lightning-report"
+            for dir in test-results playwright-report; do
+              if [ -d "$dir" ]; then cp -R "$dir" "$RUNNER_TEMP/lightning-report/"; fi
+            done
+          fi
+          exit "$status"
       - id: crawl
         if: always() && steps.lightning.outcome != 'cancelled'
         run: npx playwright test -c playwright.real.config.ts --project=crawl
@@ -78,6 +87,7 @@ jobs:
           path: |
             apps/mobile/playwright-report
             apps/mobile/test-results
+            ${{ runner.temp }}/lightning-report
           retention-days: 14
       - if: failure() && (steps.crawl.outcome == 'failure' || steps.lightning.outcome == 'failure')
         env:

@@ -5,6 +5,7 @@ import { claimWithPasskey, createPasskey, passkeysSupported, signInWithPasskey }
 import { parseAccessKey } from "../homeNode/signing";
 import { nodeModerates } from "../moderator";
 import { ModeratorDesk } from "./ModeratorDesk";
+import { RestoreRestartNotice } from "./RestoreRestartNotice";
 import { hasSession, nodeTarget, restoreSession, servedByHomeNode, signIn, signOut, switchTarget, webSignInState } from "../homeNode/transport";
 
 const failed = (e: unknown, fallback: string) => (e instanceof Error && e.message ? e.message : fallback);
@@ -23,7 +24,7 @@ export const OpenSignIn = createContext<(() => void) | null>(null);
  * other; a page served by such a node opens on the desk.
  */
 export function withHomeNode(Shop: ComponentType) {
-  return function HomeNodeRoot() {
+  function HomeNodeContent() {
     const [state, setState] = useState<"checking" | "signed-out" | "ready">(() => (!servedByHomeNode() || hasSession() ? "ready" : "checking"));
     const [signing, setSigning] = useState(false);
     // Whether the node moderates; null until it has said.
@@ -52,6 +53,9 @@ export function withHomeNode(Shop: ComponentType) {
     if (state === "checking" || (state === "ready" && view === null)) return <div className="ob-app ob-home-gate"><StyleSheet/><p role="status">{state === "checking" ? "Checking this browser’s key…" : "Asking the node…"}</p></div>;
     if (signing) return <div className="ob-app ob-home-gate"><StyleSheet/><SignIn onReady={() => { setSigning(false); setState("ready"); }} onBack={() => setSigning(false)}/></div>;
     return <OpenSignIn.Provider value={() => setSigning(true)}><Shop key="market"/></OpenSignIn.Provider>;
+  }
+  return function HomeNodeRoot() {
+    return <><HomeNodeContent /><RestoreRestartNotice /></>;
   };
 }
 

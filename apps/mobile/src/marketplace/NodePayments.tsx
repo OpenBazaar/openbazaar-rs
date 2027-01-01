@@ -423,6 +423,9 @@ export function OrderPayment({
       | null
     >(null)
   const submitting = useRef(false)
+  // Hooks must run in the same order before and after a Lightning invoice arrives.
+  const [releasing, setReleasing] = useState(false)
+  const [releaseError, setReleaseError] = useState('')
   // Spending change the wallet held back is the user's call. The choice is
   // carried by the step it produced, never by long lived state, so a refused
   // or superseded attempt cannot leave it armed behind the user's back. The
@@ -475,8 +478,6 @@ export function OrderPayment({
   const xmrInfo = monero ?? xmrEscrowDue
   const payAddress = escrow ? order.escrow?.address : order.payment?.address
   const offerBitcoinPay = xmrEscrow ? false : canOfferBitcoinPay(order, kind, due)
-  const [releasing, setReleasing] = useState(false)
-  const [releaseError, setReleaseError] = useState('')
   const directWarning = directPayWarning(order, kind)
   const net = network.data?.network
   const orderNetwork = order.network ?? order.payment?.network
