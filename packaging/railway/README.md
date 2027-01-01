@@ -63,6 +63,7 @@ Single Railway service that is both:
 | `OB_NO_LSP` | no | Set `1`/`true`/`on` to pass `--no-lsp` |
 | `OB_WEB_ACCESS_KEY` | no | Not used by this image (no `--web-listen`); pairing stays Tor-only |
 | `OB_BLOCK_STORES` | no | Comma-separated store ids to remove from this discovery replica and from `ob-gateway`. Blocked ids are refused if a peer submits them again. Restart the service after changing the variable. |
+| `OB_FEATURED_STORES` | no | Comma-separated store ids to show in a Featured row on `ob-gateway`, in the listed order. Leave unset to show no row. Blocking takes precedence. Restart the service after changing the variable. |
 
 ### Remove test stores
 
@@ -75,6 +76,18 @@ OB_BLOCK_STORES=1f7db259353b7c74e1584357f2223752e52b6790720c249774b87fe1e47d857e
 Leave the variable set. Clearing it does not unblock a store that was already written to `discovery/blocked-stores`; delete that file only if you intend to accept those ids again.
 
 The same rail env vars are honored by `packaging/railway/vendor.sh` (root `/Dockerfile` / **mainnet-merch**).
+
+### Feature stores
+
+Set `OB_FEATURED_STORES` on the `mainnet-gateway` service and redeploy. It is a comma-separated list of store ids, which you can read from the `storeId` fields of `/api/stores`:
+
+```text
+OB_FEATURED_STORES=<first-store-id>,<second-store-id>
+```
+
+The gateway homepage and `/?view=stores` show a Featured row at the top, in the operator's order. Duplicate ids are ignored. Featured stores are not repeated in the normal store directory. The same API marks these stores with `featured: true` and gives each a zero-based `featuredOrder`, the position in the configured list; other stores have `featured: false` and `featuredOrder: null`.
+
+Only stores that are already visible are featured. A store that is blocked, hidden, empty, without listings, or whose discovery lease has expired stays out of the row. If an id is in both `OB_FEATURED_STORES` and `OB_BLOCK_STORES`, that store remains blocked. Clear `OB_FEATURED_STORES` and redeploy to remove the row.
 
 ### Guest web checkout
 

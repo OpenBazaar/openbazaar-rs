@@ -122,6 +122,12 @@ if [ -n "${OB_BLOCK_STORES:-}" ]; then
   log "blocking discovery stores from OB_BLOCK_STORES"
 fi
 
+# OB_FEATURED_STORES is a comma-separated list of store ids. ob-gateway shows
+# these stores in a Featured row, in this order, without overriding blocks.
+if [ -n "${OB_FEATURED_STORES:-}" ]; then
+  log "featuring gateway stores from OB_FEATURED_STORES"
+fi
+
 # Optional payment rails (same env names as vendor / mainnet-merch).
 rail_args=""
 if [ -n "${OB_XMR_DAEMON:-}" ]; then

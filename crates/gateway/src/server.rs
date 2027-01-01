@@ -204,11 +204,16 @@ fn route(method: &str, path: &str, query: &str, body: &[u8], cache: &CatalogCach
             true,
         ),
         "/api/stores" => {
-            let stores: Vec<Value> = cache
-                .stores()
+            let featured = crate::featured::FeaturedStores::from_env();
+            let mut directory = cache.stores();
+            featured.sort(&mut directory);
+            let stores: Vec<Value> = directory
                 .iter()
                 .map(|s| {
+                    let featured_order = featured.order(s);
                     json!({
+                        "featured": featured_order.is_some(),
+                        "featuredOrder": featured_order,
                         "storeId": s.store_id_hex(),
                         "name": s.store.name,
                         "region": s.store.region,
@@ -458,6 +463,7 @@ fn html_store(path: &str, cache: &CatalogCache, origin: &str) -> Vec<u8> {
 
 fn store_json(store: &crate::catalog::VerifiedStore, origin: &str) -> Value {
     let id = store.store_id_hex();
+    let featured_order = crate::featured::FeaturedStores::from_env().order(store);
     let listings: Vec<Value> = store
         .listings
         .iter()
@@ -475,6 +481,8 @@ fn store_json(store: &crate::catalog::VerifiedStore, origin: &str) -> Value {
         })
         .collect();
     json!({
+        "featured": featured_order.is_some(),
+        "featuredOrder": featured_order,
         "storeId": id,
         "name": store.store.name,
         "region": store.store.region,
