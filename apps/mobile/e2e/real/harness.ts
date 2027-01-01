@@ -69,13 +69,13 @@ export class TestNode {
     readonly logFile: string,
     /** The same shop with no pairing token handed to the page, when spawned with `bare`. */
     readonly bareUi: string | null = null,
-    private readonly restartNode: (() => Promise<void>) | null = null
+    private readonly restartNode: ((whileDown?: () => Promise<void>) => Promise<void>) | null = null
   ) {}
 
   /** Stop the node and start it again on the same data directory and port, as quitting and reopening the app does. */
-  async restart() {
+  async restart(whileDown?: () => Promise<void>) {
     if (!this.restartNode) throw new Error(`${this.name} cannot restart`)
-    await this.restartNode()
+    await this.restartNode(whileDown)
   }
 
   /** The address another node on this machine follows this store at. */
@@ -178,6 +178,9 @@ export async function protectWallet(page: Page, passphrase = PASSPHRASE) {
   return words
 }
 
+type RestartWindow = { ui: string; down: boolean; reloadAllowed: boolean }
+const restartWindows = new WeakMap<object, { windows: RestartWindow[] }>()
+
 type Spawn = (name: string, options?: { role?: 'buyer' | 'seller' | null; args?: string[]; bare?: boolean; chainUrl?: string; network?: 'testnet4' | 'mainnet' }) => Promise<TestNode>
 
 /** The simulated chain every node in a test shares (e2e/chain.mjs). */
@@ -245,7 +248,8 @@ export const test = base.extend<{ chain: Chain; spawn: Spawn; guard: Guard; sell
 
   spawn: async ({ chain }, use, info) => {
     const started: { node: TestNode; stop: () => Promise<void>; servers: Server[] }[] = []
-    await use(async (name, options = {}) => {
+    const restartState: { windows: RestartWindow[] } = { windows: [] }
+    const spawnNode: Spawn = async (name, options = {}) => {
       const [port, uiPort] = [await freePort(), await freePort()]
       const logFile = join(info.outputDir, `node-${name}.log`)
       await mkdir(info.outputDir, { recursive: true })
@@ -267,15 +271,40 @@ export const test = base.extend<{ chain: Chain; spawn: Spawn; guard: Guard; sell
         servers.push(startUi({ uiPort: barePort, nodePort: port, data: join(node.data, 'no-token') }))
         bareUi = `http://127.0.0.1:${barePort}`
       }
-      const restart = async () => {
-        await node.stop({ keep: true })
-        node = await startNode({ ...startOptions, role: null, data: node.data })
-        await waitForNode(node)
+      const restart = async (whileDown?: () => Promise<void>) => {
+        const window: RestartWindow = { ui: `http://127.0.0.1:${uiPort}`, down: true, reloadAllowed: false }
+        restartState.windows = restartState.windows.filter(w => w.ui !== window.ui)
+        restartState.windows.push(window)
+        const mark = (value: boolean) => {
+          for (const s of servers) (s as Server & { setRestarting(value: boolean): void }).setRestarting(value)
+        }
+        mark(true)
+        try {
+          await node.stop({ keep: true })
+          let failed = false
+          let failure: unknown
+          try {
+            if (whileDown) await whileDown()
+          } catch (error) {
+            failed = true
+            failure = error
+          }
+          // The new process may answer before waitForNode's next poll.
+          window.reloadAllowed = true
+          node = await startNode({ ...startOptions, role: null, data: node.data })
+          await waitForNode(node)
+          if (failed) throw failure
+        } finally {
+          window.down = false
+          mark(false)
+        }
       }
       const handle = new TestNode(name, `http://127.0.0.1:${uiPort}`, port, node.data, token, logFile, bareUi, restart)
       started.push({ node: handle, stop: () => node.stop(), servers })
       return handle
-    })
+    }
+    restartWindows.set(spawnNode, restartState)
+    await use(spawnNode)
     if (info.status !== info.expectedStatus) await attachLogs(info, started.map(s => s.node))
     for (const server of started.flatMap(s => s.servers)) {
       server.closeAllConnections()
@@ -370,9 +399,20 @@ export const test = base.extend<{ chain: Chain; spawn: Spawn; guard: Guard; sell
           }
         }
       }
+      const windows = () => restartWindows.get(_spawn)?.windows ?? []
       page.on('request', r => {
-        if (r.isNavigationRequest() && r.frame() === page.mainFrame() && !navigating)
-          problems.push(`The page reloaded by itself: ${r.method()} ${new URL(r.url()).pathname}${new URL(r.url()).search}`)
+        const url = new URL(r.url())
+        if (r.isNavigationRequest() && r.frame() === page.mainFrame() && !navigating) {
+          const recovered = windows().find(w => w.reloadAllowed && w.ui === url.origin && r.method() === 'GET' && url.pathname === '/')
+          if (recovered) {
+            // One reload of the same page after this node restarted.
+            recovered.reloadAllowed = false
+            return
+          }
+          problems.push(`The page reloaded by itself: ${r.method()} ${url.pathname}${url.search}`)
+        }
+        if (r.isNavigationRequest() && r.frame() === page.mainFrame() && navigating)
+          for (const w of windows()) w.reloadAllowed = false
       })
       page.on('pageerror', e => problems.push(`Uncaught in page: ${e.message}`))
       page.on('console', m => {
@@ -387,6 +427,11 @@ export const test = base.extend<{ chain: Chain; spawn: Spawn; guard: Guard; sell
         const url = new URL(r.url())
         if (r.status() < 400 || !(NODE_ROUTES as RegExp).test(url.pathname)) return
         if (allowed.some(a => a.status === r.status() && a.path.test(url.pathname))) return
+        // The proxy marks a failed read only during the actual downtime of the
+        // node serving this page. Writes and all other errors still fail.
+        if (r.status() === 502 && (r.request().method() === 'GET' || r.request().method() === 'HEAD') &&
+            r.headers()['x-ob-test-restart'] === '1' &&
+            windows().some(w => w.ui === url.origin)) return
         problems.push(`Node answered ${r.status()} to ${r.request().method()} ${url.pathname}`)
       })
       await use({

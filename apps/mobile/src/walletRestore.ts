@@ -2,6 +2,9 @@ import { validateMnemonic } from '@scure/bip39'
 import { wordlist } from '@scure/bip39/wordlists/english.js'
 
 import { paired } from './catalog.ts'
+import { expectRestoreRestart, resetRestoreRestart, restoreRestartState, setRestoreCancelling } from './restoreRestart.ts'
+
+let restoreChanges = 0
 
 /** Word counts a BIP 39 recovery phrase can have. */
 export const PHRASE_WORD_COUNTS = [12, 15, 18, 21, 24]
@@ -90,7 +93,10 @@ function send(method: string, body?: object) {
 }
 
 export async function fetchRestoreInfo(): Promise<RestoreInfo> {
-  return parseRestoreInfo(await paired('/wallet/restore'))
+  const before = restoreChanges
+  const info = parseRestoreInfo(await paired('/wallet/restore'))
+  if (before === restoreChanges && info.pending) expectRestoreRestart()
+  return info
 }
 
 /**
@@ -107,8 +113,19 @@ export async function stageRestore(request: {
     ...(request.passphrase ? { passphrase: request.passphrase } : {}),
     ...(request.confirmReplace ? { confirmReplace: true } : {})
   })
+  restoreChanges++
+  expectRestoreRestart()
 }
 
 export async function cancelRestore(): Promise<RestoreInfo> {
-  return parseRestoreInfo(await send('DELETE'))
+  restoreChanges++
+  setRestoreCancelling(true)
+  try {
+    const info = parseRestoreInfo(await send('DELETE'))
+    restoreChanges++
+    if (!info.pending) resetRestoreRestart()
+    return info
+  } finally {
+    if (restoreRestartState() !== 'idle' && restoreRestartState() !== 'reloading') setRestoreCancelling(false)
+  }
 }

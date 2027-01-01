@@ -104,6 +104,7 @@ const mime = {
  * else fails fast: chain integration is not what these pages test.
  */
 export function startUi({ uiPort, nodePort, data, preview = null, chain = null }) {
+  let restarting = false
   const server = createServer(async (req, res) => {
     const path = new URL(req.url, 'http://localhost').pathname
     if (preview && await preview(req, res, path)) return
@@ -125,7 +126,11 @@ export function startUi({ uiPort, nodePort, data, preview = null, chain = null }
         }
       )
       proxy.on('error', () => {
-        res.writeHead(502)
+        // Mark only read failures produced by this proxy while the test is
+        // explicitly restarting this node.
+        if (restarting && (req.method === 'GET' || req.method === 'HEAD'))
+          res.writeHead(502, { 'X-Ob-Test-Restart': '1' })
+        else res.writeHead(502)
         res.end('Test node not ready')
       })
       req.pipe(proxy)
@@ -162,6 +167,7 @@ export function startUi({ uiPort, nodePort, data, preview = null, chain = null }
     }
   })
   server.listen(uiPort, '127.0.0.1')
+  Object.assign(server, { setRestarting: (value) => { restarting = value } })
   return server
 }
 

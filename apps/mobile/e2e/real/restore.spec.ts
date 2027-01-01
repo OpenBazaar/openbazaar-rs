@@ -69,9 +69,14 @@ async function restoreFromSetup(page: Page, fresh: TestNode, words: string[], pr
   await expect(page.getByRole('alert')).toHaveText('The node has not restarted yet.')
   await shot(page, words, `${prefix}-03-restart-to-finish`)
 
-  await fresh.restart()
-  await page.reload()
+  const restarting = page.getByRole('dialog', { name: 'Restoring your wallet' })
+  await fresh.restart(async () => {
+    await expect(restarting).toBeVisible()
+    await expect(restarting).toContainText('This page will open the restored wallet automatically when your node is ready.')
+    await shot(page, words, `${prefix}-03b-restarting`)
+  })
   await expect(page.getByRole('heading', { name: 'Protect your restored wallet' })).toBeVisible()
+  await expect(restarting).toHaveCount(0)
   await shot(page, words, `${prefix}-04-protect-restored-wallet`)
   await page.getByLabel('Wallet passphrase', { exact: true }).fill(PASSPHRASE)
   await page.getByLabel('Repeat passphrase', { exact: true }).fill(PASSPHRASE)
@@ -141,13 +146,23 @@ test('replacing a wallet in use asks for the passphrase and a confirmation, and 
   await restore.click()
   await expect(dialog.getByRole('heading', { name: 'Restart to finish restoring' })).toBeVisible()
   await dialog.getByRole('button', { name: 'Done' }).click()
-  await buyer.restart()
+  let automaticReloads = 0
+  page.on('load', () => { automaticReloads++ })
+  await buyer.restart(async () => {
+    const restarting = page.getByRole('dialog', { name: 'Restoring your wallet' })
+    await expect(restarting).toBeVisible()
+    await expect(page.getByText('The shop cannot be reached because your node is offline.')).toHaveCount(0)
+    await expect(page.getByRole('dialog', { name: 'Wallet settings' })).toHaveCount(0)
+  })
   expect((await buyer.lockState()).state).toBe('locked')
   await buyer.unlock()
   expect((await buyer.api('POST', '/wallet/phrase', { passphrase: PASSPHRASE })).phrase === before.words.join(' ')).toBe(true)
   expect((await buyer.api('GET', '/store/profile')).storeKey).toBe(before.store)
   await expect.poll(async () => (await buyer.balance()).confirmedSats, { timeout: 30000 }).toBe(150000)
-  await page.reload()
+  await expect.poll(() => automaticReloads).toBe(1)
+  await expect(page.getByRole('region', { name: 'Wallet balance' })).toContainText('150,000')
+  await expect(page.getByText('The shop cannot be reached because your node is offline.')).toHaveCount(0)
+  await expect(page.getByRole('dialog', { name: 'Restoring your wallet' })).toHaveCount(0)
 })
 
 test('the restore flow fits a phone screen', async ({ page, spawn, chain }) => {

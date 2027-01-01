@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
+import { beginDesktopRestoreRestart, failDesktopRestoreRestart, finishRestoreRestart, restoreRestartState } from '../restoreRestart'
 import { NodeApiError } from '../catalog'
 import { canRestartNode, restartDesktopNode } from '../homeNode/api'
 import { nodeTarget, servedByHomeNode } from '../homeNode/transport'
@@ -35,10 +36,12 @@ export function RestorePending({ onCancelled }: { onCancelled: (info: RestoreInf
   const { busy, error, run } = useSubmit()
   async function restart() {
     setRestarting(true)
+    beginDesktopRestoreRestart()
     try {
       await restartDesktopNode()
-      window.location.reload()
+      finishRestoreRestart()
     } catch (e) {
+      failDesktopRestoreRestart()
       setRestarting(false)
       throw e
     }
@@ -81,7 +84,8 @@ export function RestorePending({ onCancelled }: { onCancelled: (info: RestoreInf
               void run(async () => {
                 const next = await fetchRestoreInfo()
                 if (next.pending) throw new Error('The node has not restarted yet.')
-                window.location.reload()
+                finishRestoreRestart()
+                if (restoreRestartState() === 'idle') window.location.reload()
               }, 'The node could not be reached.')
             }
           >
