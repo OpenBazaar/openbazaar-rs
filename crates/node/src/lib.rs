@@ -75,6 +75,7 @@ mod labelers;
 mod letter_auth;
 mod lightning;
 mod listing_bulk;
+mod catalog_import;
 mod listing_drafts;
 mod live_stock;
 mod lock_http;
@@ -200,6 +201,8 @@ mod pay_bump_tests;
 mod payment_tests;
 #[cfg(test)]
 mod record_magics_tests;
+#[cfg(test)]
+mod catalog_import_tests;
 #[cfg(test)]
 mod seller_store_tests;
 #[cfg(test)]
@@ -410,6 +413,7 @@ pub struct Node {
     pub(crate) own_listings: Mutex<own_listings::OwnListings>,
     /// Listings the seller has not published. Not signed and not in the catalog.
     pub(crate) listing_drafts: Mutex<listing_drafts::ListingDrafts>,
+    pub(crate) catalog_import: Mutex<catalog_import::CatalogImportStore>,
     /// Stores followed on other nodes, as signed copies.
     pub(crate) replicas: Mutex<replicas::Replicas>,
     /// Sales to buyers on other nodes.
@@ -687,6 +691,7 @@ impl Node {
             own_pending: AtomicBool::new(own.pending),
             own_listings: Mutex::new(own_listings),
             listing_drafts: Mutex::new(listing_drafts::ListingDrafts::open(&dir, vault.clone())?),
+            catalog_import: Mutex::new(catalog_import::CatalogImportStore::open(&dir, vault.clone())?),
             replicas: Mutex::new(replicas),
             sales: Mutex::new(sales::Sales::open(&dir, vault.clone())?),
             stock: Mutex::new(stock::StockLedger::open(&dir, vault.clone())?),

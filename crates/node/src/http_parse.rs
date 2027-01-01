@@ -19,7 +19,7 @@ pub(crate) const MAX_UPLOAD: usize = crate::media::MAX_MEDIA;
 /// The body cap for the request whose head starts with `head`, read with cap
 /// `max_body`. Only the loopback server (cap [`MAX_BODY`]) takes image uploads.
 fn body_limit(head: &[u8], max_body: usize) -> usize {
-    if max_body == MAX_BODY && head.starts_with(b"POST /media ") {
+    if max_body == MAX_BODY && (head.starts_with(b"POST /media ") || head.starts_with(b"POST /store/import/csv ") || head.starts_with(b"POST /store/import/headers ")) {
         MAX_UPLOAD
     } else {
         max_body
