@@ -11,6 +11,7 @@ use openbazaar_protocol::{Listing, Store};
 use serde_json::Value;
 
 use crate::checkout::NodeCoins;
+use crate::fiat_checkout::{FiatCheckoutConfig, FiatCheckoutManager};
 use crate::media_cache::{is_sha256_hex, sha256, sniff_type, MediaCache, MAX_MEDIA};
 use crate::verify::{from_hex, to_hex, verify_catalog_payload, verify_store_payload};
 
@@ -29,6 +30,8 @@ pub struct GatewayConfig {
     pub network: String,
     /// Optional on-disk media cache directory (`None` = memory only).
     pub media_dir: Option<PathBuf>,
+    /// Feature-flagged hosted Card / Apple Pay -> exact crypto checkout (OFF by default).
+    pub fiat_checkout: FiatCheckoutConfig,
 }
 
 impl Default for GatewayConfig {
@@ -45,6 +48,7 @@ impl Default for GatewayConfig {
                     .unwrap_or_else(|_| "mainnet".into()),
             ),
             media_dir: MediaCache::resolve_dir(),
+            fiat_checkout: FiatCheckoutConfig::default(),
         }
     }
 }
@@ -93,6 +97,7 @@ struct CacheInner {
     media: MediaCache,
     agent: ureq::Agent,
     refresh_started: Mutex<bool>,
+    fiat_checkout: FiatCheckoutManager,
 }
 
 impl CatalogCache {
@@ -102,6 +107,7 @@ impl CatalogCache {
             .timeout_read(Duration::from_secs(30))
             .build();
         let media = MediaCache::new(config.media_dir.clone());
+        let fiat_checkout = FiatCheckoutManager::new(config.fiat_checkout.clone());
         Self {
             inner: Arc::new(CacheInner {
                 config,
@@ -110,12 +116,17 @@ impl CatalogCache {
                 media,
                 agent,
                 refresh_started: Mutex::new(false),
+                fiat_checkout,
             }),
         }
     }
 
     pub fn config(&self) -> &GatewayConfig {
         &self.inner.config
+    }
+
+    pub fn fiat_checkout(&self) -> &FiatCheckoutManager {
+        &self.inner.fiat_checkout
     }
 
     /// Insert verified stores (used by tests and warm starts).
@@ -337,6 +348,7 @@ mod tests {
             listen: "127.0.0.1:0".into(),
             network: "mainnet".into(),
             media_dir: None,
+            fiat_checkout: FiatCheckoutConfig::default(),
         });
         let start = Instant::now();
         assert!(cache.stores().is_empty());

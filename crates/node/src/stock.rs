@@ -205,6 +205,32 @@ impl StockLedger {
         Ok(out)
     }
 
+
+    /// Extend an active `State::Held` reservation for `order` (e.g., while a
+    /// hosted fiat checkout is settling), capped at `max_expires_at` to prevent
+    /// hold-locking abuse. Never shortens an existing hold and never revives
+    /// released, sold, or oversold reservations.
+    #[allow(dead_code)]
+    pub(crate) fn extend_hold(
+        &mut self,
+        order: &str,
+        new_expires_at: u64,
+        max_expires_at: u64,
+    ) -> Result<bool, String> {
+        let target = new_expires_at.min(max_expires_at);
+        let mut changed = false;
+        for r in self.reservations.iter_mut().filter(|r| r.order == order && r.state == State::Held) {
+            if target > r.expires_at {
+                r.expires_at = target;
+                changed = true;
+            }
+        }
+        if changed {
+            self.save()?;
+        }
+        Ok(changed)
+    }
+
     /// Give back the units `order` holds (declined, cancelled, or refunded before payment).
     pub(crate) fn release(&mut self, order: &str) -> Result<Vec<Key>, String> {
         let mut keys = Vec::new();
@@ -309,5 +335,26 @@ mod tests {
         stock.settle("a").unwrap();
         stock.sweep(100 + KEEP_SETTLED).unwrap();
         assert!(stock.reservations.is_empty());
+    }
+
+    #[test]
+    fn extend_hold_respects_cap_and_ignores_released_holds() {
+        let (_dir, mut stock) = ledger();
+        stock.reserve("fiat_1", TEE, 1, 2, 100).unwrap();
+
+        // Extending up to cap works and keeps the hold alive past the original expiry.
+        assert!(stock.extend_hold("fiat_1", 180, 200).unwrap());
+        assert!(stock.sweep(150).unwrap().is_empty());
+        assert_eq!(stock.available(&TEE, 2), 1);
+
+        // Requesting past the abuse cap clamps to max_expires_at (200).
+        assert!(stock.extend_hold("fiat_1", 999, 200).unwrap());
+        assert!(stock.sweep(199).unwrap().is_empty());
+        assert_eq!(stock.sweep(200).unwrap(), vec![TEE]);
+        assert_eq!(stock.available(&TEE, 2), 2);
+
+        // Released holds cannot be revived by extend_hold.
+        assert!(!stock.extend_hold("fiat_1", 300, 400).unwrap());
+        assert_eq!(stock.available(&TEE, 2), 2);
     }
 }

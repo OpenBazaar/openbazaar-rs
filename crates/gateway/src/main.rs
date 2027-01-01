@@ -7,11 +7,14 @@
 //! - `OB_GATEWAY_REFRESH_SECS` — catalog refresh interval (default `60`)
 //! - `OB_GATEWAY_NETWORK` / `OB_NETWORK` — `mainnet` or `testnet4` badge (default `mainnet`)
 //! - `OB_GATEWAY_MEDIA_DIR` — disk cache for `/media/<sha256>` (default `/data/gateway-media` when `/data` is writable)
+//! - `OB_GATEWAY_FIAT_CHECKOUT` — enable feature-flagged hosted fiat checkout (default `false`)
+//! - `OB_GATEWAY_FIAT_PROVIDER` — fiat provider (`mock` for test mode; default `none`)
 //!
 //! Guest checkout is proxied to `{OB_NODE_URL}/public/guest-order`. On the node,
 //! optional `OB_GUEST_STORE_ENDPOINTS` and `OB_GUEST_CHECKOUT` apply (see README).
 //!
-//! Flags: `--node-url`, `--origin`, `--listen`, `--refresh-secs`, `--network`
+//! Flags: `--node-url`, `--origin`, `--listen`, `--refresh-secs`, `--network`,
+//! `--fiat-checkout`, `--fiat-provider`
 
 use std::env;
 use std::time::Duration;
@@ -53,6 +56,17 @@ fn main() {
                     };
                 }
             }
+            "--fiat-checkout" => {
+                config.fiat_checkout.enabled = true;
+                if config.fiat_checkout.provider == "none" {
+                    config.fiat_checkout.provider = "mock".into();
+                }
+            }
+            "--fiat-provider" => {
+                if let Some(v) = args.next() {
+                    config.fiat_checkout.provider = v.trim().to_ascii_lowercase();
+                }
+            }
             "--help" | "-h" => {
                 eprintln!(
                     "ob-gateway — clearnet OpenBazaar storefront gateway\n\n\
@@ -60,7 +74,9 @@ fn main() {
                      --origin URL            public origin (default env OB_GATEWAY_ORIGIN)\n\
                      --listen ADDR           bind address (default env OB_GATEWAY_LISTEN)\n\
                      --refresh-secs N        catalog refresh interval\n\
-                     --network mainnet|testnet4  homepage network badge"
+                     --network mainnet|testnet4  homepage network badge\n\
+                     --fiat-checkout         enable feature-flagged hosted fiat checkout (off by default)\n\
+                     --fiat-provider NAME    fiat checkout provider (e.g. mock)"
                 );
                 return;
             }

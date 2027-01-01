@@ -11,6 +11,9 @@ import {
   satsToFiatAmount,
   shortfallFiatEstimate,
   type OnrampCategory,
+  formatHostedFiatMinor,
+  type HostedFiatCheckoutConfig,
+  type HostedFiatQuote,
   type OnrampProvider,
   type PaymentShortfall
 } from '../onramp'
@@ -40,6 +43,12 @@ type Props = {
   onRefreshWallet?: () => Promise<void> | void
   /** Increment to start deposit watching from an external copy/receive action. */
   watchSignal?: number
+  /** Feature-flagged hosted Card / Apple Pay -> exact crypto checkout (OFF by default). */
+  hostedFiatCheckout?: HostedFiatCheckoutConfig | null
+  /** Locked quote preview when hostedFiatCheckout.enabled is true. */
+  hostedFiatQuote?: HostedFiatQuote | null
+  /** Callback to launch hosted Card / Apple Pay checkout when enabled. */
+  onStartHostedFiatCheckout?: () => void
 }
 
 function ProviderCard({
@@ -107,7 +116,10 @@ export function OnrampPanel({
   onFreshAddress,
   onReadyToPay,
   onRefreshWallet,
-  watchSignal = 0
+  watchSignal = 0,
+  hostedFiatCheckout = null,
+  hostedFiatQuote = null,
+  onStartHostedFiatCheckout
 }: Props) {
   const [tab, setTab] = useState<OnrampCategory>(network === 'testnet4' ? 'faucet' : 'kyc')
   const [receiveMode, setReceiveMode] = useState<ReceiveMode>('onchain')
@@ -235,6 +247,43 @@ export function OnrampPanel({
 
   return (
     <section className={`ob-onramp${mode === 'checkout' ? ' is-checkout' : ''}`} aria-label={title}>
+      {hostedFiatCheckout?.enabled && hostedFiatQuote ? (
+        <div
+          className="onramp-card"
+          data-testid="hosted-fiat-checkout-panel"
+          style={{ border: '1px solid var(--ob-border)', borderRadius: 12, padding: 14, marginBottom: 12 }}
+        >
+          {hostedFiatCheckout.isMock ? (
+            <div style={{ fontSize: 12, fontWeight: 600, color: '#b45309', marginBottom: 6 }}>
+              Mock Test Mode — No Real Charge
+            </div>
+          ) : null}
+          <div style={{ fontWeight: 600, marginBottom: 4 }}>
+            Pay by Card / Apple Pay (Exact Crypto)
+          </div>
+          <div style={{ fontSize: 13, opacity: 0.85, marginBottom: 8 }}>
+            All-in total:{' '}
+            <strong>
+              {formatHostedFiatMinor(hostedFiatQuote.fiatTotalMinor, hostedFiatQuote.fiatCurrency)}
+            </strong>{' '}
+            (delivers exact {hostedFiatQuote.exactCryptoSats.toLocaleString()} sats to the seller)
+          </div>
+          {onStartHostedFiatCheckout ? (
+            <button
+              type="button"
+              className="btn primary"
+              onClick={onStartHostedFiatCheckout}
+            >
+              {hostedFiatCheckout.isMock
+                ? 'Pay with Card / Apple Pay (Mock Test Mode)'
+                : 'Pay with Card / Apple Pay'}
+            </button>
+          ) : null}
+          <div style={{ fontSize: 12, opacity: 0.75, marginTop: 8 }}>
+            {CARD_PRIVACY_DISCLOSURE}
+          </div>
+        </div>
+      ) : null}
       {mode === 'wallet' && <h3>{title}</h3>}
       {mode === 'checkout' && shortfall && (
         <div className='ob-onramp-shortfall' role='status'>
