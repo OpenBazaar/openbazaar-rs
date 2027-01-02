@@ -2,7 +2,7 @@
   "expo": {
     "name": "OpenBazaar",
     "slug": "openbazaar",
-    "version": "0.1.0-alpha.26",
+    "version": "0.1.0-alpha.27",
     "scheme": "openbazaar",
     "icon": "./public/brand/ob-market-logo.png",
     "orientation": "portrait",
