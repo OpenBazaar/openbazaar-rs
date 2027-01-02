@@ -651,11 +651,14 @@ pub const DEFAULT_MAINNET_XMR_DAEMONS: [&str; 3] = [
     "http://node.monerodevs.org:18089",
 ];
 
-/// Public mainnet Zcash indexers used by the Railway mainnet stores. Both are
-/// dialed only through `--proxy` or `--tor`. The client tries them in order.
-pub const DEFAULT_MAINNET_ZEC_INDEXERS: [&str; 2] = [
+/// Public mainnet Zcash indexers. The first two are the ones the Railway
+/// mainnet stores use; `rpc.fastz.cash` is a third operator to fall back on.
+/// All are dialed only through `--proxy` or `--tor`. The client tries them in
+/// order.
+pub const DEFAULT_MAINNET_ZEC_INDEXERS: [&str; 3] = [
     "https://zec.rocks:443",
     "https://zec-node.cakewallet.com:443",
+    "https://rpc.fastz.cash:443",
 ];
 
 /// Replace `default` with the public daemon list for this network.
