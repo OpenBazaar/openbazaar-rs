@@ -5,6 +5,8 @@ import { EXTERNAL_TX_NOTE } from '../nodeWallet'
 import { CopyPaymentValue } from './NodePayments'
 import { RailMark, type Rail } from './RailMark'
 import { Dialog, FormError, Passphrase, UnlockForm, type LockResource } from './WalletLock'
+import { NodeApiError } from '../catalog'
+import { cancelSendRequest, createSendRequest, describeSendRequest, listSendRequests, ownerActionsOn, requestBody, NODE_ONLY_NOTE, OWNER_SEND_NOTE, type DeviceSendRequest, type SendRequestKind } from '../sendRequests'
 
 /** What the user typed on the first screen. */
 export type SendInput = { destination: string; amount: string; max: boolean; linkCoins: boolean }
@@ -27,9 +29,12 @@ export type SendRail<Q> = {
   review(quote: Q): { rows: [string, ReactNode][]; note: string; heldBackSats?: number; expiresInSecs: number }
   send(quote: Q, passphrase: string): Promise<SendDone>
   sendLabel: string
+  /** Lightning and Monero: a paired device that may not send can ask the owner instead. */
+  ownerRequest?: SendRequestKind
 }
 
 type Step<Q> = { kind: 'form' } | { kind: 'unlock' } | { kind: 'review'; quote: Q } | { kind: 'done'; done: SendDone }
+  | { kind: 'owner'; enabled: boolean } | { kind: 'requested'; request: DeviceSendRequest }
 
 export function SendDialog<Q>({ config, lock, onCancel, onSent }: { config: SendRail<Q>; lock: LockResource; onCancel: () => void; onSent: () => void }) {
   const [input, setInput] = useState<SendInput>({ destination: '', amount: '', max: false, linkCoins: false })
@@ -39,6 +44,7 @@ export function SendDialog<Q>({ config, lock, onCancel, onSent }: { config: Send
   const [expired, setExpired] = useState(false)
   const [busy, setBusy] = useState(false)
   const working = useRef(false)
+  const [requests, setRequests] = useState<DeviceSendRequest[]>([])
 
   async function guarded(task: () => Promise<void>) {
     if (working.current) return
@@ -58,6 +64,12 @@ export function SendDialog<Q>({ config, lock, onCancel, onSent }: { config: Send
       } catch (e) {
         if (isLocked(e)) { await lock.refresh(); setStep({ kind: 'unlock' }); return }
         setStep({ kind: 'form' })
+        if (config.ownerRequest && e instanceof NodeApiError && e.code === 'node_only') {
+          const enabled = await ownerActionsOn()
+          if (enabled) setRequests((await listSendRequests().catch(() => [])).filter(r => r.status === 'pending'))
+          setStep({ kind: 'owner', enabled })
+          return
+        }
         setError(sendError(e, 'The send could not be reviewed.'))
       }
     })
@@ -74,6 +86,25 @@ export function SendDialog<Q>({ config, lock, onCancel, onSent }: { config: Send
         if (quoteExpired(e)) setExpired(true)
         setError(sendError(e, 'The send failed.'))
       }
+    })
+  }
+  function askOwner() {
+    const kind = config.ownerRequest
+    if (!kind) return
+    const body = requestBody(kind, input)
+    if (!body) return setError('Check the address and amount, then ask again.')
+    void guarded(async () => {
+      try {
+        setStep({ kind: 'requested', request: await createSendRequest(body) })
+      } catch (e) {
+        setError(sendError(e, 'The request could not be sent to the owner.'))
+      }
+    })
+  }
+  function cancelRequest(id: string) {
+    void guarded(async () => {
+      try { await cancelSendRequest(id); onCancel() }
+      catch (e) { setError(sendError(e, 'The request could not be cancelled.')) }
     })
   }
   function unlocked(status: LockStatus) {
@@ -139,6 +170,36 @@ export function SendDialog<Q>({ config, lock, onCancel, onSent }: { config: Send
         </div>
       </form>
     })()}
+
+    {step.kind === 'owner' && <div className='ob-send-owner'>
+      {heading}
+      <p>{step.enabled ? OWNER_SEND_NOTE : NODE_ONLY_NOTE}</p>
+      {step.enabled && <dl className='ob-spend-terms'>
+        <dt>{config.destination.label}</dt><dd><code style={{ overflowWrap: 'anywhere' }}>{input.destination.trim()}</code></dd>
+        {config.amount && <><dt>Amount</dt><dd>{input.max ? 'Everything' : input.amount} {input.max ? '' : config.amount.unit}</dd></>}
+      </dl>}
+      {step.enabled && requests.length > 0 && <div className='ob-page-intro'>
+        <p>Waiting for the owner:</p>
+        <ul>{requests.map(r => <li key={r.id}>{describeSendRequest(r)} <span>(ID {r.id})</span></li>)}</ul>
+      </div>}
+      <FormError message={error}/>
+      <div className='ob-form-actions'>
+        <button type='button' className='ob-secondary' disabled={busy} onClick={() => { setError(''); setStep({ kind: 'form' }) }}>Back</button>
+        {step.enabled && <button type='button' className='ob-primary' disabled={busy} onClick={askOwner}>{busy ? 'Sending request…' : 'Ask the owner to send'}</button>}
+      </div>
+    </div>}
+
+    {step.kind === 'requested' && <div className='ob-send-done' role='status'>
+      {heading}
+      <p><strong>Waiting for the owner to approve this send.</strong></p>
+      <p>{describeSendRequest(step.request)}</p>
+      <p className='ob-page-intro'>Request ID {step.request.id}. Nothing is sent until the owner approves it in the server's StartOS actions. The request expires after 24 hours.</p>
+      <FormError message={error}/>
+      <div className='ob-form-actions'>
+        <button type='button' className='ob-secondary' disabled={busy} onClick={() => cancelRequest(step.request.id)}>Cancel request</button>
+        <button type='button' className='ob-primary' onClick={onCancel}>Done</button>
+      </div>
+    </div>}
 
     {step.kind === 'done' && <div className='ob-send-done' role='status'>
       {heading}

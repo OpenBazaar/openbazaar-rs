@@ -40,7 +40,8 @@ export function invoiceRail(network: LnNetwork): SendRail<LnInvoiceQuote> {
           : `Sending ${sats(paid.amountSats)}. The payment is still settling.`
       }
     },
-    sendLabel: 'Pay invoice'
+    sendLabel: 'Pay invoice',
+    ownerRequest: 'ln-send'
   }
 }
 
@@ -73,7 +74,8 @@ export function withdrawRail(network: LnNetwork): SendRail<LnWithdrawQuote> {
       const sent = await withdrawLn(quote.quote, passphrase)
       return { idLabel: 'Transaction ID', id: sent.txid, summary: sent.max ? 'Withdrew the on-chain funds.' : `Withdrew ${sats(sent.amountSats)}.` }
     },
-    sendLabel: 'Withdraw'
+    sendLabel: 'Withdraw',
+    ownerRequest: 'ln-withdraw'
   }
 }
 
