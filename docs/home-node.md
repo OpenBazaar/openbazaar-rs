@@ -181,6 +181,32 @@ Everything else a local client can do, a device can do, including
 `POST /setup`: a headless node has no other screen to create its wallet on,
 so the first paired device does it and sees the new backup phrase once.
 
+### Owner-approved sends on a headless install
+
+On a headless install such as StartOS nobody uses the node's own machine, so the sends above would have no way to happen. When the node starts with OB_OWNER_ACTIONS=1, the server's owner can send, and approve sends, through files in <data dir>/owner-actions/, which only the machine that runs the node can write. The StartOS package exposes this as actions. The node answers each request-<id>.json in result-<id>.json and deletes the request at once, because a send carries the wallet passphrase.
+
+| Owner action | What it does |
+|---|---|
+| status | Lock state, Lightning and Monero status, and the send requests from paired devices. |
+| preview | Quotes a ln-send, ln-withdraw, or xmr-send without sending. |
+| send | Sends, with the wallet passphrase and confirm: true. |
+| approve | Sends exactly what a pending device request asked for, with the wallet passphrase and confirm: true. |
+| reject | Discards a pending device request. |
+
+The work goes through the same local routes the node's own machine uses, so the lock, passphrase, quote, and confirmation checks are unchanged.
+
+A paired device still cannot send directly: those routes stay 403 node_only. It can ask instead:
+
+| Route | Who | What it does |
+|---|---|---|
+| POST /remote/send-requests | a paired device | Records the kind and destination, without a passphrase. |
+| GET /remote/send-requests | a paired device sees its own requests; the node's machine sees all | Lists requests, and says owner actions are on. |
+| DELETE /remote/send-requests/<id> | the device that made it, or the node's machine | Cancels a pending request. |
+
+A pending request expires after 24 hours, and at most 20 can wait at once. In the app, a paired device that is refused a Lightning or Monero send sees Ask the owner to send, and can cancel its request while it waits. A device never approves its own request, so a stolen paired device cannot send without the owner acting on the server.
+
+These routes answer 404 when owner actions are off, which is the default.
+
 ## Threat model
 
 Protects against:

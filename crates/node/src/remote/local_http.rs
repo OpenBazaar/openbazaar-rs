@@ -125,6 +125,9 @@ pub(crate) fn response(
             node.remote.lan.show_page_for_a_while();
             ok(json!({ "lan": node.remote.lan.addresses() }))
         }
+        _ if path == "/remote/send-requests" || path.starts_with("/remote/send-requests/") => {
+            crate::owner_actions::device_requests::response(node, this, method, path, body, origin)
+        }
         ("POST", "/remote/sync") => sync::response(node, client.port, &value, this, via, origin),
         ("POST", "/remote/batch") => batch::response(node, client.port, &value, this, via, origin),
         ("PUT" | "DELETE", "/remote/push") => match this {

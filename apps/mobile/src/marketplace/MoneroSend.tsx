@@ -38,7 +38,8 @@ export function moneroRail(network: XmrNetwork): SendRail<XmrSendQuote> {
         note: 'The balance updates at the next Monero sync.'
       }
     },
-    sendLabel: mainnet ? 'Send real Monero' : 'Send test Monero'
+    sendLabel: mainnet ? 'Send real Monero' : 'Send test Monero',
+    ownerRequest: 'xmr-send'
   }
 }
 

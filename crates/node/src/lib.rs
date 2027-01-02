@@ -95,6 +95,7 @@ mod order_mail;
 mod order_terms;
 mod orders;
 mod own_listings;
+mod owner_actions;
 mod own_store;
 mod pairing;
 mod pay_bump;
@@ -877,6 +878,9 @@ impl Node {
             scope.spawn(|| self.run_pay_worker(&stop));
             scope.spawn(|| self.run_escrow_mail(&stop));
             scope.spawn(|| self.run_auto_lock(&stop));
+            if owner_actions::enabled() {
+                scope.spawn(|| owner_actions::run(self, port, &stop));
+            }
             scope.spawn(|| self.run_xmr(poll, &stop));
             scope.spawn(|| self.run_zec(poll, &stop));
             scope.spawn(|| remote::run(self, port, &stop));
